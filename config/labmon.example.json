@@ -1,0 +1,11 @@
+{
+  "tailnet_domain": "example-tailnet.ts.net",
+  "hub_node": "hub",
+  "bind": "tailscale",
+  "port": 8187,
+  "state_dir": "~/.local/state/labmon",
+  "node_user": "labmon",
+  "registry": "nodes.json",
+  "collector_port": 61208,
+  "poll_seconds": 15
+}

@@ -1,0 +1,95 @@
+// Turns raw observations into a judgement the user can act on.
+// Levels: "ok" | "idle" | "warn" | "problem" | "unknown".
+
+import { isNum, isOverdue } from "./format.js";
+
+const DISK_WARN = 80;
+const DISK_PROBLEM = 90;
+const MEMORY_WARN = 90;
+
+// systemd units: "inactive/dead" is a finished oneshot or a deliberately
+// disabled unit, which is normal; "failed" or a missing unit needs a look.
+export function serviceLevel(service) {
+  if (service.stale) return "unknown";
+  const state = service.state || "unavailable";
+  if (state === "active" || state === "activating" || state === "reloading") return "ok";
+  if (state === "inactive") return "idle";
+  if (state === "failed" || state === "not-found") return "problem";
+  return "unknown";
+}
+
+export const SERVICE_TEXT = { ok: "Running", idle: "Not running", problem: "Failed", unknown: "Unknown", warn: "Check" };
+
+export function serviceText(service) {
+  return SERVICE_TEXT[serviceLevel(service)];
+}
+
+// Issues on a node that is reachable (resource pressure and services).
+export function nodeIssues(node) {
+  const issues = [];
+  const m = node.metrics || {};
+  if (isNum(m.diskPercent) && m.diskPercent >= DISK_WARN) {
+    issues.push({
+      level: m.diskPercent >= DISK_PROBLEM ? "problem" : "warn",
+      text: `Disk ${Math.round(m.diskPercent)}% full`,
+    });
+  }
+  if (isNum(m.memoryPercent) && m.memoryPercent >= MEMORY_WARN) {
+    issues.push({ level: "warn", text: `Memory ${Math.round(m.memoryPercent)}% used` });
+  }
+  for (const service of node.services || []) {
+    if (serviceLevel(service) === "problem") {
+      issues.push({ level: "problem", text: `${service.name} ${service.state === "not-found" ? "is missing" : "failed"}` });
+    }
+  }
+  if ((node.services || []).length && node.servicesStale) {
+    issues.push({ level: "warn", text: "Service list is out of date" });
+  }
+  return issues;
+}
+
+export function nodeLevel(node) {
+  if (node.status === "offline") return "problem";
+  if (node.status === "stale") return "warn";
+  if (node.status !== "online") return "unknown";
+  const issues = nodeIssues(node);
+  if (issues.some((i) => i.level === "problem")) return "problem";
+  return issues.length ? "warn" : "ok";
+}
+
+export const NODE_TEXT = { ok: "Healthy", warn: "Needs a look", problem: "Problem", unknown: "Waiting", idle: "Idle" };
+
+// Everything that needs the user's attention, most severe first.
+export function attentionItems(data) {
+  const items = [];
+  for (const node of data.nodes || []) {
+    const name = node.name || node.id;
+    if (node.status === "offline") {
+      items.push({ level: "problem", node: node.id, text: `${name} is unreachable`, since: node.lastSuccess });
+    } else if (node.status === "stale") {
+      items.push({ level: "warn", node: node.id, text: `${name} stopped reporting`, since: node.lastSuccess });
+    } else {
+      for (const issue of nodeIssues(node)) items.push({ ...issue, node: node.id, text: `${name}: ${issue.text}` });
+    }
+  }
+  for (const project of data.projects || []) {
+    if (project.status === "blocked") {
+      items.push({ level: "warn", project: project.id, text: `${project.name} is blocked`, detail: project.nextAction || "" });
+    }
+  }
+  for (const task of data.tasks || []) {
+    if (isOverdue(task.dueDate, task.status)) {
+      items.push({ level: "warn", task: task.id, text: `Overdue: ${task.title}`, detail: "Due " + task.dueDate });
+    }
+  }
+  const rank = { problem: 0, warn: 1 };
+  return items.sort((a, b) => rank[a.level] - rank[b.level]);
+}
+
+export function serviceCounts(node) {
+  const counts = { ok: 0, idle: 0, problem: 0, unknown: 0 };
+  for (const service of node.services || []) {
+    counts[serviceLevel(service)] += 1;
+  }
+  return counts;
+}

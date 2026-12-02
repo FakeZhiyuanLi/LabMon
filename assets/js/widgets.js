@@ -1,0 +1,242 @@
+// Widgets: the fixed catalog a dashboard spec can place on a page.
+// Each renderer reads the hub's existing data and escapes every value.
+// The catalog and its options are defined (and validated) by
+// scripts/dashboard_spec.py; keep the two in step.
+
+import { esc, pct, rate, ago, label, shortDate, isOverdue, isNum } from "./format.js";
+import { attentionItems, nodeLevel, NODE_TEXT, serviceCounts, serviceLevel, serviceText } from "./health.js";
+import { dot, pill, meter, sparkline, empty, sectionHead, linkButtons, placeChip, projectPill, NO_NODES_HINT } from "./ui.js";
+import { collapseRepeats, repeatBadge } from "./activity.js";
+import { clusterTotals, totalsStrip, nodeTable } from "./nodes.js";
+
+const PROJECT_ORDER = { active: 0, review: 1, blocked: 2, planned: 3, paused: 4, done: 5 };
+const PRIORITY_ORDER = { urgent: 0, high: 1, medium: 2, low: 3 };
+const SERVICE_ORDER = { problem: 0, unknown: 1, ok: 2, idle: 3 };
+export const METRICS = {
+  cpuPercent: { text: "CPU", percent: true },
+  memoryPercent: { text: "Memory", percent: true },
+  diskPercent: { text: "Disk", percent: true },
+  networkRxBytesPerSec: { text: "Network in", percent: false },
+  networkTxBytesPerSec: { text: "Network out", percent: false },
+};
+const RANGE_TEXT = { "1h": "last hour", "6h": "last 6 hours", "24h": "last 24 hours" };
+
+const panel = (title, body, opts = {}) => `<section class="panel">${title ? sectionHead(title, opts) : ""}${body}</section>`;
+const pickNodes = (data, ids) => (data.nodes || []).filter((n) => !ids || ids.includes(n.id));
+
+function summary(data) {
+  const items = attentionItems(data);
+  const nodes = data.nodes || [];
+  const online = nodes.filter((n) => n.status === "online").length;
+  const running = nodes.reduce((sum, n) => sum + serviceCounts(n).ok, 0);
+  const live = (data.projects || []).filter((p) => p.status === "active").length;
+  const problems = items.filter((i) => i.level === "problem").length;
+  const level = problems ? "problem" : items.length ? "warn" : "ok";
+  const title = !items.length ? "Everything is running" : `${items.length} ${items.length === 1 ? "thing needs" : "things need"} attention`;
+  return (
+    `<section class="hero hero-${level}">${dot(level)}<div><h1>${esc(title)}</h1>` +
+    `<p>${online} of ${nodes.length} nodes online · ${running} services running · ${live} live projects</p></div></section>`
+  );
+}
+
+function attention(data, w) {
+  const all = attentionItems(data);
+  if (!all.length) return "";
+  const rows = all.slice(0, w.limit || all.length).map((item) => {
+    const href = item.node ? `#nodes/${encodeURIComponent(item.node)}` : item.project ? `#projects/${encodeURIComponent(item.project)}` : "#tasks";
+    const detail = item.since ? "Last seen " + ago(item.since) : item.detail || "";
+    return `<a class="attention-row" href="${href}">${dot(item.level)}<span><strong>${esc(item.text)}</strong>${detail ? `<small>${esc(detail)}</small>` : ""}</span><span class="chev" aria-hidden="true">›</span></a>`;
+  });
+  return panel(w.title || "Needs attention", `<div class="attention">${rows.join("")}</div>`, { count: all.length });
+}
+
+function nodeCard(node) {
+  const level = nodeLevel(node);
+  const m = node.metrics || {};
+  const counts = serviceCounts(node);
+  const services = (node.services || []).length
+    ? `${counts.ok} running${counts.problem ? ` · <span class="text-problem">${counts.problem} failed</span>` : ""}`
+    : "No service list";
+  const reachable = node.status === "online" || node.status === "stale";
+  return (
+    `<a class="node-card level-${level}" href="#nodes/${encodeURIComponent(node.id)}">` +
+    `<div class="node-card-head"><strong>${esc(node.name || node.id)}</strong>${pill(level, NODE_TEXT[level])}</div>` +
+    `<p class="node-role">${esc(node.role || "")}</p>` +
+    (reachable
+      ? `<div class="node-meters">` +
+        [["CPU", m.cpuPercent], ["Memory", m.memoryPercent], ["Disk", m.diskPercent]]
+          .map(([name, value]) => `<div class="meter-row"><span>${name}</span>${meter(value)}<span class="num">${pct(value)}</span></div>`)
+          .join("") +
+        `</div>`
+      : `<p class="node-down">No data since ${esc(node.lastSuccess ? ago(node.lastSuccess) : "it was added")}</p>`) +
+    `<div class="node-card-foot"><span>${services}</span><span>${esc(ago(node.lastSuccess || node.checkedAt))}</span></div></a>`
+  );
+}
+
+function nodeGrid(data, w) {
+  const nodes = pickNodes(data, w.nodes);
+  return (
+    `<section class="panel panel-flush">${sectionHead(w.title || "Nodes", { count: nodes.length, action: '<a class="text-link" href="#nodes">Details</a>' })}` +
+    `<div class="node-grid">${nodes.map(nodeCard).join("") || empty("No nodes registered", NO_NODES_HINT)}</div></section>`
+  );
+}
+
+function nodeTableWidget(data, w) {
+  const nodes = pickNodes(data, w.nodes);
+  if (!nodes.length) return panel(w.title || "Nodes", empty("No nodes registered", NO_NODES_HINT));
+  return (w.title ? `<h2 class="widget-title">${esc(w.title)}</h2>` : "") + nodeTable(nodes);
+}
+
+function clusterTotalsWidget(data, w) {
+  return (w.title ? `<h2 class="widget-title">${esc(w.title)}</h2>` : "") + totalsStrip(clusterTotals(pickNodes(data, w.nodes)));
+}
+
+function metricChart(data, w, ctx) {
+  const node = (data.nodes || []).find((n) => n.id === w.node);
+  const metric = METRICS[w.metric] || { text: w.metric, percent: false };
+  const range = w.range || "1h";
+  if (!node) return panel(w.title || metric.text, `<p class="muted-note">Node "${esc(w.node)}" is not registered.</p>`);
+  const value = (node.metrics || {})[w.metric];
+  const shown = metric.percent ? pct(value, 1) : rate(value);
+  const points = ctx.history(node.id, range);
+  return (
+    `<section class="panel metric-widget"><div class="tile-head"><span>${esc(w.title || `${node.name || node.id} · ${metric.text}`)}</span>` +
+    `<strong class="num">${esc(shown)}</strong></div><small>${esc(RANGE_TEXT[range] || range)}</small>` +
+    sparkline(points, w.metric, { height: 64, max: metric.percent ? 100 : null }) +
+    `</section>`
+  );
+}
+
+function keepService(level, status) {
+  if (!status || status === "all") return true;
+  return status === "problem" ? level === "problem" || level === "unknown" : level === status;
+}
+
+function serviceList(data, w) {
+  const nodes = pickNodes(data, w.nodes);
+  const rows = nodes
+    .flatMap((n) => (n.services || []).map((s) => ({ s, n, level: serviceLevel(s) })))
+    .filter((r) => keepService(r.level, w.status))
+    .sort((a, b) => SERVICE_ORDER[a.level] - SERVICE_ORDER[b.level] || a.s.name.localeCompare(b.s.name))
+    .slice(0, w.limit || 50);
+  const body = rows.length
+    ? `<ul class="svc-rows">` +
+      rows
+        .map(
+          ({ s, n, level }) =>
+            `<li class="svc-row level-${level}">${dot(level)}<span class="svc-name">${esc(s.name)}<small>${esc(n.name || n.id)}</small></span>` +
+            `<span class="svc-state${level === "problem" ? " text-problem" : ""}">${esc(serviceText(s))}</span></li>`,
+        )
+        .join("") +
+      `</ul>`
+    : `<p class="muted-note">${w.status === "problem" ? "No problems." : "No services match."}</p>`;
+  return panel(w.title || "Services", body, { action: '<a class="text-link" href="#services">All services</a>' });
+}
+
+function projectLinks(data, w) {
+  const projects = (data.projects || [])
+    .filter((p) => (p.links || []).length && p.status !== "done")
+    .sort((a, b) => (PROJECT_ORDER[a.status] ?? 9) - (PROJECT_ORDER[b.status] ?? 9) || a.name.localeCompare(b.name));
+  if (!projects.length) return "";
+  const rows = projects
+    .map(
+      (p) =>
+        `<div class="launch-row"><a class="launch-name" href="#projects/${encodeURIComponent(p.id)}">${esc(p.name)}</a>` +
+        `${placeChip(p.node, data.nodes || [])}${linkButtons(p.links, { max: 3, compact: true })}</div>`,
+    )
+    .join("");
+  return panel(w.title || "Open", `<div class="launch">${rows}</div>`, {
+    sub: "Sites, desktops and dashboards for your projects",
+    action: '<a class="text-link" href="#projects">All projects</a>',
+  });
+}
+
+function projectList(data, w) {
+  const projects = (data.projects || [])
+    .filter((p) => (!w.status || w.status.includes(p.status)) && (!w.nodes || w.nodes.includes(p.node)))
+    .sort((a, b) => (PROJECT_ORDER[a.status] ?? 9) - (PROJECT_ORDER[b.status] ?? 9) || a.name.localeCompare(b.name))
+    .slice(0, w.limit || 10);
+  const body = projects.length
+    ? `<div class="launch">` +
+      projects
+        .map(
+          (p) =>
+            `<div class="launch-row"><a class="launch-name" href="#projects/${encodeURIComponent(p.id)}">${esc(p.name)}</a>` +
+            `${projectPill(p.status)}${placeChip(p.node, data.nodes || [])}` +
+            `${isNum(p.taskProgress) ? `<span class="row-meta">${p.taskProgress}% of tasks done</span>` : ""}</div>`,
+        )
+        .join("") +
+      `</div>`
+    : `<p class="muted-note">No projects match.</p>`;
+  return panel(w.title || "Projects", body, { action: '<a class="text-link" href="#projects">All projects</a>' });
+}
+
+function taskList(data, w) {
+  const names = Object.fromEntries((data.projects || []).map((p) => [p.id, p.name]));
+  const statuses = w.status || ["todo", "in_progress", "review"];
+  const tasks = (data.tasks || [])
+    .filter((t) => statuses.includes(t.status) && (!w.project || t.projectId === w.project))
+    .sort((a, b) => (PRIORITY_ORDER[a.priority] ?? 9) - (PRIORITY_ORDER[b.priority] ?? 9) || (a.dueDate || "9").localeCompare(b.dueDate || "9"))
+    .slice(0, w.limit || 10);
+  const body = tasks.length
+    ? `<ul class="feed">` +
+      tasks
+        .map((t) => {
+          const meta = [esc(names[t.projectId] || "Unknown project"), esc(label(t.status))];
+          if (t.priority === "high" || t.priority === "urgent") meta.push(`<span class="text-warn">${esc(label(t.priority))}</span>`);
+          if (t.dueDate) meta.push(`<span class="${isOverdue(t.dueDate, t.status) ? "text-problem" : ""}">Due ${esc(shortDate(t.dueDate))}</span>`);
+          return `<li><button class="task-title" type="button" data-action="edit-task" data-id="${esc(t.id)}">${esc(t.title)}</button><span class="feed-meta">${meta.join(" · ")}</span></li>`;
+        })
+        .join("") +
+      `</ul>`
+    : `<p class="muted-note">No open tasks.</p>`;
+  return panel(w.title || "Tasks", body, { action: '<a class="text-link" href="#tasks">All tasks</a>' });
+}
+
+function recentActivity(data, w) {
+  const items = collapseRepeats((data.activity || []).filter((a) => !w.project || a.projectId === w.project)).slice(0, w.limit || 6);
+  const names = Object.fromEntries((data.projects || []).map((p) => [p.id, p.name]));
+  const body = items.length
+    ? `<ul class="feed">` +
+      items
+        .map(
+          (a) =>
+            `<li><span class="feed-text">${a.kind === "note" ? '<span class="tag">Note</span>' : ""}${esc(a.text)}${repeatBadge(a)}</span>` +
+            `<span class="feed-meta">${esc([names[a.projectId], ago(a.createdAt)].filter(Boolean).join(" · "))}</span></li>`,
+        )
+        .join("") +
+      `</ul>`
+    : empty("No activity yet");
+  return panel(w.title || "Recent activity", body, { action: '<a class="text-link" href="#activity">All activity</a>' });
+}
+
+const links = (data, w) => panel(w.title || "Links", linkButtons(w.items || [], { max: 20 }) || `<p class="muted-note">No valid links.</p>`);
+
+const text = (data, w) => panel(w.title || "", `<p class="text-widget">${esc(w.body || "")}</p>`);
+
+export const WIDGETS = {
+  summary,
+  attention,
+  "node-grid": nodeGrid,
+  "node-table": nodeTableWidget,
+  "cluster-totals": clusterTotalsWidget,
+  "metric-chart": metricChart,
+  "service-list": serviceList,
+  "project-links": projectLinks,
+  "project-list": projectList,
+  "task-list": taskList,
+  "recent-activity": recentActivity,
+  links,
+  text,
+};
+
+export function renderWidget(widget, data, ctx) {
+  const render = WIDGETS[widget?.type];
+  if (!render) return panel("", `<p class="muted-note">Unknown widget "${esc(widget?.type)}".</p>`);
+  try {
+    return render(data, widget, ctx);
+  } catch {
+    // One bad widget must not blank the whole page.
+    return panel(widget.title || "", `<p class="muted-note">This widget could not be shown.</p>`);
+  }
+}

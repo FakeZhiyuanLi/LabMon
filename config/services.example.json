@@ -1,0 +1,10 @@
+{
+  "services": [
+    {"type": "systemd", "unit": "ssh.service", "label": "SSH"},
+    {"type": "systemd", "unit": "labmon-agent.service", "scope": "user", "label": "LabMon agent"},
+    {"type": "docker", "container": "web", "label": "Website"},
+    {"type": "pm2", "app": "api", "label": "API"}
+  ],
+  "docker_command": "docker",
+  "pm2_command": "pm2"
+}

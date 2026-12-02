@@ -1,0 +1,26 @@
+# LabMon hub as a systemd *user* service. deploy/install-hub.sh fills in
+# @LABMON_DIR@; %h is systemd's specifier for the user's home directory.
+[Unit]
+Description=LabMon hub: tailnet dashboard and collector
+Documentation=https://github.com/FakeZhiyuanLi/LabMon
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/env python3 "@LABMON_DIR@/scripts/serve.py" --config "%h/.config/labmon/config.json"
+WorkingDirectory=@LABMON_DIR@
+Environment=PYTHONUNBUFFERED=1
+# With "bind": "tailscale" the hub exits until Tailscale has an address; retry.
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+# Writable state; change these if you move state_dir in the config.
+ReadWritePaths=-%h/.local/state/labmon -%h/.config/labmon
+MemoryMax=256M
+
+[Install]
+WantedBy=default.target

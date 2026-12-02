@@ -1,0 +1,9 @@
+#!/bin/sh
+# Launcher for scripts/labmon.py that works through a symlink on PATH.
+set -eu
+self=$0
+while [ -L "$self" ]; do
+  target=$(readlink "$self")
+  case "$target" in /*) self=$target ;; *) self=$(dirname "$self")/$target ;; esac
+done
+exec python3 "$(cd "$(dirname "$self")/.." && pwd)/scripts/labmon.py" "$@"

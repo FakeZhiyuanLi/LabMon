@@ -1,0 +1,664 @@
+"""Durable project planning and a registry-driven, read-only node collector.
+
+Only this module's sanitized node model is returned to browsers. Raw Glances
+responses, process lists, command output and application files are never stored.
+"""
+from __future__ import annotations
+
+import concurrent.futures
+import contextlib
+import copy
+import datetime as dt
+import functools
+import http.client
+import json
+import math
+import os
+from pathlib import Path
+import re
+import sqlite3
+import threading
+import time
+from urllib.parse import urlsplit
+import uuid
+
+try:
+    from dashboard_store import DashboardError, DashboardStore
+    from node_registry import is_monitored, load_registry
+except ImportError:  # pragma: no cover - imported as scripts.tracker_backend
+    from scripts.dashboard_store import DashboardError, DashboardStore
+    from scripts.node_registry import is_monitored, load_registry
+
+
+POLL_SECONDS = 15
+STALE_SECONDS = 90
+# Glances refreshes several sources on a five-second cadence. Allow one normal
+# update window before falling back to per-plugin collection.
+COLLECTOR_DEADLINE_SECONDS = 6
+MAX_RESPONSE = 2 * 1024 * 1024
+HISTORY_RETENTION_SECONDS = 86400
+HISTORY_MAX_POINTS = 6000
+PROJECT_STATUSES = {"planned", "active", "review", "blocked", "paused", "done"}
+TASK_STATUSES = {"todo", "in_progress", "review", "done"}
+PRIORITIES = {"low", "medium", "high", "urgent"}
+PLUGIN_NAMES = ("cpu", "mem", "fs", "network", "load", "uptime", "sensors", "amps")
+NON_NODE_PLACES = {"external", "unassigned"}
+METRIC_KEYS = (
+    "cpuPercent", "memoryUsedBytes", "memoryTotalBytes", "memoryPercent",
+    "diskUsedBytes", "diskTotalBytes", "diskPercent", "networkRxBytesPerSec",
+    "networkTxBytesPerSec", "load1", "uptimeSeconds", "temperatureC",
+    "componentPowerWatts", "powerWatts", "cpuCores",
+)
+
+
+def build_node_config(document, tailnet_domain, collector_port):
+    """Collector settings for every monitored node of a validated registry.
+
+    Tailscale peers are never adopted implicitly; only registry records are
+    collected. The recorded Tailscale IPv4 is used for the connection so a DNS
+    change cannot redirect the collector.
+    """
+    result = []
+    for node in document["nodes"]:
+        if not is_monitored(node):
+            continue
+        host = f"{node['hostname']}.{tailnet_domain}"
+        address = node.get("tailscale_ipv4") or host
+        result.append({
+            "id": node["id"],
+            "name": str(node.get("name") or node["hostname"]),
+            "role": str(node.get("role") or "Node"),
+            "runtime": str(node.get("runtime") or "host"),
+            "url": f"http://{host}:{collector_port}/api/4/all",
+            "collector_url": f"http://{address}:{collector_port}/api/4/all",
+            "power_scope": node.get("power_scope"),
+        })
+    return tuple(result)
+
+
+def load_node_config(registry_path, tailnet_domain, collector_port=61208):
+    """Load the registry; a missing file means no nodes yet, a bad file fails closed."""
+    path = Path(registry_path).expanduser()
+    if not path.exists():
+        return ()
+    return build_node_config(load_registry(path), tailnet_domain, collector_port)
+
+
+def iso(timestamp=None):
+    return dt.datetime.fromtimestamp(time.time() if timestamp is None else timestamp, dt.timezone.utc).isoformat(timespec="milliseconds")
+
+
+def parse_time(value):
+    try:
+        result = dt.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        if result.tzinfo is None:
+            return None
+        return result.timestamp()
+    except (ValueError, TypeError, OverflowError):
+        return None
+
+
+def number(value, minimum=0, maximum=None):
+    if isinstance(value, bool):
+        return None
+    try:
+        result = float(value)
+    except (ValueError, TypeError, OverflowError):
+        return None
+    if not math.isfinite(result) or result < minimum or (maximum is not None and result > maximum):
+        return None
+    return int(result) if result.is_integer() else result
+
+
+def clean_text(value, limit=200):
+    if not isinstance(value, str):
+        return ""
+    return "".join(c for c in value[:limit] if c >= " " or c in "\n\t")
+
+
+class APIError(Exception):
+    def __init__(self, status, code, message, current=None):
+        super().__init__(message)
+        self.status, self.code, self.message, self.current = status, code, message, current
+
+    def payload(self):
+        value = {"error": {"code": self.code, "message": self.message}, "message": self.message}
+        if self.current is not None:
+            value["current"] = self.current
+        return value
+
+
+def bounded_text(value, field, maximum, required=False):
+    if not isinstance(value, str) or len(value) > maximum or any(ord(c) < 32 and c not in "\n\t" for c in value):
+        raise APIError(400, "invalid_field", f"{field} must be text of at most {maximum} characters")
+    value = value.strip()
+    if required and not value:
+        raise APIError(400, "invalid_field", f"{field} is required")
+    return value
+
+
+def check_date(value):
+    if value == "":
+        return value
+    if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+        raise APIError(400, "invalid_field", "dueDate must be YYYY-MM-DD or empty")
+    try:
+        dt.date.fromisoformat(value)
+    except ValueError:
+        raise APIError(400, "invalid_field", "dueDate is not a calendar date")
+    return value
+
+
+def checked_links(value):
+    if not isinstance(value, list) or len(value) > 12:
+        raise APIError(400, "invalid_field", "links must contain at most 12 links")
+    result = []
+    for link in value:
+        if not isinstance(link, dict) or set(link) - {"label", "url"}:
+            raise APIError(400, "invalid_field", "Each link needs a label and URL")
+        label = bounded_text(link.get("label", "Link"), "link label", 100, True)
+        url = bounded_text(link.get("url"), "link URL", 1000, True)
+        try:
+            parsed = urlsplit(url)
+            if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password:
+                raise ValueError()
+            parsed.port
+        except ValueError:
+            raise APIError(400, "invalid_field", "Links must be HTTP(S) URLs without credentials")
+        result.append({"label": label, "url": url})
+    return result
+
+
+def _choice(data, field, allowed, message):
+    if not isinstance(data[field], str) or data[field] not in allowed:
+        raise APIError(400, "invalid_field", message)
+    return data[field]
+
+
+def validate_fields(data, kind, creating=False, places=frozenset(NON_NODE_PLACES)):
+    if not isinstance(data, dict):
+        raise APIError(400, "invalid_json", "Expected a JSON object")
+    text_limits = {"name": 120, "description": 4000, "owner": 120, "nextAction": 500} if kind == "project" else {"title": 200, "description": 4000, "owner": 120, "projectId": 80}
+    allowed = set(text_limits) | {"status", "priority", "dueDate", "revision"}
+    if kind == "project":
+        allowed |= {"node", "progress", "links"}
+    if set(data) - allowed:
+        raise APIError(400, "unknown_field", "Request contains unsupported fields")
+    out = {field: bounded_text(data[field], field, limit, field in {"name", "title", "projectId"}) for field, limit in text_limits.items() if field in data}
+    required = "name" if kind == "project" else "title"
+    if creating and required not in out:
+        raise APIError(400, "invalid_field", f"{required} is required")
+    if creating and kind == "task" and "projectId" not in out:
+        raise APIError(400, "invalid_field", "projectId is required")
+    if "status" in data:
+        out["status"] = _choice(data, "status", PROJECT_STATUSES if kind == "project" else TASK_STATUSES, "Invalid status")
+    if "priority" in data:
+        out["priority"] = _choice(data, "priority", PRIORITIES, "Invalid priority")
+    if "dueDate" in data:
+        out["dueDate"] = check_date(data["dueDate"])
+    if "node" in data:
+        out["node"] = _choice(data, "node", places, "Unknown project node")
+    if "progress" in data:
+        p = data["progress"]
+        if p is not None and (isinstance(p, bool) or not isinstance(p, (int, float)) or not math.isfinite(p) or not 0 <= p <= 100):
+            raise APIError(400, "invalid_field", "progress must be null or between 0 and 100")
+        out["progress"] = p
+    if "links" in data:
+        out["links"] = checked_links(data["links"])
+    return out
+
+
+class TrackerStore:
+    """Connections are per transaction so HTTP and collector threads are isolated."""
+    def __init__(self, state_dir, clock=time.time, node_ids=()):
+        self.state_dir = Path(state_dir).expanduser()
+        self.state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.path = self.state_dir / "tracker.sqlite3"
+        self.clock = clock
+        self.node_ids = frozenset(node_ids)
+        self.places = self.node_ids | NON_NODE_PLACES
+        with self.connection() as db:
+            db.executescript("""
+                CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, document TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), document TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS activity (id INTEGER PRIMARY KEY AUTOINCREMENT, project_id TEXT, kind TEXT NOT NULL, text TEXT NOT NULL, created_at TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS history (node TEXT NOT NULL, at REAL NOT NULL, document TEXT NOT NULL, PRIMARY KEY(node,at));
+                CREATE INDEX IF NOT EXISTS tasks_project_idx ON tasks(project_id);
+                CREATE INDEX IF NOT EXISTS history_time_idx ON history(at);
+            """)
+        os.chmod(self.path, 0o600)
+
+    @contextlib.contextmanager
+    def connection(self, write=False):
+        db = sqlite3.connect(self.path, timeout=5, isolation_level=None)
+        try:
+            db.execute("PRAGMA journal_mode=WAL")
+            db.execute("PRAGMA foreign_keys=ON")
+            db.execute("PRAGMA busy_timeout=5000")
+            if write:
+                db.execute("BEGIN IMMEDIATE")
+            yield db
+            if write:
+                db.commit()
+        except Exception:
+            if write:
+                db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def _project(self, data, ident=None):
+        now = iso(self.clock())
+        return {"id": ident or uuid.uuid4().hex, "name": "", "node": "unassigned", "description": "", "status": "planned", "priority": "medium", "owner": "", "dueDate": "", "progress": None, "nextAction": "", "links": [], "revision": 1, "createdAt": now, "updatedAt": now, **data}
+
+    def _activity(self, db, project, kind, text):
+        now = iso(self.clock())
+        cur = db.execute("INSERT INTO activity(project_id,kind,text,created_at) VALUES (?,?,?,?)", (project, kind, text, now))
+        return {"id": str(cur.lastrowid), "projectId": project, "kind": kind, "text": text, "createdAt": now}
+
+    @staticmethod
+    def _read(db, table, ident):
+        row = db.execute(f"SELECT document FROM {table} WHERE id=?", (ident,)).fetchone()
+        if row is None:
+            raise APIError(404, "not_found", "Record not found")
+        return json.loads(row[0])
+
+    def projects(self):
+        with self.connection() as db:
+            projects = [json.loads(row[0]) for row in db.execute("SELECT document FROM projects ORDER BY rowid")]
+            tasks = [json.loads(row[0]) for row in db.execute("SELECT document FROM tasks")]
+        for project in projects:
+            matches = [task for task in tasks if task["projectId"] == project["id"]]
+            done = sum(task["status"] == "done" for task in matches)
+            project["taskCount"] = len(matches)
+            project["completedTaskCount"] = done
+            project["taskProgress"] = round(done * 100 / len(matches)) if matches else None
+        return projects
+
+    def tasks(self):
+        with self.connection() as db:
+            return [json.loads(row[0]) for row in db.execute("SELECT document FROM tasks ORDER BY rowid")]
+
+    def activity(self, limit=200):
+        with self.connection() as db:
+            return [{"id": str(row[0]), "projectId": row[1], "kind": row[2], "text": row[3], "createdAt": row[4]} for row in db.execute("SELECT id,project_id,kind,text,created_at FROM activity ORDER BY id DESC LIMIT ?", (min(max(limit, 1), 500),))]
+
+    def create_project(self, data):
+        fields = validate_fields(data, "project", True, self.places)
+        project = self._project(fields)
+        with self.connection(True) as db:
+            db.execute("INSERT INTO projects VALUES (?,?)", (project["id"], json.dumps(project)))
+            self._activity(db, project["id"], "project", "Created project: " + project["name"])
+        return project
+
+    def update(self, kind, ident, data):
+        fields = validate_fields(data, kind, places=self.places)
+        revision = data.get("revision")
+        if type(revision) is not int or revision < 1:
+            raise APIError(400, "revision_required", "A positive integer revision is required")
+        table = "projects" if kind == "project" else "tasks"
+        with self.connection(True) as db:
+            current = self._read(db, table, ident)
+            if current["revision"] != revision:
+                raise APIError(409, "revision_conflict", "This record changed on another device. Reload it before saving.", current)
+            if kind == "task" and "projectId" in fields:
+                self._read(db, "projects", fields["projectId"])
+            updated = {**current, **fields, "revision": revision + 1, "updatedAt": iso(self.clock())}
+            if kind == "project":
+                db.execute("UPDATE projects SET document=? WHERE id=?", (json.dumps(updated), ident))
+            else:
+                db.execute("UPDATE tasks SET document=?,project_id=? WHERE id=?", (json.dumps(updated), updated["projectId"], ident))
+            label = updated["name"] if kind == "project" else updated["title"]
+            self._activity(db, updated["id"] if kind == "project" else updated["projectId"], kind, "Updated " + kind + ": " + label)
+        return updated
+
+    def create_task(self, data):
+        fields = validate_fields(data, "task", True, self.places)
+        now = iso(self.clock())
+        task = {"id": uuid.uuid4().hex, "projectId": "", "title": "", "description": "", "status": "todo", "priority": "medium", "owner": "", "dueDate": "", "revision": 1, "createdAt": now, "updatedAt": now, **fields}
+        with self.connection(True) as db:
+            self._read(db, "projects", task["projectId"])
+            db.execute("INSERT INTO tasks VALUES (?,?,?)", (task["id"], task["projectId"], json.dumps(task)))
+            self._activity(db, task["projectId"], "task", "Created task: " + task["title"])
+        return task
+
+    def delete_task(self, ident, revision):
+        if type(revision) is not int or revision < 1:
+            raise APIError(400, "revision_required", "A positive integer revision is required")
+        with self.connection(True) as db:
+            task = self._read(db, "tasks", ident)
+            if task["revision"] != revision:
+                raise APIError(409, "revision_conflict", "This task changed on another device. Reload it before deleting.", task)
+            db.execute("DELETE FROM tasks WHERE id=?", (ident,))
+            self._activity(db, task["projectId"], "task", "Deleted task: " + task["title"])
+
+    def add_note(self, data):
+        if not isinstance(data, dict) or set(data) - {"projectId", "text"}:
+            raise APIError(400, "invalid_field", "Notes need projectId and text")
+        project = bounded_text(data.get("projectId"), "projectId", 80, True)
+        text = bounded_text(data.get("text"), "text", 4000, True)
+        with self.connection(True) as db:
+            self._read(db, "projects", project)
+            return self._activity(db, project, "note", text)
+
+    def save_history(self, node, metrics, timestamp):
+        point = {key: metrics.get(key) for key in ("cpuPercent", "memoryPercent", "diskPercent", "networkRxBytesPerSec", "networkTxBytesPerSec")}
+        point["at"] = iso(timestamp)
+        with self.connection(True) as db:
+            db.execute("INSERT OR REPLACE INTO history VALUES (?,?,?)", (node, timestamp, json.dumps(point)))
+            db.execute("DELETE FROM history WHERE at < ?", (timestamp - HISTORY_RETENTION_SECONDS,))
+            db.execute("DELETE FROM history WHERE node=? AND at NOT IN (SELECT at FROM history WHERE node=? ORDER BY at DESC LIMIT ?)", (node, node, HISTORY_MAX_POINTS))
+
+    def history(self, node, range_name):
+        if node not in self.node_ids or range_name not in {"1h", "6h", "24h"}:
+            raise APIError(400, "invalid_range", "Choose a known node and range 1h, 6h or 24h")
+        hours = int(range_name[:-1])
+        with self.connection() as db:
+            rows = [json.loads(row[0]) for row in db.execute("SELECT document FROM history WHERE node=? AND at>=? ORDER BY at", (node, self.clock() - hours * 3600))]
+        step = max(1, math.ceil(len(rows) / 719))
+        points = rows[::step]
+        if rows and points[-1] != rows[-1]:
+            points.append(rows[-1])
+        return {"node": node, "range": range_name, "points": points, "retentionHours": HISTORY_RETENTION_SECONDS // 3600}
+
+
+def fetch_fixed_json(url, allowed_urls):
+    """Fixed destinations only, no proxy/redirects, size and wall deadline caps."""
+    if url not in set(allowed_urls):
+        raise ValueError("Unknown collector destination")
+    parsed = urlsplit(url)
+    deadline = time.monotonic() + COLLECTOR_DEADLINE_SECONDS
+    connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=COLLECTOR_DEADLINE_SECONDS)
+    try:
+        connection.request("GET", parsed.path, headers={"Accept": "application/json", "Connection": "close"})
+        response = connection.getresponse()
+        if response.status != 200:
+            raise ValueError("Collector returned HTTP " + str(response.status))
+        if response.getheader("Content-Encoding", "identity") not in {"", "identity"}:
+            raise ValueError("Unsupported collector encoding")
+        chunks, size = [], 0
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("Collector deadline exceeded")
+            # HTTPResponse owns the socket after Connection: close detaches it.
+            if response.fp and response.fp.raw:
+                response.fp.raw._sock.settimeout(remaining)
+            chunk = response.read1(min(65536, MAX_RESPONSE + 1 - size))
+            if not chunk:
+                break
+            size += len(chunk)
+            if size > MAX_RESPONSE:
+                raise ValueError("Collector response too large")
+            chunks.append(chunk)
+        return json.loads(b"".join(chunks))
+    finally:
+        connection.close()
+
+
+def collector_allowlist(node_config):
+    """Every URL the collector may request: each node's aggregate and plugin paths."""
+    endpoints = {endpoint for config in node_config for endpoint in (config["url"], config.get("collector_url")) if endpoint}
+    return frozenset(endpoints | {endpoint.rsplit("/", 1)[0] + "/" + plugin for endpoint in endpoints for plugin in PLUGIN_NAMES})
+
+
+def fetch_glances(url, node_config):
+    """Fetch one collector URL that belongs to the registry allow-list."""
+    allowed = collector_allowlist(node_config)
+    if url not in allowed or not url.endswith("/all"):
+        raise ValueError("Unknown collector destination")
+    try:
+        result = fetch_fixed_json(url, allowed)
+        if not isinstance(result, dict) or not isinstance(result.get("cpu"), dict) or not isinstance(result.get("mem"), dict):
+            raise ValueError("Missing core collector data")
+        result["_sourceMode"] = "all"
+        return result
+    except Exception:
+        # A blocked /all route must not make a reachable node appear offline.
+        # Fixed plugin paths, four workers, each with the same bounded deadline.
+        base = url.rsplit("/", 1)[0]
+        result, missing = {}, []
+
+        def read_plugin(plugin):
+            try:
+                return plugin, fetch_fixed_json(base + "/" + plugin, allowed), None
+            except Exception:
+                return plugin, None, "unavailable"
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="glances-plugin") as pool:
+            for plugin, value, error in pool.map(read_plugin, PLUGIN_NAMES):
+                if error is None:
+                    result[plugin] = value
+                else:
+                    missing.append(plugin)
+        if not isinstance(result.get("cpu"), dict) and not isinstance(result.get("mem"), dict):
+            raise TimeoutError("Core collectors unavailable")
+        result["_sourceMode"], result["_missingSources"] = "plugins", missing
+        return result
+
+
+def uptime_seconds(value):
+    if not isinstance(value, str):
+        return None
+    found = re.fullmatch(r"(?:(\d+) days?,\s*)?(\d+):(\d{2}):(\d{2})", value.strip())
+    if not found:
+        return None
+    days, hours, minutes, seconds = (int(v or 0) for v in found.groups())
+    if minutes >= 60 or seconds >= 60:
+        return None
+    return days * 86400 + hours * 3600 + minutes * 60 + seconds
+
+
+def amp_entries(raw, name, now):
+    amps = raw.get("amps", [])
+    if not isinstance(amps, list):
+        return [], None, True
+    result = next((entry.get("result", "") for entry in amps if isinstance(entry, dict) and entry.get("name") == name), "")
+    if not isinstance(result, str):
+        return [], None, True
+    rows = [line.split("|") for line in result[:65536].splitlines()[:201]]
+    checked = next((row[1] for row in rows if len(row) == 2 and row[0] == "checked_at"), None)
+    checked_ts = parse_time(checked)
+    stale = checked_ts is None or now - checked_ts > STALE_SECONDS or checked_ts > now + 30
+    return rows, checked, stale
+
+
+def _dicts(value):
+    return [entry for entry in value if isinstance(entry, dict)] if isinstance(value, list) else []
+
+
+def _network_metrics(raw, metrics):
+    network = _dicts(raw.get("network"))
+    physical = [entry for entry in network if re.match(r"^(en|eth|wl)[a-zA-Z0-9_.:-]*$", str(entry.get("interface_name", "")))]
+    selected = physical or [entry for entry in network if entry.get("interface_name") == "tailscale0"]
+    metrics["networkInterface"] = " + ".join(clean_text(entry.get("interface_name"), 60) for entry in selected) or None
+    metrics["networkScope"] = "physical interfaces" if physical else "Tailscale interface" if selected else None
+    for output, source in (("networkRxBytesPerSec", "bytes_recv_rate_per_sec"), ("networkTxBytesPerSec", "bytes_sent_rate_per_sec")):
+        values = [number(entry.get(source)) if (number(entry.get("time_since_update")) or 0) <= STALE_SECONDS else None for entry in selected]
+        metrics[output] = sum(values) if values and all(value is not None for value in values) else None
+
+
+def _sensor_and_power_metrics(raw, metrics):
+    temperatures = [entry for entry in _dicts(raw.get("sensors")) if entry.get("unit") in {"C", "°C"} and number(entry.get("value"), maximum=150) is not None]
+    preferred = next((entry for entry in temperatures if entry.get("label") in {"CPU", "Package id 0", "Tctl"}), temperatures[0] if temperatures else {})
+    metrics["temperatureC"] = number(preferred.get("value"), maximum=150)
+    metrics["temperatureLabel"] = clean_text(preferred.get("label"), 80) or None
+    # An optional "Power" AMP reports scalar component watts; never label it wall power.
+    power = next((entry.get("result") for entry in _dicts(raw.get("amps")) if entry.get("name") == "Power"), None)
+    if isinstance(power, str) and re.fullmatch(r"\s*\d+(?:\.\d+)?\s*", power):
+        metrics["componentPowerWatts"] = number(power.strip(), maximum=3000)
+    metrics["powerWatts"] = metrics["componentPowerWatts"]
+    metrics["componentPowerLabel"] = metrics["powerLabel"] = "Component power (not wall draw)"
+
+
+def sanitize_glances(raw, now):
+    """Build explicit safe fields; never forward a Glances object wholesale."""
+    if not isinstance(raw, dict):
+        raise ValueError("Invalid collector response")
+    metrics = dict.fromkeys(METRIC_KEYS)
+    cpu = raw.get("cpu") if isinstance(raw.get("cpu"), dict) else {}
+    mem = raw.get("mem") if isinstance(raw.get("mem"), dict) else {}
+    load = raw.get("load") if isinstance(raw.get("load"), dict) else {}
+    interval = number(cpu.get("time_since_update"))
+    metrics["cpuPercent"] = number(cpu.get("total"), maximum=100) if interval is None or interval <= STALE_SECONDS else None
+    metrics["sampleIntervalSeconds"] = interval
+    metrics["cpuCores"] = number(cpu.get("cpucore"))
+    metrics["memoryUsedBytes"] = number(mem.get("used"))
+    metrics["memoryTotalBytes"] = number(mem.get("total"))
+    metrics["memoryPercent"] = number(mem.get("percent"), maximum=100)
+    metrics["load1"] = number(load.get("min1"))
+    metrics["uptimeSeconds"] = uptime_seconds(raw.get("uptime"))
+    root = next((entry for entry in _dicts(raw.get("fs")) if entry.get("mnt_point") == "/"), {})
+    metrics["diskUsedBytes"] = number(root.get("used"))
+    metrics["diskTotalBytes"] = number(root.get("size"))
+    metrics["diskPercent"] = number(root.get("percent"), maximum=100)
+    metrics["diskMount"] = "/" if root else None
+    _network_metrics(raw, metrics)
+    _sensor_and_power_metrics(raw, metrics)
+    rows, checked, stale = amp_entries(raw, "Services", now)
+    services = [{"name": clean_text(row[0], 120), "state": "unknown" if stale else clean_text(row[1], 60), "subState": "stale sample" if stale else clean_text(row[2], 120), "checkedAt": checked, "stale": stale} for row in rows if len(row) == 3 and row[0] != "checked_at"]
+    if stale:
+        metrics["componentPowerWatts"] = metrics["powerWatts"] = None
+    return {"metrics": metrics, "services": services, "servicesCheckedAt": checked, "servicesStale": stale, "sampleIntervalSeconds": interval, "partial": bool(raw.get("_missingSources")), "missingSources": [name for name in raw.get("_missingSources", []) if name in PLUGIN_NAMES], "sourceMode": raw.get("_sourceMode", "all")}
+
+
+class ClusterCollector:
+    def __init__(self, store, fetcher, clock=time.time, poll_seconds=POLL_SECONDS, node_config=()):
+        self.store, self.fetcher, self.clock, self.poll_seconds = store, fetcher, clock, poll_seconds
+        self.node_config = tuple(node_config)
+        self.lock = threading.Lock()
+        self.stop_event = threading.Event()
+        self.thread = None
+        self.samples = {
+            config["id"]: {"id": config["id"], "name": config["name"], "role": config["role"], "status": "loading", "checkedAt": None, "lastSuccess": None, "latencyMs": None, "error": None, "metrics": dict.fromkeys(METRIC_KEYS), "services": [], "source": {"url": config["url"], "lastCheckedAt": None}, "servicesStale": True}
+            for config in self.node_config
+        }
+
+    def _collect(self, config):
+        started = time.monotonic()
+        now = self.clock()
+        try:
+            sanitized = sanitize_glances(self.fetcher(config.get("collector_url", config["url"])), now)
+            scope = config.get("power_scope") or config["name"] + " component power"
+            sanitized["metrics"]["componentPowerLabel"] = sanitized["metrics"]["powerLabel"] = scope + " (not wall draw)"
+            with self.lock:
+                sample = {**self.samples[config["id"]], **sanitized, "status": "online", "checkedAt": iso(now), "lastSuccess": iso(now), "latencyMs": round((time.monotonic() - started) * 1000, 1), "error": None, "source": {"url": config["url"], "lastCheckedAt": iso(now)}}
+                self.samples[config["id"]] = sample
+            self.store.save_history(config["id"], sample["metrics"], now)
+        except Exception as error:
+            # Error types only: library messages may contain destinations/headers.
+            category = "timeout" if isinstance(error, TimeoutError) else "unreachable" if isinstance(error, OSError) else "invalid_response"
+            with self.lock:
+                old = self.samples[config["id"]]
+                self.samples[config["id"]] = {**old, "status": "stale" if old["lastSuccess"] else "offline", "checkedAt": iso(now), "error": category, "source": {"url": config["url"], "lastCheckedAt": iso(now)}}
+            self.store.save_history(config["id"], {}, now)
+
+    def collect_once(self):
+        if not self.node_config:
+            return
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(self.node_config), thread_name_prefix="cluster-node") as executor:
+            list(executor.map(self._collect, self.node_config))
+
+    def _run(self):
+        while not self.stop_event.is_set():
+            started = time.monotonic()
+            try:
+                self.collect_once()
+            except Exception:
+                pass  # A transient storage issue must not kill the HTTP service.
+            self.stop_event.wait(max(1, self.poll_seconds - (time.monotonic() - started)))
+
+    def start(self):
+        if self.thread is None:
+            self.thread = threading.Thread(target=self._run, daemon=True, name="cluster-collector")
+            self.thread.start()
+
+    def stop(self):
+        self.stop_event.set()
+        if self.thread is not None:
+            self.thread.join(timeout=5)
+
+    def snapshot(self):
+        now = self.clock()
+        with self.lock:
+            nodes = copy.deepcopy(list(self.samples.values()))
+        for node in nodes:
+            last_success = parse_time(node["lastSuccess"])
+            node["sampleAgeSeconds"] = round(max(0, now - last_success), 1) if last_success is not None else None
+            if last_success is not None and now - last_success > STALE_SECONDS:
+                node["status"] = "offline" if node["error"] else "stale"
+                node["metrics"] = {**node["metrics"], **dict.fromkeys(METRIC_KEYS)}
+            # Service freshness is independent of the metrics collector.
+            checked = parse_time(node.get("servicesCheckedAt"))
+            stale = checked is None or now - checked > STALE_SECONDS or checked > now + 30
+            node["servicesStale"] = stale
+            if stale:
+                node["services"] = [{**entry, "state": "unknown", "stale": True, "subState": "stale sample"} for entry in node["services"]]
+        return nodes
+
+
+class TrackerApp:
+    def __init__(self, state_dir, node_config=(), fetcher=None, clock=time.time, poll_seconds=POLL_SECONDS, hub_node=None):
+        self.clock = clock
+        self.poll_seconds = poll_seconds
+        self.node_config = tuple(node_config)
+        self.collector_source = hub_node or "hub"
+        self.store = TrackerStore(state_dir, clock, node_ids=(node["id"] for node in self.node_config))
+        self.dashboard = DashboardStore(self.store)
+        fetcher = fetcher or functools.partial(fetch_glances, node_config=self.node_config)
+        self.collector = ClusterCollector(self.store, fetcher, clock, poll_seconds, node_config=self.node_config)
+
+    def overview(self):
+        nodes = self.collector.snapshot()
+        return {
+            "generatedAt": iso(self.clock()), "nodes": nodes,
+            "links": [{"source": self.collector_source, "target": node["id"], "kind": "collector", "status": node["status"], "latencyMs": node["latencyMs"], "checkedAt": node["checkedAt"]} for node in nodes],
+            "projects": self.store.projects(), "tasks": self.store.tasks(), "activity": self.store.activity(),
+            "sources": [{"node": node["id"], "url": node["source"]["url"], "status": node["status"], "checkedAt": node["checkedAt"], "lastSuccess": node["lastSuccess"], "servicesCheckedAt": node.get("servicesCheckedAt")} for node in nodes],
+            "pollSeconds": self.poll_seconds, "staleAfterSeconds": STALE_SECONDS,
+            "dashboard": self.dashboard.current(),
+        }
+
+    def dashboard_view(self, query):
+        """The applied layout, or a proposal for preview. Layout is never written over HTTP."""
+        ident = query.get("proposal", [""])[0]
+        try:
+            if not ident:
+                return self.dashboard.current()
+            proposal = self.dashboard.proposal(ident)
+            return {**proposal, "preview": True, "version": proposal["baseVersion"]}
+        except DashboardError as error:
+            raise APIError(error.status, error.code, error.message)
+
+    def route(self, method, path, query, body=None):
+        if method == "GET":
+            if path == "/api/overview":
+                return 200, self.overview()
+            if path == "/api/projects":
+                return 200, {"projects": self.store.projects()}
+            if path == "/api/tasks":
+                return 200, {"tasks": self.store.tasks()}
+            if path == "/api/activity":
+                return 200, {"activity": self.store.activity()}
+            if path == "/api/dashboard":
+                return 200, self.dashboard_view(query)
+            if path == "/api/history":
+                return 200, self.store.history(query.get("node", [""])[0], query.get("range", ["1h"])[0])
+        if method == "POST":
+            if path == "/api/projects":
+                return 201, {"project": self.store.create_project(body)}
+            if path == "/api/tasks":
+                return 201, {"task": self.store.create_task(body)}
+            if path == "/api/notes":
+                return 201, {"note": self.store.add_note(body)}
+        match = re.fullmatch(r"/api/(projects|tasks)/([a-zA-Z0-9_-]{1,80})", path)
+        if match and method == "PATCH":
+            kind = "project" if match[1] == "projects" else "task"
+            return 200, {kind: self.store.update(kind, match[2], body)}
+        if match and match[1] == "tasks" and method == "DELETE":
+            try:
+                revision = int(query.get("revision", [""])[0])
+            except (ValueError, TypeError):
+                raise APIError(400, "revision_required", "Task deletion requires its revision")
+            self.store.delete_task(match[2], revision)
+            return 200, {"ok": True}
+        raise APIError(404, "not_found", "API route not found")

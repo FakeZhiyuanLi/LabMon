@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+# Real configuration and state live outside the repo (~/.config/labmon,
+# ~/.local/state/labmon). Never commit a filled-in copy here.
+config/config.json
+config/nodes.json
+config/services.json
+*.sqlite3
+*.sqlite3-*
+.DS_Store

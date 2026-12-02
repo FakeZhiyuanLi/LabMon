@@ -1,0 +1,75 @@
+// Run with: node --test tests/js/
+import test from "node:test";
+import assert from "node:assert/strict";
+import { resolveRoute, renderPage, historyNeeds, navHTML, previewBanner, landingId } from "../../assets/js/dashboard.js";
+import { renderWidget, WIDGETS } from "../../assets/js/widgets.js";
+
+const spec = {
+  schema: 1,
+  title: "Lab",
+  nav: ["home", "nodes"],
+  pages: [
+    { id: "home", title: "Home", widgets: [] },
+    { id: "hidden", title: "Hidden", widgets: [] },
+  ],
+};
+const data = {
+  nodes: [{ id: "alpha", name: "alpha", status: "online", metrics: { cpuPercent: 12.5 }, services: [{ name: "web", state: "failed" }] }],
+  projects: [{ id: "p1", name: "Backups", status: "active", node: "alpha", links: [{ label: "Docs", url: "https://example.org/" }] }],
+  tasks: [{ id: "t1", projectId: "p1", title: "Check", status: "todo", priority: "urgent" }],
+  activity: [],
+};
+const ctx = { history: () => [] };
+
+test("routes resolve to built-ins, spec pages, or the landing page", () => {
+  assert.equal(resolveRoute(spec, "nodes"), "nodes");
+  assert.equal(resolveRoute(spec, "tasks"), "tasks"); // built-in, even when not in the nav
+  assert.equal(resolveRoute(spec, "hidden"), "hidden");
+  assert.equal(resolveRoute(spec, "nope"), "home");
+  assert.equal(landingId(spec), "home");
+});
+
+test("nav lists the spec's pages in order with escaped titles", () => {
+  const html = navHTML({ ...spec, pages: [{ id: "home", title: "<b>Home</b>", widgets: [] }] });
+  assert.match(html, /href="#home".*href="#nodes"/s);
+  assert.ok(html.includes("&lt;b&gt;Home&lt;/b&gt;"));
+});
+
+test("two half widgets share a row; a lone half spans the page", () => {
+  const page = { widgets: [{ type: "text", body: "a", width: "half" }, { type: "text", body: "b", width: "half" }, { type: "text", body: "c", width: "half" }] };
+  const html = renderPage(page, data, ctx);
+  assert.equal((html.match(/split-even/g) || []).length, 1);
+  assert.ok(html.indexOf(">c<") > html.indexOf("</div>"));
+});
+
+test("every catalog widget renders, and text is escaped", () => {
+  for (const type of Object.keys(WIDGETS)) {
+    const widget = { type, node: "alpha", metric: "cpuPercent", items: [{ label: "x", url: "https://example.org/" }], body: "<script>alert(1)</script>" };
+    const html = renderWidget(widget, data, ctx);
+    assert.equal(typeof html, "string", type);
+    assert.ok(!html.includes("<script>"), type);
+  }
+});
+
+test("unknown widgets and missing nodes degrade to a note", () => {
+  assert.match(renderWidget({ type: "iframe" }, data, ctx), /Unknown widget/);
+  assert.match(renderWidget({ type: "metric-chart", node: "ghost", metric: "cpuPercent" }, data, ctx), /not registered/);
+  assert.equal(renderWidget({ type: "links", items: [{ label: "x", url: "javascript:alert(1)" }] }, data, ctx).includes("javascript:"), false);
+});
+
+test("filters: failed services and urgent tasks first", () => {
+  assert.match(renderWidget({ type: "service-list", status: "problem" }, data, ctx), /web/);
+  assert.match(renderWidget({ type: "task-list" }, data, ctx), /Check.*Urgent/s);
+});
+
+test("charts request the history they need, deduplicated by the caller", () => {
+  const page = { widgets: [{ type: "metric-chart", node: "alpha", metric: "cpuPercent" }, { type: "metric-chart", node: "alpha", metric: "diskPercent", range: "24h" }, { type: "summary" }] };
+  assert.deepEqual(historyNeeds(page), [["alpha", "1h"], ["alpha", "24h"]]);
+});
+
+test("the preview banner says how to apply and escapes the note", () => {
+  const html = previewBanner({ id: "abcd1234", status: "open", author: "claude-code", note: "<i>x</i>" });
+  assert.match(html, /labmon dashboard apply abcd1234/);
+  assert.ok(html.includes("&lt;i&gt;x&lt;/i&gt;"));
+  assert.equal(previewBanner(null), "");
+});

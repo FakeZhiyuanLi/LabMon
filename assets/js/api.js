@@ -1,0 +1,57 @@
+// Thin client for the tracker API served by scripts/serve.py.
+// Same-origin only; the server checks Host/Origin on writes.
+
+const TIMEOUT_MS = 12000;
+
+export class ApiError extends Error {
+  constructor(message, status, current) {
+    super(message);
+    this.status = status;
+    this.current = current;
+  }
+}
+
+async function request(path, { method = "GET", body } = {}) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+  try {
+    const response = await fetch(path, {
+      method,
+      credentials: "same-origin",
+      cache: "no-store",
+      signal: controller.signal,
+      headers: body ? { "Content-Type": "application/json" } : {},
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    let data = {};
+    try {
+      data = await response.json();
+    } catch {
+      // Non-JSON error pages carry no useful message.
+    }
+    if (!response.ok) {
+      const message = data.message || data.error?.message || `Request failed (${response.status})`;
+      throw new ApiError(message, response.status, data.current);
+    }
+    return data;
+  } catch (error) {
+    if (error.name === "AbortError") throw new ApiError("The tracker took too long to respond.", 0);
+    if (error instanceof ApiError) throw error;
+    throw new ApiError("Can't reach the tracker. Check your Tailscale connection.", 0);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export const api = {
+  overview: () => request("/api/overview"),
+  dashboard: (proposal) => request("/api/dashboard" + (proposal ? `?proposal=${encodeURIComponent(proposal)}` : "")),
+  history: (node, range) => request(`/api/history?node=${encodeURIComponent(node)}&range=${encodeURIComponent(range)}`),
+  createProject: (body) => request("/api/projects", { method: "POST", body }),
+  updateProject: (id, body) => request(`/api/projects/${encodeURIComponent(id)}`, { method: "PATCH", body }),
+  createTask: (body) => request("/api/tasks", { method: "POST", body }),
+  updateTask: (id, body) => request(`/api/tasks/${encodeURIComponent(id)}`, { method: "PATCH", body }),
+  deleteTask: (id, revision) =>
+    request(`/api/tasks/${encodeURIComponent(id)}?revision=${encodeURIComponent(revision)}`, { method: "DELETE" }),
+  addNote: (body) => request("/api/notes", { method: "POST", body }),
+};

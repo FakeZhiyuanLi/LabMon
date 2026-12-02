@@ -1,0 +1,351 @@
+// Entry point: routing, polling, rendering and event wiring.
+
+import { api } from "./api.js";
+import { ago, esc } from "./format.js";
+import { attentionItems } from "./health.js";
+import { $, $$ } from "./ui.js";
+import { BUILTIN_PAGES, resolveRoute, pageOf, pageTitle, navHTML, renderPage, historyNeeds, previewBanner, landingId } from "./dashboard.js";
+import { renderNodes, selectedNodeId } from "./nodes.js";
+import { renderProjectList, renderProjectDetail, defaultProjectFilters } from "./projects.js";
+import { renderTasks, defaultTaskFilters } from "./tasks.js";
+import { renderActivity, defaultActivityFilters } from "./activity.js";
+import { renderServices, defaultServiceFilters, failedServiceCount } from "./services.js";
+import { createEditor } from "./editor.js";
+
+const POLL_SECONDS = 15;
+const HISTORY_MAX_AGE_MS = 30000;
+
+const state = {
+  data: null,
+  error: "",
+  lastSuccess: 0,
+  refreshing: false,
+  route: { raw: "", view: "", id: null },
+  dashboard: null, // { version, spec } of the applied layout, or of the proposal being previewed
+  preview: null,
+  navKey: "",
+  range: "1h",
+  history: new Map(), // "node|range" -> { at, points }
+  filters: { projects: defaultProjectFilters(), tasks: defaultTaskFilters(), activity: defaultActivityFilters(), services: defaultServiceFilters() },
+  pendingRender: false,
+};
+
+let toastTimer = null;
+function toast(message, isError = false) {
+  const el = $("#toast");
+  clearTimeout(toastTimer);
+  el.textContent = message;
+  el.className = "toast" + (isError ? " toast-error" : "");
+  el.hidden = false;
+  toastTimer = setTimeout(() => (el.hidden = true), isError ? 6000 : 3000);
+}
+
+function parseRoute() {
+  const [raw = "", rawId = ""] = location.hash.replace(/^#\/?/, "").split("/");
+  return { raw, view: resolveRoute(state.dashboard?.spec, raw), id: rawId ? decodeURIComponent(rawId) : null };
+}
+
+// ---- rendering -------------------------------------------------------------
+
+function viewHTML() {
+  const { data, route, filters } = state;
+  if (!data || !state.dashboard) {
+    return state.error
+      ? `<div class="empty"><p class="empty-title">Can't load the dashboard</p><p>${esc(state.error)}</p><button class="btn primary" type="button" data-action="refresh">Try again</button></div>`
+      : `<div class="loading" aria-busy="true">Loading the latest readings…</div>`;
+  }
+  if (route.view === "nodes") {
+    const nodeId = selectedNodeId(data, route.id);
+    const points = state.history.get(nodeId + "|" + state.range)?.points || [];
+    return renderNodes(data, { nodeId, range: state.range, points });
+  }
+  if (route.view === "projects") return route.id ? renderProjectDetail(data, route.id) : renderProjectList(data, filters.projects);
+  if (route.view === "services") return renderServices(data, filters.services);
+  if (route.view === "tasks") return renderTasks(data, filters.tasks);
+  if (route.view === "activity") return renderActivity(data, filters.activity);
+  const page = pageOf(state.dashboard.spec, route.view);
+  return page ? renderPage(page, data, { history: historyPoints }) : "";
+}
+
+function render() {
+  const root = $("#view");
+  const active = document.activeElement;
+  const keep = active && root.contains(active) && active.id ? { id: active.id, start: active.selectionStart, end: active.selectionEnd } : null;
+  root.innerHTML = previewBanner(state.preview) + viewHTML();
+  if (keep) {
+    const el = document.getElementById(keep.id);
+    if (el) {
+      el.focus();
+      if (typeof keep.start === "number" && el.setSelectionRange) el.setSelectionRange(keep.start, keep.end);
+    }
+  }
+  state.pendingRender = false;
+  renderChrome();
+}
+
+function renderNav() {
+  const spec = state.dashboard?.spec;
+  if (!spec) return;
+  const key = JSON.stringify([spec.title, spec.nav, (spec.pages || []).map((p) => [p.id, p.title])]);
+  if (state.navKey === key) return;
+  state.navKey = key;
+  $("#nav").innerHTML = navHTML(spec);
+  $("#brand-name").textContent = spec.title;
+  $("#brand-mark").textContent = spec.title.trim().charAt(0).toUpperCase() || "L";
+}
+
+function setBadge(id, value, kind = "count") {
+  const el = document.getElementById("nav-badge-" + id);
+  if (!el) return;
+  el.textContent = value || "";
+  el.className = kind === "count" ? "nav-count" : "nav-badge " + kind;
+  el.hidden = !value;
+}
+
+function renderChrome() {
+  const { data, route } = state;
+  renderNav();
+  $$(".nav a[data-nav]").forEach((a) => {
+    if (a.dataset.nav === route.view) a.setAttribute("aria-current", "page");
+    else a.removeAttribute("aria-current");
+  });
+  const spec = state.dashboard?.spec;
+  document.title = `${pageTitle(spec, route.view)} · ${spec?.title || "LabMon"}`;
+  renderConnection();
+  if (!data) return;
+  setBadge("nodes", (data.nodes || []).length);
+  setBadge("services", failedServiceCount(data), "is-problem");
+  setBadge("projects", (data.projects || []).length);
+  setBadge("tasks", (data.tasks || []).filter((t) => t.status !== "done").length);
+  const landing = landingId(spec);
+  if (!BUILTIN_PAGES[landing]) {
+    const items = attentionItems(data);
+    setBadge(landing, items.length, items.some((i) => i.level === "problem") ? "is-problem" : "is-warn");
+  }
+}
+
+function renderConnection() {
+  const el = $("#connection");
+  if (state.error && state.data) {
+    el.className = "connection is-down";
+    el.textContent = `Reconnecting… last update ${ago(state.lastSuccess)}`;
+  } else if (state.lastSuccess) {
+    el.className = "connection is-live";
+    el.textContent = `Live · updated ${ago(state.lastSuccess)}`;
+  } else {
+    el.className = "connection";
+    el.textContent = state.error ? "Offline" : "Connecting…";
+  }
+}
+
+// Re-render unless the user is typing or choosing in a form control; then wait.
+function renderSoon() {
+  const active = document.activeElement;
+  const busy = active && $("#view").contains(active) && /^(INPUT|SELECT|TEXTAREA)$/.test(active.tagName) && active.type !== "checkbox";
+  if (busy || $("#editor").open) state.pendingRender = true;
+  else render();
+}
+
+// ---- data ------------------------------------------------------------------
+
+const historyPoints = (node, range) => state.history.get(node + "|" + range)?.points || [];
+
+// [node, range] pairs the current page charts: the node view, or a page's metric widgets.
+function historyWanted() {
+  if (!state.data) return [];
+  if (state.route.view === "nodes") {
+    const node = selectedNodeId(state.data, state.route.id);
+    return node ? [[node, state.range]] : [];
+  }
+  const known = new Set((state.data.nodes || []).map((n) => n.id));
+  const wanted = historyNeeds(pageOf(state.dashboard?.spec, state.route.view)).filter(([node]) => known.has(node));
+  return [...new Map(wanted.map((pair) => [pair.join("|"), pair])).values()];
+}
+
+async function loadHistory() {
+  const view = state.route.view;
+  const due = historyWanted().filter(([node, range]) => {
+    const cached = state.history.get(node + "|" + range);
+    return !cached || Date.now() - cached.at >= HISTORY_MAX_AGE_MS;
+  });
+  if (!due.length) return;
+  await Promise.all(
+    due.map(async ([node, range]) => {
+      try {
+        const result = await api.history(node, range);
+        state.history.set(node + "|" + range, { at: Date.now(), points: result.points || [] });
+      } catch {
+        // History is decoration; the live values still show.
+      }
+    }),
+  );
+  if (state.route.view === view) renderSoon();
+}
+
+// A new applied layout (e.g. an agent ran `labmon dashboard apply`) re-renders at once.
+function adoptDashboard(dashboard) {
+  if (state.preview || !dashboard?.spec) return false;
+  const changed = !state.dashboard || state.dashboard.version !== dashboard.version;
+  state.dashboard = { version: dashboard.version, spec: dashboard.spec };
+  if (changed) state.route = parseRoute();
+  return changed;
+}
+
+async function refresh({ fromPoll = false } = {}) {
+  if (state.refreshing) return;
+  state.refreshing = true;
+  $("#refresh").disabled = true;
+  try {
+    const data = await api.overview();
+    if (!Array.isArray(data.nodes) || !Array.isArray(data.projects)) throw new Error("The tracker sent an incomplete response.");
+    state.data = { tasks: [], activity: [], ...data };
+    const layoutChanged = adoptDashboard(data.dashboard);
+    state.error = "";
+    state.lastSuccess = Date.now();
+    if (fromPoll && !layoutChanged) renderSoon();
+    else render();
+    loadHistory();
+  } catch (error) {
+    state.error = error.message;
+    if (state.data) renderConnection();
+    else render();
+    if (!fromPoll) toast(error.message, true);
+  } finally {
+    state.refreshing = false;
+    $("#refresh").disabled = false;
+  }
+}
+
+// ---- events ----------------------------------------------------------------
+
+const editor = createEditor({ getData: () => state.data, onSaved: () => refresh(), toast });
+const find = (kind, id) => (state.data?.[kind] || []).find((x) => x.id === id);
+const currentProject = () => (state.route.view === "projects" ? state.route.id : null);
+
+document.addEventListener("click", (event) => {
+  const action = event.target.closest("[data-action]");
+  if (action) {
+    const { action: name, id, project, status } = action.dataset;
+    if (name === "refresh") refresh();
+    if (name === "new-project") editor.open("project", null);
+    if (name === "edit-project") editor.open("project", find("projects", id));
+    if (name === "new-task") editor.open("task", null, { projectId: project || currentProject() || undefined, status });
+    if (name === "edit-task") editor.open("task", find("tasks", id));
+    if (name === "new-note") editor.open("note", null, { projectId: project || currentProject() || undefined });
+    if (name === "clear-project-filters") {
+      state.filters.projects = defaultProjectFilters();
+      render();
+    }
+    return;
+  }
+  const range = event.target.closest("[data-range]");
+  if (range) {
+    state.range = range.dataset.range;
+    render();
+    loadHistory();
+    return;
+  }
+  const row = event.target.closest("tr[data-href]");
+  if (row && !event.target.closest("a, button")) {
+    location.hash = row.dataset.href;
+    return;
+  }
+  const serviceFilter = event.target.closest("[data-filter-service]");
+  if (serviceFilter) {
+    state.filters.services.status = serviceFilter.dataset.filterService;
+    render();
+    return;
+  }
+  const statusFilter = event.target.closest("[data-filter-status]");
+  if (statusFilter) {
+    state.filters.projects.status = statusFilter.dataset.filterStatus;
+    render();
+  }
+});
+
+const FILTER_INPUTS = {
+  "project-search": ["projects", "q"],
+  "project-node": ["projects", "node"],
+  "task-search": ["tasks", "q"],
+  "task-project": ["tasks", "project"],
+  "activity-search": ["activity", "q"],
+  "activity-project": ["activity", "project"],
+  "activity-notes": ["activity", "notesOnly"],
+  "service-search": ["services", "q"],
+  "service-node": ["services", "node"],
+};
+
+function onFilter(event) {
+  const target = FILTER_INPUTS[event.target.id];
+  if (!target) return;
+  const [group, key] = target;
+  state.filters[group][key] = event.target.type === "checkbox" ? event.target.checked : event.target.value;
+  render();
+}
+
+$("#view").addEventListener("input", (event) => {
+  if (event.target.tagName === "INPUT" && event.target.type !== "checkbox") onFilter(event);
+});
+$("#view").addEventListener("change", async (event) => {
+  if (event.target.tagName === "SELECT" || event.target.type === "checkbox") onFilter(event);
+  const taskId = event.target.dataset.moveTask;
+  const task = taskId && find("tasks", taskId);
+  if (!task) return;
+  event.target.disabled = true;
+  try {
+    await api.updateTask(task.id, { status: event.target.value, revision: task.revision });
+    toast("Task moved");
+  } catch (error) {
+    toast(error.message, true);
+  }
+  event.target.blur();
+  refresh();
+});
+$("#view").addEventListener("focusout", () => {
+  setTimeout(() => {
+    if (state.pendingRender && !$("#view").contains(document.activeElement)) render();
+  }, 0);
+});
+$("#editor").addEventListener("close", () => state.pendingRender && render());
+$("#refresh").addEventListener("click", () => refresh());
+
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "/" || /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement?.tagName) || $("#editor").open) return;
+  const search = $("#view input[type=search]");
+  if (search) {
+    event.preventDefault();
+    search.focus();
+  }
+});
+
+window.addEventListener("hashchange", () => {
+  state.route = parseRoute();
+  render();
+  window.scrollTo(0, 0);
+  loadHistory();
+});
+
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) refresh({ fromPoll: true });
+});
+
+// ?proposal=<id> previews a proposed layout with live data; nothing is applied.
+async function start() {
+  const proposal = new URLSearchParams(location.search).get("proposal");
+  if (proposal) {
+    try {
+      const preview = await api.dashboard(proposal);
+      state.preview = preview;
+      state.dashboard = { version: preview.version, spec: preview.spec };
+    } catch (error) {
+      toast(`Can't load proposal ${proposal}: ${error.message}`, true);
+    }
+  }
+  state.route = parseRoute();
+  render();
+  refresh();
+}
+
+start();
+setInterval(() => !document.hidden && refresh({ fromPoll: true }), POLL_SECONDS * 1000);
+setInterval(renderConnection, 5000);

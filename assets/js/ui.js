@@ -1,0 +1,78 @@
+// Small HTML building blocks shared by the views. Every value is escaped.
+
+import { esc, isNum, label, safeURL, hostOf } from "./format.js";
+
+export const $ = (q, root = document) => root.querySelector(q);
+export const $$ = (q, root = document) => Array.from(root.querySelectorAll(q));
+
+export const dot = (level) => `<span class="dot dot-${esc(level)}" aria-hidden="true"></span>`;
+
+export const pill = (level, text) => `<span class="pill pill-${esc(level)}">${dot(level)}${esc(text)}</span>`;
+
+const PROJECT_LEVEL = { active: "ok", review: "info", blocked: "warn", planned: "neutral", paused: "neutral", done: "muted" };
+export const projectPill = (status) => pill(PROJECT_LEVEL[status] || "neutral", label(status));
+
+export function linkButtons(links = [], { max = 3, compact = false } = {}) {
+  const safe = links.map((l) => ({ ...l, href: safeURL(l.url) })).filter((l) => l.href);
+  if (!safe.length) return "";
+  const shown = safe.slice(0, max);
+  const extra = safe.length - shown.length;
+  return (
+    `<span class="link-row">` +
+    shown
+      .map(
+        (l) =>
+          `<a class="link-btn${compact ? " compact" : ""}" href="${esc(l.href)}" target="_blank" rel="noopener noreferrer" title="${esc(l.href)}">` +
+          `${esc(l.label || hostOf(l.href))}<span class="ext" aria-hidden="true">↗</span></a>`,
+      )
+      .join("") +
+    (extra > 0 ? `<span class="link-more">+${extra}</span>` : "") +
+    `</span>`
+  );
+}
+
+export function meter(value, { warn = 80, danger = 90 } = {}) {
+  if (!isNum(value)) return `<span class="meter"><span style="width:0"></span></span>`;
+  const level = value >= danger ? "problem" : value >= warn ? "warn" : "ok";
+  const width = Math.max(0, Math.min(100, value));
+  return `<span class="meter meter-${level}" role="presentation"><span style="width:${width.toFixed(1)}%"></span></span>`;
+}
+
+export function sparkline(points, key, { height = 44, max = null } = {}) {
+  const values = points.map((p) => p[key]).filter(isNum);
+  if (values.length < 2) return `<div class="spark-empty">Collecting history…</div>`;
+  const top = max ?? Math.max(...values, 1);
+  const width = 300;
+  const step = width / (values.length - 1);
+  const y = (v) => (height - 2 - (Math.min(v, top) / top) * (height - 4)).toFixed(1);
+  const line = values.map((v, i) => `${i ? "L" : "M"}${(i * step).toFixed(1)},${y(v)}`).join("");
+  const area = `${line}L${width},${height}L0,${height}Z`;
+  return (
+    `<svg class="spark" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" aria-hidden="true">` +
+    `<path class="spark-area" d="${area}"/><path class="spark-line" d="${line}"/></svg>`
+  );
+}
+
+export const empty = (title, body = "", action = "") =>
+  `<div class="empty"><p class="empty-title">${esc(title)}</p>${body ? `<p>${esc(body)}</p>` : ""}${action}</div>`;
+
+export function sectionHead(title, { sub = "", action = "", count = null } = {}) {
+  return (
+    `<div class="section-head"><div><h2>${esc(title)}${count != null ? ` <span class="count">${esc(count)}</span>` : ""}</h2>` +
+    (sub ? `<p>${esc(sub)}</p>` : "") +
+    `</div>${action}</div>`
+  );
+}
+
+export const nodeChip = (id, name) =>
+  `<a class="chip" href="#nodes/${encodeURIComponent(id)}">${esc(name || id)}</a>`;
+
+export const NON_NODE_LABELS = { external: "External", unassigned: "Unassigned" };
+
+export const NO_NODES_HINT = "Enroll a node with scripts/node_enroll.py on the hub, then restart the hub.";
+
+export function placeChip(nodeId, nodes) {
+  const node = nodes.find((n) => n.id === nodeId);
+  if (node) return nodeChip(node.id, node.name);
+  return `<span class="chip chip-plain">${esc(NON_NODE_LABELS[nodeId] || nodeId || "Unassigned")}</span>`;
+}

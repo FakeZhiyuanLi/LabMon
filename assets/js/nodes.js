@@ -1,0 +1,244 @@
+// Nodes: pick a machine, see how it's doing and what runs on it.
+
+import { esc, pct, bytes, rate, ago, uptime, num, isNum, dateTime } from "./format.js";
+import { nodeLevel, NODE_TEXT, serviceLevel, serviceText, nodeIssues, serviceCounts } from "./health.js";
+import { dot, pill, meter, sparkline, empty, sectionHead, linkButtons, projectPill, NO_NODES_HINT } from "./ui.js";
+
+export const RANGES = [["1h", "1 hour"], ["6h", "6 hours"], ["24h", "24 hours"]];
+const SERVICE_ORDER = { problem: 0, unknown: 1, ok: 2, idle: 3 };
+
+function rail(nodes, selected) {
+  const online = nodes.filter((n) => n.status === "online").length;
+  return (
+    `<nav class="node-rail" aria-label="Nodes">` +
+    `<a class="rail-item${selected ? "" : " is-active"}" href="#nodes"${selected ? "" : ' aria-current="page"'}>` +
+    `<span class="rail-all" aria-hidden="true">▦</span><span><strong>All nodes</strong><small>${online} of ${nodes.length} online</small></span></a>` +
+    nodes
+      .map((n) => {
+        const level = nodeLevel(n);
+        const m = n.metrics || {};
+        const sub = n.status === "online" ? `CPU ${pct(m.cpuPercent)} · Mem ${pct(m.memoryPercent)}` : NODE_TEXT[level];
+        return (
+          `<a class="rail-item${n.id === selected ? " is-active" : ""}" href="#nodes/${encodeURIComponent(n.id)}"` +
+          `${n.id === selected ? ' aria-current="page"' : ""}>${dot(level)}<span><strong>${esc(n.name || n.id)}</strong><small>${esc(sub)}</small></span></a>`
+        );
+      })
+      .join("") +
+    `</nav>`
+  );
+}
+
+function metaLine(node) {
+  const m = node.metrics || {};
+  const parts = [`Updated ${ago(node.lastSuccess || node.checkedAt)}`];
+  if (isNum(m.uptimeSeconds)) parts.push(`up ${uptime(m.uptimeSeconds)}`);
+  if (isNum(m.cpuCores)) parts.push(`${m.cpuCores} cores`);
+  if (isNum(m.load1)) parts.push(`load ${num(m.load1, 2)}`);
+  if (isNum(m.temperatureC)) parts.push(`${num(m.temperatureC)} °C`);
+  if (isNum(m.powerWatts)) parts.push(`${num(m.powerWatts, 1)} W (components)`);
+  return parts.map(esc).join(" · ");
+}
+
+function tile(title, value, sub, chart) {
+  return `<div class="tile"><div class="tile-head"><span>${esc(title)}</span><strong class="num">${esc(value)}</strong></div><small>${esc(sub)}</small>${chart}</div>`;
+}
+
+function metrics(node, points, range) {
+  const m = node.metrics || {};
+  const toggle =
+    `<div class="segmented" role="group" aria-label="History range">` +
+    RANGES.map(([id, text]) => `<button type="button" data-range="${id}" aria-pressed="${id === range}">${text}</button>`).join("") +
+    `</div>`;
+  return (
+    `<section class="panel">${sectionHead("Resources", { action: toggle })}<div class="tiles">` +
+    tile("CPU", pct(m.cpuPercent, 1), isNum(m.load1) ? `Load ${num(m.load1, 2)}` : "", sparkline(points, "cpuPercent", { max: 100 })) +
+    tile("Memory", pct(m.memoryPercent, 1), `${bytes(m.memoryUsedBytes)} of ${bytes(m.memoryTotalBytes)}`, sparkline(points, "memoryPercent", { max: 100 })) +
+    tile("Disk", pct(m.diskPercent, 1), `${bytes(m.diskUsedBytes)} of ${bytes(m.diskTotalBytes)}${m.diskMount ? " on " + m.diskMount : ""}`, sparkline(points, "diskPercent", { max: 100 })) +
+    tile("Network in", rate(m.networkRxBytesPerSec), `Out ${rate(m.networkTxBytesPerSec)}`, sparkline(points, "networkRxBytesPerSec")) +
+    `</div></section>`
+  );
+}
+
+function services(node) {
+  const list = [...(node.services || [])].sort(
+    (a, b) => SERVICE_ORDER[serviceLevel(a)] - SERVICE_ORDER[serviceLevel(b)] || a.name.localeCompare(b.name),
+  );
+  if (!list.length) {
+    return `<section class="panel">${sectionHead("Services")}${empty("No service list for this node", "List services in ~/.config/labmon-agent/services.json on the node to see them here.")}</section>`;
+  }
+  const c = serviceCounts(node);
+  const summary = [c.ok && `${c.ok} running`, c.problem && `${c.problem} failed`, c.idle && `${c.idle} not running`, c.unknown && `${c.unknown} unknown`]
+    .filter(Boolean)
+    .join(" · ");
+  const rows = list
+    .map((s) => {
+      const level = serviceLevel(s);
+      const detail = s.subState && s.subState !== "running" ? s.subState : "";
+      return (
+        `<li class="svc" title="${esc(s.state + (s.subState ? " / " + s.subState : ""))}">${dot(level)}<span class="svc-name">${esc(s.name)}</span>` +
+        `<span class="svc-state${level === "problem" ? " text-problem" : ""}">${esc(level === "ok" && detail ? detail : serviceText(s))}</span></li>`
+      );
+    })
+    .join("");
+  return `<section class="panel">${sectionHead("Services", { sub: summary + (node.servicesCheckedAt ? " · checked " + ago(node.servicesCheckedAt) : "") })}<ul class="svc-grid">${rows}</ul></section>`;
+}
+
+function projectsHere(node, projects) {
+  const here = projects.filter((p) => p.node === node.id);
+  if (!here.length) return "";
+  const rows = here
+    .map(
+      (p) =>
+        `<li class="proj-line"><span class="proj-line-head"><a class="strong-link" href="#projects/${encodeURIComponent(p.id)}">${esc(p.name)}</a>${projectPill(p.status)}</span>${linkButtons(p.links, { compact: true })}</li>`,
+    )
+    .join("");
+  return `<section class="panel">${sectionHead("Projects", { count: here.length })}<ul class="svc-list">${rows}</ul></section>`;
+}
+
+function diagnostics(node) {
+  const m = node.metrics || {};
+  const rows = [
+    ["Collector", node.source?.url],
+    ["Last success", dateTime(node.lastSuccess)],
+    ["Last attempt", dateTime(node.checkedAt)],
+    ["Response time", isNum(node.latencyMs) ? num(node.latencyMs) + " ms" : "—"],
+    ["Sample interval", isNum(node.sampleIntervalSeconds) ? num(node.sampleIntervalSeconds, 0) + " s" : "—"],
+    ["Network interface", m.networkInterface],
+    ["Error", node.error],
+    ["Missing sources", (node.missingSources || []).join(", ")],
+  ].filter(([, v]) => v);
+  return (
+    `<details class="panel diagnostics"><summary>Collector diagnostics</summary><dl>` +
+    rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("") +
+    `</dl></details>`
+  );
+}
+
+// ---- all-nodes overview ----------------------------------------------------
+
+const sum = (values) => values.filter(isNum).reduce((a, b) => a + b, 0);
+
+export function clusterTotals(nodes) {
+  const live = nodes.filter((n) => n.status === "online" || n.status === "stale");
+  const m = (key) => live.map((n) => (n.metrics || {})[key]);
+  const cores = sum(m("cpuCores"));
+  const weighted = sum(live.map((n) => (isNum(n.metrics?.cpuPercent) && isNum(n.metrics?.cpuCores) ? n.metrics.cpuPercent * n.metrics.cpuCores : null)));
+  const services = { ok: 0, idle: 0, problem: 0, unknown: 0 };
+  for (const n of nodes) for (const [k, v] of Object.entries(serviceCounts(n))) services[k] += v;
+  return {
+    online: nodes.filter((n) => n.status === "online").length,
+    total: nodes.length,
+    cores,
+    cpuPercent: cores ? weighted / cores : null,
+    memUsed: sum(m("memoryUsedBytes")),
+    memTotal: sum(m("memoryTotalBytes")),
+    diskUsed: sum(m("diskUsedBytes")),
+    diskTotal: sum(m("diskTotalBytes")),
+    rx: sum(m("networkRxBytesPerSec")),
+    tx: sum(m("networkTxBytesPerSec")),
+    services,
+  };
+}
+
+const ratio = (used, total) => (total ? (used / total) * 100 : null);
+
+function summaryTile(label, value, sub, bar = "") {
+  return `<div class="stat"><span class="stat-label">${esc(label)}</span><strong class="num">${esc(value)}</strong>${bar}<small>${sub}</small></div>`;
+}
+
+export function totalsStrip(t) {
+  const memPct = ratio(t.memUsed, t.memTotal);
+  const diskPct = ratio(t.diskUsed, t.diskTotal);
+  const s = t.services;
+  const serviceSub = [s.problem && `<span class="text-problem">${s.problem} failed</span>`, s.idle && `${s.idle} not running`].filter(Boolean).join(" · ") || "none failed";
+  return (
+    `<div class="stats">` +
+    summaryTile("Nodes online", `${t.online} / ${t.total}`, t.online === t.total ? "all reachable" : `<span class="text-problem">${t.total - t.online} unreachable</span>`) +
+    summaryTile("CPU", pct(t.cpuPercent, 1), `${num(t.cores)} cores in total`, meter(t.cpuPercent)) +
+    summaryTile("Memory", pct(memPct, 0), `${esc(bytes(t.memUsed))} of ${esc(bytes(t.memTotal))}`, meter(memPct)) +
+    summaryTile("Disk", pct(diskPct, 0), `${esc(bytes(t.diskUsed))} of ${esc(bytes(t.diskTotal))}`, meter(diskPct)) +
+    summaryTile("Network", rate(t.rx), `in · ${esc(rate(t.tx))} out`) +
+    summaryTile("Services", `${s.ok} running`, serviceSub) +
+    `</div>`
+  );
+}
+
+function usageCell(value, used, total) {
+  return `<td class="usage"><div class="usage-top"><span class="num">${pct(value)}</span><small>${isNum(total) ? esc(bytes(used)) + " / " + esc(bytes(total)) : ""}</small></div>${meter(value)}</td>`;
+}
+
+function nodeRow(n) {
+  const level = nodeLevel(n);
+  const m = n.metrics || {};
+  const href = `#nodes/${encodeURIComponent(n.id)}`;
+  const c = serviceCounts(n);
+  const reachable = n.status === "online" || n.status === "stale";
+  const services = (n.services || []).length
+    ? `${c.ok}<small> running</small>${c.problem ? ` <span class="text-problem">${c.problem} failed</span>` : ""}`
+    : `<small>no list</small>`;
+  const cells = reachable
+    ? `<td class="usage"><div class="usage-top"><span class="num">${pct(m.cpuPercent)}</span><small>${isNum(m.cpuCores) ? m.cpuCores + " cores" : ""}${isNum(m.load1) ? " · load " + num(m.load1, 2) : ""}</small></div>${meter(m.cpuPercent)}</td>` +
+      usageCell(m.memoryPercent, m.memoryUsedBytes, m.memoryTotalBytes) +
+      usageCell(m.diskPercent, m.diskUsedBytes, m.diskTotalBytes) +
+      `<td class="num nowrap">${esc(rate(m.networkRxBytesPerSec))}<small class="block">out ${esc(rate(m.networkTxBytesPerSec))}</small></td>` +
+      `<td class="nowrap">${services}</td>` +
+      `<td class="num nowrap">${esc(uptime(m.uptimeSeconds))}${isNum(m.temperatureC) ? `<small class="block">${num(m.temperatureC)} °C</small>` : ""}</td>`
+    : `<td colspan="6" class="down-cell">No data since ${esc(n.lastSuccess ? ago(n.lastSuccess) : "it was added")}</td>`;
+  return (
+    `<tr class="node-row level-${level}" data-href="${href}">` +
+    `<th scope="row"><a href="${href}">${dot(level)}<span><strong>${esc(n.name || n.id)}</strong><small>${esc(n.role || "")}</small></span></a></th>` +
+    `<td>${pill(level, NODE_TEXT[level])}</td>${cells}</tr>`
+  );
+}
+
+function renderOverview(data) {
+  const nodes = data.nodes || [];
+  const t = clusterTotals(nodes);
+  const issues = nodes.flatMap((n) => (n.status === "online" ? nodeIssues(n).map((i) => ({ ...i, node: n })) : []));
+  return (
+    `<header class="page-head"><div><h1>All nodes</h1><p class="lede">Live totals across your nodes. Select a node for its history and services.</p></div></header>` +
+    totalsStrip(t) +
+    (issues.length
+      ? `<div class="callout callout-${issues.some((i) => i.level === "problem") ? "problem" : "warn"}">${dot(issues.some((i) => i.level === "problem") ? "problem" : "warn")}${issues.map((i) => esc(`${i.node.name || i.node.id}: ${i.text}`)).join(" · ")}</div>`
+      : "") +
+    nodeTable(nodes)
+  );
+}
+
+export function nodeTable(nodes) {
+  return (
+    `<section class="panel panel-table"><div class="table-scroll"><table class="node-table"><thead><tr>` +
+    `<th scope="col">Node</th><th scope="col">Status</th><th scope="col">CPU</th><th scope="col">Memory</th><th scope="col">Disk</th>` +
+    `<th scope="col">Network in</th><th scope="col">Services</th><th scope="col">Uptime</th></tr></thead><tbody>` +
+    nodes.map(nodeRow).join("") +
+    `</tbody></table></div></section>`
+  );
+}
+
+export function renderNodes(data, { nodeId, range, points }) {
+  const nodes = data.nodes || [];
+  if (!nodes.length) return empty("No nodes registered", NO_NODES_HINT);
+  if (!nodeId) return renderOverview(data);
+  const node = nodes.find((n) => n.id === nodeId) || nodes[0];
+  const level = nodeLevel(node);
+  const issues = node.status === "online" ? nodeIssues(node) : [];
+  const banner = node.status !== "online"
+    ? `<div class="callout callout-${level}">${dot(level)}${esc(node.status === "offline" ? "This node is unreachable." : "This node stopped reporting; values below may be old.")} Last data ${esc(ago(node.lastSuccess))}.</div>`
+    : issues.length
+      ? `<div class="callout callout-${level}">${dot(level)}${issues.map((i) => esc(i.text)).join(" · ")}</div>`
+      : "";
+  return (
+    `<div class="nodes-layout">${rail(nodes, node.id)}<div class="node-detail">` +
+    `<header class="page-head"><div><h1>${esc(node.name || node.id)} ${pill(level, NODE_TEXT[level])}</h1>` +
+    `<p class="lede">${esc(node.role || "")}</p><p class="meta">${metaLine(node)}</p></div></header>` +
+    banner +
+    metrics(node, points, range) +
+    `<div class="split">${services(node)}<div>${projectsHere(node, data.projects || [])}</div></div>` +
+    diagnostics(node) +
+    `</div></div>`
+  );
+}
+
+// null means the all-nodes overview; an unknown id falls back to it too.
+export const selectedNodeId = (data, requested) =>
+  (data.nodes || []).some((n) => n.id === requested) ? requested : null;

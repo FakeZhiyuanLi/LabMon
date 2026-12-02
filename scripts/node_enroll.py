@@ -1,0 +1,369 @@
+#!/usr/bin/env python3
+"""Enroll a new node: build its bundle, then verify and approve it on the hub.
+
+Authority stays with the hub operator. A bundle carries no secret: only the
+operator's public SSH key, checksummed agent files, and a one-time nonce that
+ties the node's answer to this request. Nothing the node reports is trusted
+on its own. ``enroll`` checks every claim against what this machine observes
+directly (Tailscale peer identity, the SSH host key it authenticated, the
+service reader checksum, the collector), shows the result, and changes the
+registry only after the operator types the node id to confirm.
+
+  bundle  <id> --role TEXT [--runtime ...] [--ssh-target ...] [--ttl-hours N]
+  deliver <id>            copy and unpack the bundle over existing SSH
+  enroll  <id> [--yes]    pull manifest, verify, confirm, add to the registry
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import hashlib
+import http.client
+import json
+from pathlib import Path
+import re
+import secrets
+import shlex
+import shutil
+import subprocess
+import sys
+import tarfile
+
+try:
+    from labmon_config import ConfigError, load_config
+    from node_registry import (EMPTY_REGISTRY, RUNTIMES, RegistryError, backup, load_registry, now as utc_now,
+                               peer_map, registry_with_node, safe_json, tailscale_status, write_receipt)
+except ImportError:  # pragma: no cover - imported as scripts.node_enroll
+    from scripts.labmon_config import ConfigError, load_config
+    from scripts.node_registry import (EMPTY_REGISTRY, RUNTIMES, RegistryError, backup, load_registry, now as utc_now,
+                                       peer_map, registry_with_node, safe_json, tailscale_status, write_receipt)
+
+ROOT = Path(__file__).resolve().parents[1]
+AGENT_DIR = ROOT / "agent"
+BUNDLE_FILES = ("prepare_node.py", "README.md")
+GLANCES_REQUIREMENT = "glances[web]==4.4.1\n"  # newest Glances 4.x that supports Python 3.9
+REMOTE_MANIFEST = ".local/state/labmon-agent/manifest.json"
+DEFAULT_TTL_HOURS = 24
+SAFE_ID = re.compile(r"^[a-z][a-z0-9-]{0,62}$")
+SSH_OPTIONS = ["-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=10"]
+PROBE_TIMEOUT_SECONDS = 6
+
+
+class EnrollError(Exception):
+    pass
+
+
+def now():
+    return dt.datetime.now(dt.timezone.utc)
+
+
+def sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def run(argv, *, timeout=30, input_bytes=None):
+    # Without input, give the child /dev/null: an inherited stdin lets ssh
+    # swallow the operator's typed approval before the prompt can read it.
+    stdin = {"input": input_bytes} if input_bytes is not None else {"stdin": subprocess.DEVNULL}
+    try:
+        return subprocess.run(argv, capture_output=True, timeout=timeout, check=False, **stdin)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise EnrollError(f"Command failed to run: {argv[0]}: {error}") from error
+
+
+def enrollment_dir(state_dir: Path, node_id: str) -> Path:
+    return state_dir / "enrollments" / node_id
+
+
+def safe_node_id(node_id: str) -> str:
+    if not SAFE_ID.fullmatch(node_id):
+        raise EnrollError("Node id must be lowercase letters, digits and dashes")
+    return node_id
+
+
+def read_registry(path: Path) -> dict:
+    """The registry, or an empty one if the operator has not created it yet."""
+    return load_registry(path) if Path(path).exists() else json.loads(json.dumps(EMPTY_REGISTRY))
+
+
+def ssh_config(target: str) -> dict:
+    result = run(["ssh", "-G", target])
+    if result.returncode != 0:
+        raise EnrollError(f"ssh -G {target} failed")
+    config = {}
+    for line in result.stdout.decode().splitlines():
+        key, _, value = line.partition(" ")
+        config.setdefault(key, value)
+    return config
+
+
+def operator_pubkey(target: str) -> str:
+    identity = Path(ssh_config(target).get("identityfile", "~/.ssh/id_ed25519")).expanduser()
+    public = identity.with_name(identity.name + ".pub")
+    try:
+        text = public.read_text().strip()
+    except OSError as error:
+        raise EnrollError(f"Operator public key not readable: {public}") from error
+    if not re.fullmatch(r"ssh-(ed25519|rsa) [A-Za-z0-9+/=]+( .*)?", text):
+        raise EnrollError(f"{public} does not look like an SSH public key")
+    return text
+
+
+def payload_files() -> dict:
+    return {
+        "read_services.py": (AGENT_DIR / "read_services.py").read_bytes(),
+        "glances-requirements.txt": GLANCES_REQUIREMENT.encode(),
+    }
+
+
+def build_enrollment(node_id, *, role, runtime, ssh_target, pubkey, tailnet, payload, ttl_hours, created=None):
+    created = created or now()
+    return {
+        "schema": 1,
+        "node_id": node_id,
+        "nonce": secrets.token_hex(16),
+        "created_at": created.isoformat(timespec="seconds"),
+        "expires_at": (created + dt.timedelta(hours=ttl_hours)).isoformat(timespec="seconds"),
+        "role": role,
+        "runtime": runtime,
+        "ssh_target": ssh_target,
+        "coordinator_pubkey": pubkey,
+        "tailnet": dict(tailnet),
+        "payload": {path: sha256_bytes(data) for path, data in sorted(payload.items())},
+    }
+
+
+def write_bundle(directory: Path, enrollment: dict, payload: dict) -> Path:
+    bundle_dir = directory / "bundle"
+    if bundle_dir.exists():
+        shutil.rmtree(bundle_dir)
+    (bundle_dir / "payload").mkdir(parents=True, mode=0o700)
+    for name in BUNDLE_FILES:
+        shutil.copy2(AGENT_DIR / name, bundle_dir / name)
+    for relative, data in payload.items():
+        (bundle_dir / "payload" / relative).write_bytes(data)
+    (bundle_dir / "enrollment.json").write_text(json.dumps(enrollment, indent=2) + "\n")
+    archive = directory / f"onboard-{enrollment['node_id']}.tar.gz"
+    with tarfile.open(archive, "w:gz") as tar:
+        tar.add(bundle_dir, arcname=f"onboard-{enrollment['node_id']}")
+    archive.chmod(0o600)
+    return archive
+
+
+def bundle(node_id, *, config, role, runtime="host", ssh_target=None, ttl_hours=DEFAULT_TTL_HOURS, pubkey=None):
+    node_id = safe_node_id(node_id)
+    if runtime not in RUNTIMES:
+        raise EnrollError(f"runtime must be one of {', '.join(RUNTIMES)}")
+    if any(row["id"] == node_id for row in read_registry(config.registry)["nodes"]):
+        raise EnrollError(f"{node_id} is already in the registry")
+    target = ssh_target or f"{config.node_user}@{config.node_hostname(node_id)}"
+    payload = payload_files()
+    tailnet = {"dns_suffix": config.tailnet_domain, "collector_port": config.collector_port}
+    enrollment = build_enrollment(node_id, role=role, runtime=runtime, ssh_target=target,
+                                  pubkey=pubkey or operator_pubkey(target), tailnet=tailnet,
+                                  payload=payload, ttl_hours=ttl_hours)
+    directory = enrollment_dir(config.state_dir, node_id)
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    archive = write_bundle(directory, enrollment, payload)
+    pending = {key: enrollment[key] for key in ("node_id", "nonce", "created_at", "expires_at", "role", "runtime", "ssh_target", "payload")}
+    pending["explicit_ssh_target"] = ssh_target is not None
+    pending["reader_sha256"] = enrollment["payload"]["read_services.py"]
+    pending["archive"] = str(archive)
+    pending["archive_sha256"] = sha256_bytes(archive.read_bytes())
+    safe_json(directory / "pending.json", pending)
+    return pending
+
+
+def load_pending(state_dir: Path, node_id: str) -> dict:
+    path = enrollment_dir(state_dir, node_id) / "pending.json"
+    try:
+        pending = json.loads(path.read_text())
+    except (OSError, ValueError) as error:
+        raise EnrollError(f"No open enrollment for {node_id}; run `bundle` first") from error
+    if dt.datetime.fromisoformat(pending["expires_at"]) < now():
+        raise EnrollError(f"The {node_id} bundle expired at {pending['expires_at']}; build a new one")
+    return pending
+
+
+def deliver(node_id, *, state_dir):
+    """Convenience for a node this machine can already reach over SSH."""
+    pending = load_pending(state_dir, node_id)
+    archive = Path(pending["archive"])
+    if sha256_bytes(archive.read_bytes()) != pending["archive_sha256"]:
+        raise EnrollError("Local bundle archive changed since it was built")
+    remote_dir = f"labmon-onboarding/{node_id}"
+    script = (f"set -e; rm -rf {shlex.quote(remote_dir)}; mkdir -p {shlex.quote(remote_dir)}; "
+              f"tar -xzf - -C {shlex.quote(remote_dir)}; echo \"$HOME/{remote_dir}/onboard-{node_id}\"")
+    result = run(["ssh", *SSH_OPTIONS, pending["ssh_target"], script], input_bytes=archive.read_bytes(), timeout=60)
+    if result.returncode != 0:
+        raise EnrollError("Delivery failed: " + result.stderr.decode()[-400:])
+    return {"ok": True, "node": node_id, "bundle_dir": result.stdout.decode().strip()}
+
+
+def known_host_fingerprints(target: str) -> set:
+    """Fingerprints of the host keys this machine already trusts for the target."""
+    config = ssh_config(target)
+    name = config.get("hostkeyalias") or config.get("hostname") or target
+    result = run(["ssh-keygen", "-F", name, "-l", "-E", "sha256"])
+    prints = set()
+    for line in result.stdout.decode().splitlines():
+        parts = line.split()
+        if len(parts) >= 3 and not line.startswith("#") and parts[2].startswith("SHA256:"):
+            prints.add(parts[2])
+    return prints
+
+
+def pull_manifest(target: str) -> dict:
+    # StrictHostKeyChecking=yes: the read itself authenticates the node.
+    result = run(["ssh", *SSH_OPTIONS, target, "cat", REMOTE_MANIFEST])
+    if result.returncode != 0:
+        raise EnrollError(f"Could not read the manifest on {target}; has `prepare_node.py all` run there?")
+    try:
+        return json.loads(result.stdout)
+    except ValueError as error:
+        raise EnrollError("Node manifest is not valid JSON") from error
+
+
+def probe_collector(ipv4: str, port: int) -> bool:
+    connection = http.client.HTTPConnection(ipv4, port, timeout=PROBE_TIMEOUT_SECONDS)
+    try:
+        connection.request("GET", "/api/4/system", headers={"Connection": "close"})
+        return connection.getresponse().status == 200
+    except (OSError, http.client.HTTPException, ValueError):
+        return False
+    finally:
+        connection.close()
+
+
+def verify(pending, manifest, *, peer, known_prints, collector_ok):
+    """Return (checks, problems). Each check compares a node claim to a hub observation."""
+    evidence = manifest.get("evidence", {})
+    device_prints = {key.get("fingerprint") for key in evidence.get("ssh_host_keys", [])}
+    checks = {
+        "nonce matches this bundle": manifest.get("nonce") == pending["nonce"] and manifest.get("node_id") == pending["node_id"],
+        "Tailscale peer online": bool(peer and peer.get("online")),
+        "Tailscale nodekey matches": bool(peer) and peer.get("public_key") == evidence.get("tailscale_public_key"),
+        "Tailscale IPv4 matches": bool(peer) and peer.get("tailscale_ip") == evidence.get("tailscale_ipv4"),
+        "SSH host key matches known_hosts": bool(known_prints) and known_prints <= device_prints,
+        "service reader checksum matches bundle": evidence.get("service_reader_sha256") == pending["reader_sha256"],
+        "collector reachable from hub": collector_ok,
+    }
+    return checks, [name for name, ok in checks.items() if not ok]
+
+
+def registry_entry(pending, manifest):
+    evidence = manifest["evidence"]
+    entry = {
+        "id": pending["node_id"],
+        "hostname": pending["node_id"],
+        "role": pending["role"],
+        "runtime": pending["runtime"],
+        "tailscale_ipv4": evidence["tailscale_ipv4"],
+        "tailscale_public_key": evidence["tailscale_public_key"],
+        "managed": True,
+        "monitoring": {"enabled": True},
+        "enrolled_at": utc_now(),
+    }
+    if pending.get("explicit_ssh_target"):
+        entry["ssh_target"] = pending["ssh_target"]
+    return entry
+
+
+def prompt_stderr(prompt: str) -> str:
+    """Prompt on stderr so stdout stays a single JSON document."""
+    print(prompt, end="", file=sys.stderr, flush=True)
+    line = sys.stdin.readline()
+    if not line:
+        raise EOFError
+    return line
+
+
+def confirm(node_id, summary, *, assume_yes=False, reader=prompt_stderr) -> bool:
+    print(summary, file=sys.stderr)
+    if assume_yes:
+        return True
+    try:
+        answer = reader(f"Type '{node_id}' to approve enrolling this node: ")
+    except EOFError:
+        return False
+    return answer.strip() == node_id
+
+
+def format_summary(pending, manifest, checks):
+    evidence = manifest.get("evidence", {})
+    system = evidence.get("os", {})
+    lines = [f"Enrollment request for {pending['node_id']} ({pending['role']})",
+             f"  device: {evidence.get('hostname')} {system.get('system')} {system.get('release')} {system.get('arch')}",
+             f"  tailscale: {evidence.get('tailscale_dns')} {evidence.get('tailscale_ipv4')} {evidence.get('tailscale_public_key')}"]
+    lines += [f"  [{'ok' if ok else 'FAIL'}] {name}" for name, ok in checks.items()]
+    return "\n".join(lines)
+
+
+def observe_node(pending, config):
+    manifest = pull_manifest(pending["ssh_target"])
+    peer = peer_map(tailscale_status()).get(config.node_hostname(pending["node_id"]).lower())
+    known = known_host_fingerprints(pending["ssh_target"])
+    collector = probe_collector(manifest.get("evidence", {}).get("tailscale_ipv4", ""), config.collector_port)
+    return manifest, peer, known, collector
+
+
+def enroll(node_id, *, config, assume_yes=False, reader=prompt_stderr, observe=None):
+    """``observe`` lets tests replace the network observations."""
+    node_id = safe_node_id(node_id)
+    pending = load_pending(config.state_dir, node_id)
+    registry = read_registry(config.registry)
+    manifest, peer, known, collector = observe() if observe else observe_node(pending, config)
+    checks, problems = verify(pending, manifest, peer=peer, known_prints=known, collector_ok=collector)
+    if problems:
+        return {"ok": False, "node": node_id, "blocked": "verification-failed", "problems": problems, "checks": checks}
+    if not confirm(node_id, format_summary(pending, manifest, checks), assume_yes=assume_yes, reader=reader):
+        return {"ok": False, "node": node_id, "blocked": "not-approved", "checks": checks}
+    candidate = registry_with_node(registry, registry_entry(pending, manifest))
+    receipt = {"version": 1, "at": utc_now(), "action": "enroll", "node": node_id, "ok": True, "checks": checks}
+    receipt["backup"] = backup(config.registry, config.state_dir)
+    safe_json(config.registry, candidate)
+    receipt["receipt"] = write_receipt(config.state_dir, "enroll", node_id, receipt)
+    # The nonce is spent; a retry needs a new bundle.
+    directory = enrollment_dir(config.state_dir, node_id)
+    (directory / "pending.json").rename(directory / f"used-{pending['nonce'][:8]}.json")
+    receipt["next"] = "Restart the hub so it starts collecting from the new node."
+    return receipt
+
+
+def parser():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--config", help="LabMon config file (default: $LABMON_CONFIG or ~/.config/labmon/config.json)")
+    sub = p.add_subparsers(dest="action", required=True)
+    b = sub.add_parser("bundle", help="Build a one-time onboarding bundle for a new node")
+    b.add_argument("node")
+    b.add_argument("--role", required=True, help="What the node does, shown on the dashboard")
+    b.add_argument("--runtime", choices=RUNTIMES, default="host")
+    b.add_argument("--ssh-target", help="SSH alias or user@host (default: node_user@<node>.<tailnet_domain>)")
+    b.add_argument("--ttl-hours", type=int, default=DEFAULT_TTL_HOURS)
+    d = sub.add_parser("deliver", help="Copy and unpack the bundle on a node this machine can already SSH to")
+    d.add_argument("node")
+    e = sub.add_parser("enroll", help="Verify the node's manifest and, after approval, register it")
+    e.add_argument("node")
+    e.add_argument("--yes", action="store_true", help="Skip the typed confirmation")
+    return p
+
+
+def main(argv=None):
+    args = parser().parse_args(argv)
+    try:
+        config = load_config(args.config)
+        if args.action == "bundle":
+            result = {"ok": True, **bundle(args.node, config=config, role=args.role, runtime=args.runtime,
+                                           ssh_target=args.ssh_target, ttl_hours=args.ttl_hours)}
+        elif args.action == "deliver":
+            result = deliver(args.node, state_dir=config.state_dir)
+        else:
+            result = enroll(args.node, config=config, assume_yes=args.yes)
+    except (EnrollError, RegistryError, ConfigError) as error:
+        result = {"ok": False, "error": str(error)}
+    print(json.dumps(result, indent=2))
+    return 0 if result.get("ok") else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
