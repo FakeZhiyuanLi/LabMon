@@ -81,6 +81,10 @@ block to the same `services.json`:
 - `prefix` (optional) limits the list to names that start with it.
 - `links` (optional) adds a button per environment.
 - `capacity` (optional) is how many may run at once.
+- `strip_prefix` (optional) shows `web` for `proj-web`.
+- `legacy_lines` (optional) writes the older 7-field lines, without the kind
+  field, for other dashboards that read the same Glances feed. LabMon then
+  names the kind from the node's runtime.
 
 The reader (`read_environments.py`, which Glances runs as `[amp_projects]`) is
 read-only. It runs `incus list`, `podman ps` and `docker ps`, and never starts

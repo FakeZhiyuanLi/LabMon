@@ -125,6 +125,20 @@ class OutputFileTests(unittest.TestCase):
             self.assertEqual(sorted(p.name for p in out.parent.iterdir()), ["environments.txt"])
 
 
+class CompatibilityTests(unittest.TestCase):
+    def test_legacy_lines_and_stripped_names(self):
+        config = read_environments.parse_config({"environments": {"sources": ["podman"], "prefix": "proj-",
+                                                                  "strip_prefix": True, "legacy_lines": True}})
+        rows = [("proj-diayn", "running", None, "", "Podman"), ("proj-faas-mvp", "exited", None, "", "Podman")]
+        lines = read_environments.render(config, rows).splitlines()[1:]
+        self.assertEqual(lines, ["project|diayn|running||||", "project|faas-mvp|exited||||"])
+        self.assertTrue(all(len(line.split("|")) == 7 for line in lines))  # what older parsers accept
+        parsed, _ = parse_environments([line.split("|") for line in lines], None, False)
+        self.assertEqual([e["kind"] for e in with_kind(parsed, "podman")], ["Podman", "Podman"])
+        with self.assertRaises(read_environments.EnvironmentsConfigError):
+            read_environments.parse_config({"environments": {"legacy_lines": "yes"}})
+
+
 class CommandCheckTests(unittest.TestCase):
     def test_command_entries_report_installed_or_not(self):
         config = read_services.parse_config({"services": [

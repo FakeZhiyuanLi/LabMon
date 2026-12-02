@@ -8,7 +8,11 @@ Glances runs this as its ``[amp_projects]`` command. It reads the optional
       "sources": ["incus", "podman", "docker"],
       "prefix": "proj-",                       (optional: only names starting with this)
       "links": {"proj-web": "http://node:6080/vnc.html"},
-      "capacity": 2                            (optional: how many may run at once)
+      "capacity": 2,                           (optional: how many may run at once)
+      "strip_prefix": true,                    (optional: show "web" for "proj-web")
+      "legacy_lines": true                     (optional: 7-field lines for readers that
+                                                know no kind field; the hub then names
+                                                the kind from the node's runtime)
     }
 
 and prints the hub's environment lines::
@@ -54,7 +58,8 @@ def parse_config(document):
     block = (document or {}).get("environments") if isinstance(document, dict) else None
     if block is None:
         return None
-    if not isinstance(block, dict) or set(block) - {"sources", "prefix", "links", "capacity", "incus_command", "podman_command", "docker_command"}:
+    if not isinstance(block, dict) or set(block) - {"sources", "prefix", "links", "capacity", "strip_prefix", "legacy_lines",
+                                                    "incus_command", "podman_command", "docker_command"}:
         raise EnvironmentsConfigError("environments must be an object with sources, prefix, links, capacity")
     sources = block.get("sources", list(SOURCES))
     if not isinstance(sources, list) or not sources or any(s not in SOURCES for s in sources):
@@ -68,10 +73,13 @@ def parse_config(document):
     capacity = block.get("capacity")
     if capacity is not None and (type(capacity) is not int or not 0 < capacity <= 1000):
         raise EnvironmentsConfigError("environments.capacity must be a positive integer")
+    flags = {name: block.get(name, False) for name in ("strip_prefix", "legacy_lines")}
+    if not all(type(value) is bool for value in flags.values()):
+        raise EnvironmentsConfigError("strip_prefix and legacy_lines must be true or false")
     commands = {s: block.get(f"{s}_command", s) for s in SOURCES}
     if not all(isinstance(c, str) and c and "\n" not in c for c in commands.values()):
         raise EnvironmentsConfigError("*_command must be a command name or absolute path")
-    return {"sources": sources, "prefix": prefix, "links": links, "capacity": capacity, "commands": commands}
+    return {"sources": sources, "prefix": prefix, "links": links, "capacity": capacity, "commands": commands, **flags}
 
 
 def _json(argv, runner, lines=False):
@@ -143,7 +151,9 @@ def render(config, rows, now=None):
         lines.append(f"capacity|{sum(state == 'running' for _, state, *_ in rows)}|{config['capacity']}")
     for name, state, memory, limit, kind in rows:
         link = config["links"].get(name, "")
-        lines.append("|".join(["project", clean(name), clean(state), clean(memory), clean(limit), clean(link), "", clean(kind)]))
+        shown = name[len(config["prefix"]):] if config.get("strip_prefix") and config["prefix"] else name
+        fields = ["project", clean(shown), clean(state), clean(memory), clean(limit), clean(link), ""]
+        lines.append("|".join(fields if config.get("legacy_lines") else fields + [clean(kind)]))
     return "\n".join(lines) + "\n"
 
 
