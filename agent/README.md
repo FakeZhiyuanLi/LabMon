@@ -61,5 +61,35 @@ reported:
 ```
 
 The reader is read-only. It runs `systemctl show`, `docker inspect` and
-`pm2 jlist`, and never starts or stops anything. Changes appear on the hub
+`pm2 jlist`, and never starts or stops anything.
+
+## Containers and VMs
+
+To show this node's containers and VMs on the hub, add an `environments`
+block to the same `services.json`:
+
+```json
+"environments": {
+  "sources": ["incus", "podman", "docker"],
+  "prefix": "proj-",
+  "links": {"proj-web": "http://this-node:6080/vnc.html"},
+  "capacity": 2
+}
+```
+
+- `sources` says which tools to ask.
+- `prefix` (optional) limits the list to names that start with it.
+- `links` (optional) adds a button per environment.
+- `capacity` (optional) is how many may run at once.
+
+The reader (`read_environments.py`, which Glances runs as `[amp_projects]`) is
+read-only. It runs `incus list`, `podman ps` and `docker ps`, and never starts
+or stops anything.
+
+To show whether a tool is installed, add a `command` entry to the services
+list. It appears as Installed or Not installed:
+
+```json
+{"type": "command", "command": "claude", "label": "Claude Code"}
+``` Changes appear on the hub
 within about 15 seconds. You do not need to restart anything.

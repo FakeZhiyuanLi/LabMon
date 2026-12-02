@@ -2,7 +2,7 @@
 
 import { esc, pct, bytes, rate, ago, uptime, num, isNum, dateTime } from "./format.js";
 import { nodeLevel, NODE_TEXT, serviceLevel, serviceText, nodeIssues, serviceCounts } from "./health.js";
-import { dot, pill, meter, sparkline, empty, sectionHead, linkButtons, projectPill, NO_NODES_HINT } from "./ui.js";
+import { dot, pill, meter, sparkline, empty, sectionHead, linkButtons, projectPill, NO_NODES_HINT, environmentRow, sortEnvironments, envLevel } from "./ui.js";
 
 export const RANGES = [["1h", "1 hour"], ["6h", "6 hours"], ["24h", "24 hours"]];
 const SERVICE_ORDER = { problem: 0, unknown: 1, ok: 2, idle: 3 };
@@ -73,7 +73,7 @@ function services(node) {
   const rows = list
     .map((s) => {
       const level = serviceLevel(s);
-      const detail = s.subState && s.subState !== "running" ? s.subState : "";
+      const detail = s.subState && s.subState !== "running" && s.subState !== "readiness" ? s.subState : "";
       return (
         `<li class="svc" title="${esc(s.state + (s.subState ? " / " + s.subState : ""))}">${dot(level)}<span class="svc-name">${esc(s.name)}</span>` +
         `<span class="svc-state${level === "problem" ? " text-problem" : ""}">${esc(level === "ok" && detail ? detail : serviceText(s))}</span></li>`
@@ -81,6 +81,18 @@ function services(node) {
     })
     .join("");
   return `<section class="panel">${sectionHead("Services", { sub: summary + (node.servicesCheckedAt ? " · checked " + ago(node.servicesCheckedAt) : "") })}<ul class="svc-grid">${rows}</ul></section>`;
+}
+
+function environments(node) {
+  const list = node.environments || [];
+  if (!list.length) return "";
+  const cap = node.capacity;
+  const sub = [
+    `${list.filter((e) => envLevel(e) === "ok").length} of ${list.length} running`,
+    cap && isNum(cap.limit) ? `limit ${cap.limit} at a time` : "",
+    node.environmentsCheckedAt ? "checked " + ago(node.environmentsCheckedAt) : "",
+  ].filter(Boolean).join(" · ");
+  return `<section class="panel">${sectionHead("Environments", { sub })}<ul class="svc-rows">${sortEnvironments(list).map((e) => environmentRow(e)).join("")}</ul></section>`;
 }
 
 function projectsHere(node, projects) {
@@ -137,6 +149,8 @@ export function clusterTotals(nodes) {
     rx: sum(m("networkRxBytesPerSec")),
     tx: sum(m("networkTxBytesPerSec")),
     services,
+    envRunning: nodes.flatMap((n) => n.environments || []).filter((e) => envLevel(e) === "ok").length,
+    envTotal: nodes.reduce((sum, n) => sum + (n.environments || []).length, 0),
   };
 }
 
@@ -159,6 +173,7 @@ export function totalsStrip(t) {
     summaryTile("Disk", pct(diskPct, 0), `${esc(bytes(t.diskUsed))} of ${esc(bytes(t.diskTotal))}`, meter(diskPct)) +
     summaryTile("Network", rate(t.rx), `in · ${esc(rate(t.tx))} out`) +
     summaryTile("Services", `${s.ok} running`, serviceSub) +
+    (t.envTotal ? summaryTile("Environments", `${t.envRunning} / ${t.envTotal}`, "containers and VMs running") : "") +
     `</div>`
   );
 }
@@ -233,7 +248,7 @@ export function renderNodes(data, { nodeId, range, points }) {
     `<p class="lede">${esc(node.role || "")}</p><p class="meta">${metaLine(node)}</p></div></header>` +
     banner +
     metrics(node, points, range) +
-    `<div class="split">${services(node)}<div>${projectsHere(node, data.projects || [])}</div></div>` +
+    `<div class="split">${services(node)}<div>${environments(node)}${projectsHere(node, data.projects || [])}</div></div>` +
     diagnostics(node) +
     `</div></div>`
   );

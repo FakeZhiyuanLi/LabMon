@@ -78,6 +78,23 @@ test("health checks show results from the hub and failures need attention", asyn
   assert.ok(attentionItems(withChecks).some((i) => i.level === "problem" && /Health check failed: alpha/.test(i.text)));
 });
 
+test("environments render as a widget and readiness rows read as installed", async () => {
+  const { serviceLevel, serviceText, serviceCounts } = await import("../../assets/js/health.js");
+  const withEnvs = { ...data, nodes: [{ ...data.nodes[0], environments: [
+    { id: "a", name: "proj-web", state: "Running", kind: "Incus", memoryBytes: 1048576, memoryLimit: "4GiB", url: "http://node:6080/vnc.html" },
+    { id: "b", name: "proj-db", state: "Stopped", kind: "Incus" },
+  ] }] };
+  const html = renderWidget({ type: "environment-list" }, withEnvs, ctx);
+  assert.ok(html.indexOf("proj-web") < html.indexOf("proj-db"));
+  assert.match(html, /Desktop/);
+  assert.match(renderWidget({ type: "environment-list", state: "stopped" }, withEnvs, ctx), /proj-db/);
+  assert.doesNotMatch(renderWidget({ type: "environment-list", state: "stopped" }, withEnvs, ctx), /proj-web/);
+  const tool = { name: "Claude Code", state: "installed", subState: "readiness" };
+  assert.equal(serviceLevel(tool), "ok");
+  assert.equal(serviceText({ ...tool, state: "unavailable" }), "Not installed");
+  assert.equal(serviceCounts({ services: [tool, { state: "active" }] }).ok, 1);
+});
+
 test("the preview banner says how to apply and escapes the note", () => {
   const html = previewBanner({ id: "abcd1234", status: "open", author: "claude-code", note: "<i>x</i>" });
   assert.match(html, /labmon dashboard apply abcd1234/);

@@ -8,8 +8,10 @@ change goes live only when you approve it. It gives you three things:
 
 - **Node health.** Live CPU, memory, disk, network, temperature and uptime for
   each node, with 24 hours of history.
-- **Services.** The state of the systemd units, Docker containers and pm2 apps
-  that you choose to list on each node.
+- **Services and environments.** The state of the systemd units, Docker
+  containers and pm2 apps that you choose to list on each node. Also each
+  node's containers and VMs (Incus, Podman, Docker), and whether chosen tools
+  are installed.
 - **Projects and tasks.** A shared tracker for what runs where, with notes and
   an activity feed.
 
@@ -164,6 +166,10 @@ Glances runs [`agent/read_services.py`](agent/read_services.py) about every
 `pm2 jlist`) and never runs anything through a shell. Set `docker_command` or
 `pm2_command` if those tools are not on the default `PATH` (for example, pm2
 installed through nvm).
+
+The same file can list the node's containers and VMs (an `environments`
+block for Incus, Podman and Docker) and tools to report as installed (a
+`command` entry). See the [agent README](agent/README.md#containers-and-vms).
 
 ### 4. Customize it with an agent
 

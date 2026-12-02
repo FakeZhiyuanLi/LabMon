@@ -5,7 +5,7 @@
 
 import { esc, pct, rate, ago, label, shortDate, isOverdue, isNum, num, safeURL, hostOf } from "./format.js";
 import { attentionItems, nodeLevel, NODE_TEXT, serviceCounts, serviceLevel, serviceText } from "./health.js";
-import { dot, pill, meter, sparkline, empty, sectionHead, linkButtons, placeChip, projectPill, NO_NODES_HINT } from "./ui.js";
+import { dot, pill, meter, sparkline, empty, sectionHead, linkButtons, placeChip, projectPill, NO_NODES_HINT, environmentRow, sortEnvironments, envLevel } from "./ui.js";
 import { collapseRepeats, repeatBadge } from "./activity.js";
 import { clusterTotals, totalsStrip, nodeTable } from "./nodes.js";
 
@@ -214,6 +214,17 @@ const links = (data, w) => panel(w.title || "Links", linkButtons(w.items || [], 
 
 const text = (data, w) => panel(w.title || "", `<p class="text-widget">${esc(w.body || "")}</p>`);
 
+function environmentList(data, w) {
+  const rows = pickNodes(data, w.nodes)
+    .flatMap((n) => (n.environments || []).map((e) => ({ e, place: n.name || n.id })))
+    .filter(({ e }) => !w.state || w.state === "all" || (w.state === "running") === (envLevel(e) === "ok"));
+  const sorted = sortEnvironments(rows.map((r) => ({ ...r.e, _place: r.place }))).slice(0, w.limit || 50);
+  const body = sorted.length
+    ? `<ul class="svc-rows">${sorted.map((e) => environmentRow(e, e._place)).join("")}</ul>`
+    : `<p class="muted-note">No containers or VMs match.</p>`;
+  return panel(w.title || "Environments", body, { action: '<a class="text-link" href="#services">All services</a>' });
+}
+
 const CHECK_TEXT = { up: "Up", down: "Down", blocked: "Not allowed" };
 
 // Results come from the hub, which probes only registered nodes and check_hosts.
@@ -253,6 +264,7 @@ export const WIDGETS = {
   links,
   text,
   "http-check": httpCheck,
+  "environment-list": environmentList,
 };
 
 export function renderWidget(widget, data, ctx) {

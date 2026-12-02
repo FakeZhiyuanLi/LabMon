@@ -196,6 +196,7 @@ def install_service_reader(bundle=BUNDLE):
     """Install the generic reader; keep an existing service list untouched."""
     reader = AGENT_DIR / "read_services.py"
     write_private(reader, (bundle / "payload/read_services.py").read_text(), mode=0o700)
+    write_private(AGENT_DIR / "read_environments.py", (bundle / "payload/read_environments.py").read_text(), mode=0o700)
     created = not SERVICES_CONFIG.exists()
     if created:
         write_private(SERVICES_CONFIG, json.dumps(default_services(), indent=2) + "\n")
@@ -216,7 +217,12 @@ def glances_conf():
         "enable=true\n"
         f"refresh={SERVICES_REFRESH_SECONDS}\n"
         "one_line=false\n"
-        f"command={command}\n"
+        f"command={command}\n\n"
+        "[amp_projects]\n"
+        "enable=true\n"
+        f"refresh={SERVICES_REFRESH_SECONDS}\n"
+        "one_line=false\n"
+        f"command={sys.executable} {AGENT_DIR / 'read_environments.py'} --config {SERVICES_CONFIG}\n"
     )
 
 

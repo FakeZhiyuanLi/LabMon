@@ -91,6 +91,9 @@ CATALOG = {
               "options": {"items": _opt("links", "Links: [{label, url}]", required=True)}},
     "text": {"description": "A plain-text note (no HTML or Markdown rendering)",
              "options": {"body": _opt("text", "The note text", required=True)}},
+    "environment-list": {"description": "Containers and VMs the nodes report (Incus, Podman, Docker) with state, memory and links",
+                         "options": {"nodes": NODES, "state": _opt("enum", "Which ones (default all)", values=("all", "running", "stopped")),
+                                     "limit": LIMIT}},
     "http-check": {"description": "HTTP health checks the hub runs every poll: up/down, status code and response time. "
                                   "Targets must be registered nodes or hosts listed in the hub's check_hosts (see describe).",
                    "options": {"checks": _opt("checks", "Checks: [{label, url, expect?}]; expect is the HTTP status that "

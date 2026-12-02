@@ -1,6 +1,6 @@
 // Small HTML building blocks shared by the views. Every value is escaped.
 
-import { esc, isNum, label, safeURL, hostOf } from "./format.js";
+import { esc, isNum, label, safeURL, hostOf, bytes } from "./format.js";
 
 export const $ = (q, root = document) => root.querySelector(q);
 export const $$ = (q, root = document) => Array.from(root.querySelectorAll(q));
@@ -68,6 +68,24 @@ export const nodeChip = (id, name) =>
   `<a class="chip" href="#nodes/${encodeURIComponent(id)}">${esc(name || id)}</a>`;
 
 export const NON_NODE_LABELS = { external: "External", unassigned: "Unassigned" };
+
+// Environments: containers and VMs a node reports (Incus, Podman, Docker).
+export const envLevel = (e) => (e.stale ? "unknown" : /running/i.test(e.state || "") ? "ok" : "idle");
+export const ENV_ORDER = { ok: 0, unknown: 1, idle: 2 };
+
+export function environmentRow(e, place = "") {
+  const level = envLevel(e);
+  const memory = isNum(e.memoryBytes) ? bytes(e.memoryBytes) + (e.memoryLimit ? " / " + e.memoryLimit : "") : "";
+  const link = e.url ? [{ label: /vnc/i.test(e.url) ? "Desktop" : "Open", url: e.url }] : [];
+  return (
+    `<li class="svc-row level-${level}">${dot(level)}<span class="svc-name">${esc(e.name)}<small>${esc([e.kind, place].filter(Boolean).join(" · "))}</small></span>` +
+    `<span class="svc-state">${esc(e.stale ? "Unknown" : e.state || "Unknown")}${memory ? `<small>${esc(memory)}</small>` : ""}</span>` +
+    `${linkButtons(link, { compact: true })}</li>`
+  );
+}
+
+export const sortEnvironments = (list) =>
+  [...list].sort((a, b) => ENV_ORDER[envLevel(a)] - ENV_ORDER[envLevel(b)] || a.name.localeCompare(b.name));
 
 export const NO_NODES_HINT = "Enroll a node with scripts/node_enroll.py on the hub, then restart the hub.";
 

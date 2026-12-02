@@ -1,0 +1,160 @@
+#!/usr/bin/env python3
+"""Report this node's containers and VMs (Incus, Podman, Docker) for the LabMon hub.
+
+Glances runs this as its ``[amp_projects]`` command. It reads the optional
+"environments" block of the node's services.json::
+
+    "environments": {
+      "sources": ["incus", "podman", "docker"],
+      "prefix": "proj-",                       (optional: only names starting with this)
+      "links": {"proj-web": "http://node:6080/vnc.html"},
+      "capacity": 2                            (optional: how many may run at once)
+    }
+
+and prints the hub's environment lines::
+
+    checked_at|2026-01-01T00:00:00+00:00
+    capacity|<running>|<limit>
+    project|<name>|<state>|<memory bytes>|<memory limit>|<link>||<kind>
+
+Read-only: it runs ``incus list``, ``podman ps`` and ``docker ps`` with fixed
+arguments, never through a shell, and never starts or stops anything.
+"""
+import argparse
+import datetime as dt
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+from read_services import CONFIG_ENV, DEFAULT_CONFIG, find_command, run
+
+SOURCES = ("incus", "podman", "docker")
+MAX_ENVIRONMENTS = 100
+PREFIX_RE = re.compile(r"^[A-Za-z0-9_.-]{0,64}$")
+
+
+class EnvironmentsConfigError(ValueError):
+    pass
+
+
+def _url(value):
+    return isinstance(value, str) and len(value) <= 1000 and re.fullmatch(r"https?://[^\s|@?#]+", value) is not None
+
+
+def parse_config(document):
+    block = (document or {}).get("environments") if isinstance(document, dict) else None
+    if block is None:
+        return None
+    if not isinstance(block, dict) or set(block) - {"sources", "prefix", "links", "capacity", "incus_command", "podman_command", "docker_command"}:
+        raise EnvironmentsConfigError("environments must be an object with sources, prefix, links, capacity")
+    sources = block.get("sources", list(SOURCES))
+    if not isinstance(sources, list) or not sources or any(s not in SOURCES for s in sources):
+        raise EnvironmentsConfigError("environments.sources must list incus, podman and/or docker")
+    prefix = block.get("prefix", "")
+    if not isinstance(prefix, str) or not PREFIX_RE.fullmatch(prefix):
+        raise EnvironmentsConfigError("environments.prefix must be up to 64 letters, digits, '.', '_' or '-'")
+    links = block.get("links", {})
+    if not isinstance(links, dict) or not all(isinstance(k, str) and _url(v) for k, v in links.items()):
+        raise EnvironmentsConfigError("environments.links must map names to http(s) URLs without credentials or queries")
+    capacity = block.get("capacity")
+    if capacity is not None and (type(capacity) is not int or not 0 < capacity <= 1000):
+        raise EnvironmentsConfigError("environments.capacity must be a positive integer")
+    commands = {s: block.get(f"{s}_command", s) for s in SOURCES}
+    if not all(isinstance(c, str) and c and "\n" not in c for c in commands.values()):
+        raise EnvironmentsConfigError("*_command must be a command name or absolute path")
+    return {"sources": sources, "prefix": prefix, "links": links, "capacity": capacity, "commands": commands}
+
+
+def _json(argv, runner, lines=False):
+    binary = find_command(argv[0])
+    result = run([binary, *argv[1:]], runner) if binary else None
+    if not result or result.returncode != 0:
+        return None
+    try:
+        if lines:
+            return [json.loads(line) for line in result.stdout.splitlines() if line.strip()]
+        return json.loads(result.stdout or "[]")
+    except ValueError:
+        return None
+
+
+def incus_environments(command, runner):
+    rows = _json([command, "list", "--format", "json"], runner) or []
+    found = []
+    for item in rows if isinstance(rows, list) else []:
+        if not isinstance(item, dict) or not isinstance(item.get("name"), str):
+            continue
+        state = item.get("state") if isinstance(item.get("state"), dict) else {}
+        memory = (state.get("memory") or {}).get("usage") if isinstance(state.get("memory"), dict) else None
+        kind = "Incus VM" if item.get("type") == "virtual-machine" else "Incus"
+        limit = (item.get("config") or {}).get("limits.memory", "") if isinstance(item.get("config"), dict) else ""
+        found.append((item["name"], str(item.get("status", "unknown")).lower(), memory, limit, kind))
+    return found
+
+
+def podman_environments(command, runner):
+    rows = _json([command, "ps", "--all", "--format", "json"], runner) or []
+    found = []
+    for item in rows if isinstance(rows, list) else []:
+        names = item.get("Names") if isinstance(item, dict) else None
+        name = names[0] if isinstance(names, list) and names else names
+        if isinstance(name, str):
+            found.append((name, str(item.get("State", "unknown")).lower(), None, "", "Podman"))
+    return found
+
+
+def docker_environments(command, runner):
+    rows = _json([command, "ps", "--all", "--no-trunc", "--format", "{{json .}}"], runner, lines=True) or []
+    found = []
+    for item in rows:
+        name = item.get("Names") if isinstance(item, dict) else None
+        if isinstance(name, str):
+            found.append((name.split(",")[0], str(item.get("State", "unknown")).lower(), None, "", "Docker"))
+    return found
+
+
+READERS = {"incus": incus_environments, "podman": podman_environments, "docker": docker_environments}
+
+
+def collect(config, runner=subprocess.run):
+    found = []
+    for source in config["sources"]:
+        found += READERS[source](config["commands"][source], runner)
+    return sorted((row for row in found if row[0].startswith(config["prefix"])), key=lambda row: row[0])[:MAX_ENVIRONMENTS]
+
+
+def render(config, rows, now=None):
+    stamp = (now or dt.datetime.now(dt.timezone.utc)).isoformat(timespec="seconds")
+
+    def clean(value):
+        return "" if value is None else str(value).replace("|", "/").replace("\n", " ")[:200]
+    lines = [f"checked_at|{stamp}"]
+    if config["capacity"]:
+        lines.append(f"capacity|{sum(state == 'running' for _, state, *_ in rows)}|{config['capacity']}")
+    for name, state, memory, limit, kind in rows:
+        link = config["links"].get(name, "")
+        lines.append("|".join(["project", clean(name), clean(state), clean(memory), clean(limit), clean(link), "", clean(kind)]))
+    return "\n".join(lines) + "\n"
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--config", default=os.environ.get(CONFIG_ENV, str(DEFAULT_CONFIG)))
+    args = parser.parse_args(argv)
+    try:
+        config = parse_config(json.loads(Path(args.config).expanduser().read_text(encoding="utf-8")))
+    except (OSError, ValueError) as error:
+        print(f"read_environments: {error}", file=sys.stderr)
+        config = None
+    if config is None:  # not configured: report an empty, fresh list
+        sys.stdout.write(f"checked_at|{dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds')}\n")
+        return 0
+    sys.stdout.write(render(config, collect(config)))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

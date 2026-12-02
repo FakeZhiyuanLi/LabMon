@@ -112,6 +112,7 @@ def operator_pubkey(target: str) -> str:
 def payload_files() -> dict:
     return {
         "read_services.py": (AGENT_DIR / "read_services.py").read_bytes(),
+        "read_environments.py": (AGENT_DIR / "read_environments.py").read_bytes(),
         "glances-requirements.txt": GLANCES_REQUIREMENT.encode(),
     }
 

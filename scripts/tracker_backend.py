@@ -26,10 +26,12 @@ import uuid
 try:
     from dashboard_store import DashboardError, DashboardStore
     from health_checks import CheckRunner, check_hosts, spec_checks
+    from node_inventory import AMP_NAME as ENVIRONMENTS_AMP, mark_stale, parse_environments, with_kind
     from node_registry import is_monitored, load_registry
 except ImportError:  # pragma: no cover - imported as scripts.tracker_backend
     from scripts.dashboard_store import DashboardError, DashboardStore
     from scripts.health_checks import CheckRunner, check_hosts, spec_checks
+    from scripts.node_inventory import AMP_NAME as ENVIRONMENTS_AMP, mark_stale, parse_environments, with_kind
     from scripts.node_registry import is_monitored, load_registry
 
 
@@ -549,7 +551,10 @@ def sanitize_glances(raw, now):
     services = [{"name": clean_text(row[0], 120), "state": "unknown" if stale else clean_text(row[1], 60), "subState": "stale sample" if stale else clean_text(row[2], 120), "checkedAt": checked, "stale": stale} for row in rows if len(row) == 3 and row[0] != "checked_at"]
     if stale:
         metrics["componentPowerWatts"] = metrics["powerWatts"] = None
-    return {"metrics": metrics, "services": services, "servicesCheckedAt": checked, "servicesStale": stale, "sampleIntervalSeconds": interval, "partial": bool(raw.get("_missingSources")), "missingSources": [name for name in raw.get("_missingSources", []) if name in PLUGIN_NAMES], "sourceMode": raw.get("_sourceMode", "all")}
+    env_rows, env_checked, env_stale = amp_entries(raw, ENVIRONMENTS_AMP, now)
+    environments, capacity = parse_environments(env_rows, env_checked, env_stale)
+    return {"metrics": metrics, "services": services, "servicesCheckedAt": checked, "servicesStale": stale,
+            "environments": environments, "environmentsCheckedAt": env_checked, "environmentsStale": env_stale, "capacity": capacity, "sampleIntervalSeconds": interval, "partial": bool(raw.get("_missingSources")), "missingSources": [name for name in raw.get("_missingSources", []) if name in PLUGIN_NAMES], "sourceMode": raw.get("_sourceMode", "all")}
 
 
 class ClusterCollector:
@@ -565,7 +570,7 @@ class ClusterCollector:
 
     @staticmethod
     def _new_sample(config):
-        return {"id": config["id"], "name": config["name"], "role": config["role"], "status": "loading", "checkedAt": None, "lastSuccess": None, "latencyMs": None, "error": None, "metrics": dict.fromkeys(METRIC_KEYS), "services": [], "source": {"url": config["url"], "lastCheckedAt": None}, "servicesStale": True}
+        return {"id": config["id"], "name": config["name"], "role": config["role"], "status": "loading", "checkedAt": None, "lastSuccess": None, "latencyMs": None, "error": None, "metrics": dict.fromkeys(METRIC_KEYS), "services": [], "source": {"url": config["url"], "lastCheckedAt": None}, "servicesStale": True, "environments": [], "environmentsStale": True, "capacity": None}
 
     def replace_nodes(self, node_config):
         """Switch to a new node list; nodes that stay keep their last sample."""
@@ -582,6 +587,7 @@ class ClusterCollector:
         now = self.clock()
         try:
             sanitized = sanitize_glances(self.fetcher(config.get("collector_url", config["url"])), now)
+            sanitized["environments"] = with_kind(sanitized["environments"], config.get("runtime"))
             scope = config.get("power_scope") or config["name"] + " component power"
             sanitized["metrics"]["componentPowerLabel"] = sanitized["metrics"]["powerLabel"] = scope + " (not wall draw)"
             with self.lock:
@@ -641,6 +647,10 @@ class ClusterCollector:
             node["servicesStale"] = stale
             if stale:
                 node["services"] = [{**entry, "state": "unknown", "stale": True, "subState": "stale sample"} for entry in node["services"]]
+            checked = parse_time(node.get("environmentsCheckedAt"))
+            node["environmentsStale"] = checked is None or now - checked > STALE_SECONDS or checked > now + 30
+            if node["environmentsStale"]:
+                node["environments"] = mark_stale(node.get("environments", []))
         return nodes
 
 

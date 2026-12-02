@@ -31,7 +31,8 @@ MAX_ENTRIES = 100
 EXTRA_PATH = ("~/.local/bin", "/usr/local/bin", "/opt/homebrew/bin", "/usr/bin", "/bin")
 UNIT_RE = re.compile(r"^[A-Za-z0-9@_.:\\-]{1,200}$")
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
-TYPES = {"systemd": "unit", "docker": "container", "pm2": "app"}
+TYPES = {"systemd": "unit", "docker": "container", "pm2": "app", "command": "command"}
+ABSOLUTE_RE = re.compile(r"^/[A-Za-z0-9_./-]{1,255}$")
 
 
 class ServicesConfigError(ValueError):
@@ -47,11 +48,12 @@ def _label(entry, key):
 
 def _entry(entry, index):
     if not isinstance(entry, dict) or entry.get("type") not in TYPES:
-        raise ServicesConfigError(f"services[{index}] needs a type: systemd, docker or pm2")
+        raise ServicesConfigError(f"services[{index}] needs a type: systemd, docker, pm2 or command")
     key = TYPES[entry["type"]]
     name = entry.get(key)
     pattern = UNIT_RE if key == "unit" else NAME_RE
-    if not isinstance(name, str) or not pattern.fullmatch(name) or name.startswith("-"):
+    absolute = key == "command" and isinstance(name, str) and ABSOLUTE_RE.fullmatch(name) and ".." not in name
+    if not isinstance(name, str) or not (pattern.fullmatch(name) or absolute) or name.startswith("-"):
         raise ServicesConfigError(f"services[{index}].{key} is not a valid name")
     scope = entry.get("scope", "system")
     if scope not in {"system", "user"} or (scope == "user" and key != "unit"):
@@ -173,6 +175,8 @@ def collect(config, runner=subprocess.run):
         states.update({("systemd", scope, k): v for k, v in systemd_states(of("systemd", scope), runner).items()})
     states.update({("docker", "system", k): v for k, v in docker_states(of("docker"), config["commands"]["docker"], runner).items()})
     states.update({("pm2", "system", k): v for k, v in pm2_states(of("pm2"), config["commands"]["pm2"], runner).items()})
+    # "command" entries report whether a tool is installed (shown as Installed / Not installed).
+    states.update({("command", "system", e["name"]): ("installed" if find_command(e["name"]) else "unavailable", "readiness") for e in of("command")})
     return [(e["label"], *states.get((e["type"], e["scope"], e["name"]), ("unknown", "unknown"))) for e in services]
 
 

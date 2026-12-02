@@ -56,7 +56,7 @@ class BundleTests(EnrollTestBase):
             names = tar.getnames()
             enrollment = json.load(tar.extractfile("onboard-mac-dev/enrollment.json"))
             blob = b"".join(tar.extractfile(m).read() for m in tar.getmembers() if m.isfile())
-        for expected in ("README.md", "prepare_node.py", "payload/read_services.py", "payload/glances-requirements.txt"):
+        for expected in ("README.md", "prepare_node.py", "payload/read_services.py", "payload/read_environments.py", "payload/glances-requirements.txt"):
             self.assertIn("onboard-mac-dev/" + expected, names)
         self.assertEqual(enrollment["nonce"], pending["nonce"])
         self.assertEqual(enrollment["tailnet"], {"dns_suffix": TAILNET, "collector_port": 61208})
@@ -216,6 +216,8 @@ class PrepareNodeTests(EnrollTestBase):
         self.assertEqual(services.read_text(), '{"services": []}\n')
         self.assertEqual((agent / "read_services.py").stat().st_mode & 0o777, 0o700)
         self.assertIn("[amp_services]", conf)
+        self.assertIn("[amp_projects]", conf)
+        self.assertEqual((agent / "read_environments.py").stat().st_mode & 0o777, 0o700)
         self.assertIn(f"{agent}/read_services.py --config {services}", conf)
 
     def test_collector_binds_only_the_tailscale_address(self):

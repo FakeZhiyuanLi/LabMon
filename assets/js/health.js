@@ -11,6 +11,8 @@ const MEMORY_WARN = 90;
 // disabled unit, which is normal; "failed" or a missing unit needs a look.
 export function serviceLevel(service) {
   if (service.stale) return "unknown";
+  // Readiness rows report whether a tool is installed, not a running process.
+  if (service.subState === "readiness") return service.state === "installed" ? "ok" : "idle";
   const state = service.state || "unavailable";
   if (state === "active" || state === "activating" || state === "reloading") return "ok";
   if (state === "inactive") return "idle";
@@ -21,6 +23,7 @@ export function serviceLevel(service) {
 export const SERVICE_TEXT = { ok: "Running", idle: "Not running", problem: "Failed", unknown: "Unknown", warn: "Check" };
 
 export function serviceText(service) {
+  if (service.subState === "readiness") return service.state === "installed" ? "Installed" : "Not installed";
   return SERVICE_TEXT[serviceLevel(service)];
 }
 
@@ -93,7 +96,7 @@ export function attentionItems(data) {
 export function serviceCounts(node) {
   const counts = { ok: 0, idle: 0, problem: 0, unknown: 0 };
   for (const service of node.services || []) {
-    counts[serviceLevel(service)] += 1;
+    if (service.subState !== "readiness") counts[serviceLevel(service)] += 1;
   }
   return counts;
 }
