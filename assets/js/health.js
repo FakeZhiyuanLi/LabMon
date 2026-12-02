@@ -1,7 +1,7 @@
 // Turns raw observations into a judgement the user can act on.
 // Levels: "ok" | "idle" | "warn" | "problem" | "unknown".
 
-import { isNum, isOverdue } from "./format.js";
+import { isNum, isOverdue, hostOf } from "./format.js";
 
 const DISK_WARN = 80;
 const DISK_PROBLEM = 90;
@@ -71,6 +71,10 @@ export function attentionItems(data) {
     } else {
       for (const issue of nodeIssues(node)) items.push({ ...issue, node: node.id, text: `${name}: ${issue.text}` });
     }
+  }
+  for (const [url, result] of Object.entries(data.checks || {})) {
+    if (result.status === "down") items.push({ level: "problem", check: url, text: `Health check failed: ${hostOf(url)}`, detail: result.error || "" });
+    if (result.status === "blocked") items.push({ level: "warn", check: url, text: `Health check not allowed: ${hostOf(url)}`, detail: "Add the host to check_hosts or register it" });
   }
   for (const project of data.projects || []) {
     if (project.status === "blocked") {

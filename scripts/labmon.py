@@ -25,6 +25,11 @@ Tracker data:
 
 Agents over MCP:
   mcp                               serve the same operations over stdio (MCP)
+
+Chat apps on the public endpoint (see public_mcp in the config):
+  connect list                      pending requests and connected apps
+  connect approve CODE | deny CODE  decide an app's access request
+  connect revoke CLIENT_ID          disconnect an app and invalidate its tokens
 """
 from __future__ import annotations
 
@@ -77,6 +82,10 @@ COMMANDS = {
     "task update": (ops.task_update, lambda a: (a.id, read_json(a.json))),
     "task delete": (ops.task_delete, lambda a: (a.id,)),
     "note add": (ops.note_add, lambda a: (a.project, a.text)),
+    "connect list": (ops.connect_list, lambda a: ()),
+    "connect approve": (ops.connect_approve, lambda a: (a.code,)),
+    "connect deny": (ops.connect_deny, lambda a: (a.code,)),
+    "connect revoke": (ops.connect_revoke, lambda a: (a.client_id,)),
 }
 
 
@@ -114,6 +123,11 @@ def build_parser():
                 p.add_argument("id")
             if action != "delete":
                 p.add_argument("json", help="file path, '-' for stdin, or inline JSON")
+    connect = _group(sub, "connect", "chat apps on the public MCP endpoint")
+    connect.add_parser("list")
+    for name in ("approve", "deny"):
+        connect.add_parser(name).add_argument("code", help="the code shown on the app's authorization page")
+    connect.add_parser("revoke").add_argument("client_id")
     note = _group(sub, "note").add_parser("add")
     note.add_argument("project")
     note.add_argument("text")

@@ -81,10 +81,10 @@ class DashboardStore:
             rows = db.execute("SELECT id, created_at, author, note, source FROM dashboard_versions ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
         return [{"version": r[0], "createdAt": r[1], "author": r[2], "note": r[3], "source": r[4]} for r in rows]
 
-    def propose(self, spec, *, note="", author="", known_nodes=None, known_items=None):
+    def propose(self, spec, *, note="", author="", known_nodes=None, known_items=None, check_hosts=None):
         """Validate and store a proposal; raises SpecError with every problem."""
         note, author = _label(note, MAX_NOTE, "note"), _label(author, MAX_AUTHOR, "author")
-        warnings = validate(spec, known_nodes, known_items)
+        warnings = validate(spec, known_nodes, known_items, check_hosts)
         ident = secrets.token_hex(4)
         with self.tracker.connection(True) as db:
             row = self._current_row(db)

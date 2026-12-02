@@ -18,13 +18,15 @@ import json
 from pathlib import Path
 import sqlite3
 import sys
+import threading
 from urllib.parse import parse_qs, urlsplit
 
 from labmon_config import ConfigError, config_path, load_config, resolve_bind, tailscale_binary
 import mcp_server
 from node_registry import RegistryError
+from public_mcp import make_public_server
 from tailnet_identity import UNKNOWN, AccessPolicy, TailnetIdentifier, role_at_least
-from tracker_backend import APIError, TrackerApp, load_node_config
+from tracker_backend import APIError, RegistryWatcher, TrackerApp, load_node_config
 
 ROOT = Path(__file__).resolve().parent.parent
 JS_MODULES = ("app", "api", "format", "health", "ui", "editor", "dashboard", "widgets", "nodes", "services", "projects", "tasks", "activity")
@@ -249,8 +251,10 @@ class OverviewHandler(SimpleHTTPRequestHandler):
 
 
 def make_server(bind, port, state_dir, asset_root=ROOT, fetcher=None, start_collector=True, node_config=(), hub_hostname=None,
-                hub_node=None, poll_seconds=15, access=AccessPolicy(), identify=None, config_path=None):
-    app = TrackerApp(state_dir, node_config=node_config, fetcher=fetcher, poll_seconds=poll_seconds, hub_node=hub_node)
+                hub_node=None, poll_seconds=15, access=AccessPolicy(), identify=None, config_path=None, watcher=None,
+                tailnet_domain="", check_hosts=(), prober=None):
+    app = TrackerApp(state_dir, node_config=node_config, fetcher=fetcher, poll_seconds=poll_seconds, hub_node=hub_node, watcher=watcher,
+                     tailnet_domain=tailnet_domain, extra_check_hosts=check_hosts, prober=prober)
     server = ThreadingHTTPServer((bind, port), OverviewHandler)
     server.app = app
     server.asset_root = Path(asset_root).resolve()
@@ -276,7 +280,15 @@ def main(argv=None):
         return 2
     server = make_server(bind, config.port, config.state_dir, node_config=node_config, hub_hostname=config.hub_hostname,
                          hub_node=config.hub_node, poll_seconds=config.poll_seconds, access=config.access,
-                         config_path=config_path(args.config))
+                         config_path=config_path(args.config),
+                         watcher=RegistryWatcher(config.registry, config.tailnet_domain, config.collector_port),
+                         tailnet_domain=config.tailnet_domain, check_hosts=config.check_hosts)
+    public = None
+    if config.public_mcp:
+        public = make_public_server(config.public_mcp.port, config.public_mcp.base_url, server.app.store, config_path(args.config))
+        threading.Thread(target=public.serve_forever, daemon=True, name="public-mcp").start()
+        print(f"Public MCP for chat apps on 127.0.0.1:{config.public_mcp.port} as {config.public_mcp.base_url}/mcp "
+              "(read and propose only; expose it with tailscale funnel)", flush=True)
     with server:
         access = f"access policy for {len(config.access.users)} logins, MCP at /mcp" if config.access.enabled else "tailnet-only access, remote MCP off"
         print(f"LabMon listening on http://{bind}:{config.port}/ ({len(node_config)} nodes; {access})", flush=True)
@@ -286,6 +298,8 @@ def main(argv=None):
             pass
         finally:
             server.app.collector.stop()
+            if public:
+                public.shutdown()
     return 0
 
 

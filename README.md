@@ -32,7 +32,7 @@ have Python 3.9 or newer.
 ```sh
 git clone https://github.com/FakeZhiyuanLi/LabMon.git ~/LabMon
 cd ~/LabMon
-deploy/install-hub.sh          # Linux with systemd
+deploy/install-hub.sh          # Linux (systemd user unit) or macOS (LaunchAgent)
 ```
 
 On the first run, the installer copies two files and then stops:
@@ -65,20 +65,26 @@ Edit the config:
 | `registry` | The node registry. A relative path is resolved against the config file's folder. |
 | `collector_port` | The Glances port on nodes (default `61208`). |
 | `poll_seconds` | The collection interval (default `15`). |
+| `check_hosts` | Optional. Extra hosts that `http-check` widgets may probe, besides registered nodes (for example `["nas.lan"]`). |
+| `public_mcp` | Optional, off by default. `{"base_url": "https://hub.<tailnet>.ts.net", "port": 8188}` starts a separate listener for chat apps (OAuth, read and propose only). See [docs/providers.md](docs/providers.md#chat-apps-chatgpt-claudeai-grok-and-others). |
 | `access` | Optional. Gives Tailscale logins a role (`read`, `propose` or `write`) and turns on remote MCP at `/mcp`. See [the agent guide](docs/agent-guide.md#remote-mcp-inside-your-tailnet). |
 
-Then start the hub:
+Then start the hub with the command the installer printed:
 
 ```sh
-systemctl --user enable --now labmon-hub
-loginctl enable-linger "$(id -un)"    # keep running after logout (headless hosts)
+systemctl --user enable --now labmon-hub        # Linux
+loginctl enable-linger "$(id -un)"              # Linux: keep running after logout
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.labmon.hub.plist   # macOS
 ```
+
+On macOS the hub runs while you are logged in and logs to
+`~/Library/Logs/labmon-hub.log`.
 
 Open `http://<hub_node>.<tailnet_domain>:8187/` from any device on your tailnet.
 With an empty registry the dashboard loads and shows no nodes. You can use the
 project tracker at once.
 
-**Without systemd (macOS, or a quick try):**
+**Without a service (a quick try, or another system):**
 
 ```sh
 python3 scripts/serve.py --config ~/.config/labmon/config.json
@@ -112,8 +118,11 @@ Back on the **hub**, verify and approve:
 
 ```sh
 python3 scripts/node_enroll.py enroll nas
-systemctl --user restart labmon-hub
 ```
+
+The running hub notices the registry change and starts collecting from the
+new node within one poll (15 seconds by default). You do not need to restart
+it.
 
 `enroll` pulls the manifest over SSH with strict host-key checking. It then
 checks each claim against what the hub observes itself:
@@ -186,6 +195,9 @@ without SSH keys, as the Tailscale user they run under:
 claude mcp add --scope user --transport http labmon http://hub.<tailnet>:8187/mcp
 ```
 
+Setup for Codex CLI, Gemini CLI, Cursor, VS Code and agents that run
+DeepSeek or other models is in [docs/providers.md](docs/providers.md).
+
 A ready-made Claude Code skill is in
 [integrations/claude-code/skills/labmon](integrations/claude-code/skills/labmon/SKILL.md).
 
@@ -228,14 +240,18 @@ the spec format and notes for each provider are in
 | `scripts/labmon.py`, `bin/labmon` | The agent-facing CLI |
 | `scripts/labmon_ops.py` | The operations shared by the CLI and the MCP server |
 | `scripts/mcp_server.py` | The operations as MCP tools: over stdio (`labmon mcp`) and over HTTP (`/mcp`) |
+| `scripts/public_mcp.py`, `scripts/oauth_store.py` | The public endpoint for chat apps: OAuth 2.1 with owner approval |
+| `scripts/health_checks.py` | HTTP health checks for `http-check` widgets, limited to allowed hosts |
 | `scripts/tailnet_identity.py` | Identifies callers with `tailscale whois`; access roles |
 | `integrations/claude-code/` | The Claude Code skill |
+| `integrations/instructions.md` | The same workflow for any agent's instructions file |
+| `docs/providers.md` | Connecting Codex, Gemini CLI, Cursor, VS Code and other agents |
 | `assets/js/dashboard.js`, `assets/js/widgets.js` | Render the navigation and pages from the spec |
 | `scripts/node_registry.py` | Registry validation, Tailscale comparison and retire |
 | `scripts/node_enroll.py` | Bundle, deliver and enroll |
 | `agent/prepare_node.py` | Node setup (Linux systemd / macOS launchd) |
 | `agent/read_services.py` | The generic read-only service reader |
-| `deploy/` | The hub systemd user unit and its installer |
+| `deploy/` | The hub service (systemd user unit, macOS LaunchAgent) and its installer |
 
 The hub collects **only** the nodes in the registry. It connects to the IPv4
 address recorded at enrollment, never to an address it discovers. A peer that
@@ -286,7 +302,20 @@ The security of LabMon rests on these points. Read them before you install it.
    who may use it, and it checks Host (and Origin, when one is sent) like the
    rest of the API. A proposal based on an older version is
    refused rather than overwriting newer work.
-7. **Enrollment is verified and approved by a person.** Bundles hold no
+7. **The public endpoint for chat apps is off unless you configure it, and
+   it is never the dashboard.** It is a separate listener on `127.0.0.1`
+   that serves only OAuth and `/mcp`, and it reaches the internet only if you
+   turn on Tailscale Funnel for its port. Its OAuth 2.1 flow:
+   - Apps register themselves and must use PKCE (S256).
+   - Each request completes only after you run `labmon connect approve
+     <code>` on the hub. Approval is not an MCP tool, so no agent can approve
+     its own access.
+   - Access tokens last an hour and refresh tokens rotate. Codes, tokens and
+     client secrets are stored hashed, and an authorization code is spent on
+     first use, even when the exchange fails.
+   - Connected apps get at most the `propose` role: read and propose, never
+     apply or edit.
+8. **Enrollment is verified and approved by a person.** Bundles hold no
    secrets, expire after 24 hours by default, and carry a one-time nonce.
    Identity is checked against Tailscale and `known_hosts`, not against what
    the node reports. The registry, backups and receipts are written with mode
@@ -315,16 +344,11 @@ python3 scripts/serve.py --config /tmp/labmon/config.json
 
 ## Roadmap
 
-- **Public MCP endpoint for chat apps** (ChatGPT, Claude.ai, Grok and others),
-  through Tailscale Funnel with an OAuth 2.1 login, limited to reading and
-  proposing.
-- **Provider guides and skills** beyond Claude Code (Codex, Gemini CLI,
-  DeepSeek-based agents).
-- **New data sources** for widgets, such as HTTP health checks and values
-  from fixed read-only commands.
+- **Approve chat-app connections from the dashboard** (for `write` users), not
+  only from the hub's shell.
+- **More data sources** for widgets, such as values from a fixed list of
+  read-only commands.
 - **An ask box in the dashboard** that hands a request to your agent.
-- Reload the registry without a restart after `enroll` or `retire`.
-- A launchd plist for running the hub on macOS.
 
 ## License
 

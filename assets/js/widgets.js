@@ -3,7 +3,7 @@
 // The catalog and its options are defined (and validated) by
 // scripts/dashboard_spec.py; keep the two in step.
 
-import { esc, pct, rate, ago, label, shortDate, isOverdue, isNum } from "./format.js";
+import { esc, pct, rate, ago, label, shortDate, isOverdue, isNum, num, safeURL, hostOf } from "./format.js";
 import { attentionItems, nodeLevel, NODE_TEXT, serviceCounts, serviceLevel, serviceText } from "./health.js";
 import { dot, pill, meter, sparkline, empty, sectionHead, linkButtons, placeChip, projectPill, NO_NODES_HINT } from "./ui.js";
 import { collapseRepeats, repeatBadge } from "./activity.js";
@@ -43,7 +43,7 @@ function attention(data, w) {
   const all = attentionItems(data);
   if (!all.length) return "";
   const rows = all.slice(0, w.limit || all.length).map((item) => {
-    const href = item.node ? `#nodes/${encodeURIComponent(item.node)}` : item.project ? `#projects/${encodeURIComponent(item.project)}` : "#tasks";
+    const href = item.node ? `#nodes/${encodeURIComponent(item.node)}` : item.project ? `#projects/${encodeURIComponent(item.project)}` : item.check ? "#" : "#tasks";
     const detail = item.since ? "Last seen " + ago(item.since) : item.detail || "";
     return `<a class="attention-row" href="${href}">${dot(item.level)}<span><strong>${esc(item.text)}</strong>${detail ? `<small>${esc(detail)}</small>` : ""}</span><span class="chev" aria-hidden="true">›</span></a>`;
   });
@@ -214,6 +214,30 @@ const links = (data, w) => panel(w.title || "Links", linkButtons(w.items || [], 
 
 const text = (data, w) => panel(w.title || "", `<p class="text-widget">${esc(w.body || "")}</p>`);
 
+const CHECK_TEXT = { up: "Up", down: "Down", blocked: "Not allowed" };
+
+// Results come from the hub, which probes only registered nodes and check_hosts.
+function httpCheck(data, w) {
+  const results = data.checks || {};
+  const rows = (w.checks || []).map((check) => {
+    const r = results[check.url];
+    const level = !r ? "unknown" : r.status === "up" ? "ok" : r.status === "blocked" ? "warn" : "problem";
+    const detail = !r
+      ? "Waiting for the first check"
+      : r.status === "up"
+        ? [r.httpStatus, isNum(r.latencyMs) ? `${num(r.latencyMs)} ms` : ""].filter(Boolean).join(" · ")
+        : r.error || "";
+    const href = safeURL(check.url);
+    const name = href ? `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${esc(check.label)}</a>` : esc(check.label);
+    return (
+      `<li class="svc-row level-${level}">${dot(level)}<span class="svc-name">${name}<small>${esc(hostOf(check.url))}</small></span>` +
+      `<span class="svc-state${level === "problem" ? " text-problem" : ""}">${esc(r ? CHECK_TEXT[r.status] || r.status : "Waiting")}` +
+      `${detail ? `<small>${esc(detail)}</small>` : ""}</span></li>`
+    );
+  });
+  return panel(w.title || "Health checks", `<ul class="svc-rows">${rows.join("")}</ul>`);
+}
+
 export const WIDGETS = {
   summary,
   attention,
@@ -228,6 +252,7 @@ export const WIDGETS = {
   "recent-activity": recentActivity,
   links,
   text,
+  "http-check": httpCheck,
 };
 
 export function renderWidget(widget, data, ctx) {

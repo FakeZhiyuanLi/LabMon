@@ -17,6 +17,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import sys
 import threading
 import time
 from urllib.parse import urlsplit
@@ -24,9 +25,11 @@ import uuid
 
 try:
     from dashboard_store import DashboardError, DashboardStore
+    from health_checks import CheckRunner, check_hosts, spec_checks
     from node_registry import is_monitored, load_registry
 except ImportError:  # pragma: no cover - imported as scripts.tracker_backend
     from scripts.dashboard_store import DashboardError, DashboardStore
+    from scripts.health_checks import CheckRunner, check_hosts, spec_checks
     from scripts.node_registry import is_monitored, load_registry
 
 
@@ -82,6 +85,34 @@ def load_node_config(registry_path, tailnet_domain, collector_port=61208):
     if not path.exists():
         return ()
     return build_node_config(load_registry(path), tailnet_domain, collector_port)
+
+
+class RegistryWatcher:
+    """Notices when the registry file changes, so enroll/retire need no restart."""
+
+    def __init__(self, path, tailnet_domain, collector_port=61208):
+        self.path = Path(path).expanduser()
+        self.tailnet_domain, self.collector_port = tailnet_domain, collector_port
+        self.stamp = self._stamp()
+
+    def _stamp(self):
+        try:
+            stat = self.path.stat()
+            return (stat.st_mtime_ns, stat.st_size)
+        except FileNotFoundError:
+            return None
+
+    def changed(self):
+        """The new node config if the file changed and is valid; None otherwise."""
+        stamp = self._stamp()
+        if stamp == self.stamp:
+            return None
+        self.stamp = stamp  # a bad file is reported once, not on every poll
+        try:
+            return load_node_config(self.path, self.tailnet_domain, self.collector_port)
+        except Exception as error:  # keep collecting the last good registry
+            print(f"labmon: registry change ignored, file is invalid: {error}", file=sys.stderr, flush=True)
+            return None
 
 
 def iso(timestamp=None):
@@ -528,10 +559,23 @@ class ClusterCollector:
         self.lock = threading.Lock()
         self.stop_event = threading.Event()
         self.thread = None
-        self.samples = {
-            config["id"]: {"id": config["id"], "name": config["name"], "role": config["role"], "status": "loading", "checkedAt": None, "lastSuccess": None, "latencyMs": None, "error": None, "metrics": dict.fromkeys(METRIC_KEYS), "services": [], "source": {"url": config["url"], "lastCheckedAt": None}, "servicesStale": True}
-            for config in self.node_config
-        }
+        self.before_cycle = None  # called at the start of each poll, e.g. to reload the registry
+        self.after_cycle = None  # called after each poll, e.g. to run health checks
+        self.samples = {config["id"]: self._new_sample(config) for config in self.node_config}
+
+    @staticmethod
+    def _new_sample(config):
+        return {"id": config["id"], "name": config["name"], "role": config["role"], "status": "loading", "checkedAt": None, "lastSuccess": None, "latencyMs": None, "error": None, "metrics": dict.fromkeys(METRIC_KEYS), "services": [], "source": {"url": config["url"], "lastCheckedAt": None}, "servicesStale": True}
+
+    def replace_nodes(self, node_config):
+        """Switch to a new node list; nodes that stay keep their last sample."""
+        with self.lock:
+            self.node_config = tuple(node_config)
+            old = self.samples
+            self.samples = {
+                config["id"]: {**old[config["id"]], "name": config["name"], "role": config["role"]} if config["id"] in old else self._new_sample(config)
+                for config in self.node_config
+            }
 
     def _collect(self, config):
         started = time.monotonic()
@@ -562,7 +606,11 @@ class ClusterCollector:
         while not self.stop_event.is_set():
             started = time.monotonic()
             try:
+                if self.before_cycle:
+                    self.before_cycle()
                 self.collect_once()
+                if self.after_cycle:
+                    self.after_cycle()
             except Exception:
                 pass  # A transient storage issue must not kill the HTTP service.
             self.stop_event.wait(max(1, self.poll_seconds - (time.monotonic() - started)))
@@ -597,15 +645,45 @@ class ClusterCollector:
 
 
 class TrackerApp:
-    def __init__(self, state_dir, node_config=(), fetcher=None, clock=time.time, poll_seconds=POLL_SECONDS, hub_node=None):
+    def __init__(self, state_dir, node_config=(), fetcher=None, clock=time.time, poll_seconds=POLL_SECONDS, hub_node=None, watcher=None,
+                 tailnet_domain="", extra_check_hosts=(), prober=None):
         self.clock = clock
         self.poll_seconds = poll_seconds
         self.node_config = tuple(node_config)
         self.collector_source = hub_node or "hub"
         self.store = TrackerStore(state_dir, clock, node_ids=(node["id"] for node in self.node_config))
         self.dashboard = DashboardStore(self.store)
+        self.default_fetcher = fetcher is None
         fetcher = fetcher or functools.partial(fetch_glances, node_config=self.node_config)
         self.collector = ClusterCollector(self.store, fetcher, clock, poll_seconds, node_config=self.node_config)
+        self.watcher = watcher
+        self.collector.before_cycle = self.reload_nodes if watcher else None
+        self.tailnet_domain, self.extra_check_hosts = tailnet_domain, tuple(extra_check_hosts)
+        self.checks = CheckRunner(self._check_hosts(), **({"prober": prober} if prober else {}), clock=clock)
+        self.collector.after_cycle = self.run_checks
+
+    def _check_hosts(self):
+        return check_hosts(self.node_config, self.tailnet_domain, self.extra_check_hosts)
+
+    def run_checks(self):
+        """Probe the live layout's http-check targets (called after each poll)."""
+        return self.checks.run(spec_checks(self.dashboard.current()["spec"]))
+
+    def reload_nodes(self):
+        """Apply a changed registry (called by the collector before each poll)."""
+        node_config = self.watcher.changed() if self.watcher else None
+        if node_config is not None:
+            self.apply_node_config(node_config)
+        return node_config is not None
+
+    def apply_node_config(self, node_config):
+        self.node_config = tuple(node_config)
+        ids = frozenset(node["id"] for node in self.node_config)
+        self.store.node_ids, self.store.places = ids, ids | NON_NODE_PLACES
+        if self.default_fetcher:  # the fetcher's allow-list follows the registry
+            self.collector.fetcher = functools.partial(fetch_glances, node_config=self.node_config)
+        self.collector.replace_nodes(self.node_config)
+        self.checks.allowed_hosts = self._check_hosts()
 
     def overview(self):
         nodes = self.collector.snapshot()
@@ -616,6 +694,7 @@ class TrackerApp:
             "sources": [{"node": node["id"], "url": node["source"]["url"], "status": node["status"], "checkedAt": node["checkedAt"], "lastSuccess": node["lastSuccess"], "servicesCheckedAt": node.get("servicesCheckedAt")} for node in nodes],
             "pollSeconds": self.poll_seconds, "staleAfterSeconds": STALE_SECONDS,
             "dashboard": self.dashboard.current(),
+            "checks": self.checks.results(),
         }
 
     def dashboard_view(self, query):

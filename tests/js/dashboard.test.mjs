@@ -67,6 +67,17 @@ test("charts request the history they need, deduplicated by the caller", () => {
   assert.deepEqual(historyNeeds(page), [["alpha", "1h"], ["alpha", "24h"]]);
 });
 
+test("health checks show results from the hub and failures need attention", async () => {
+  const { attentionItems } = await import("../../assets/js/health.js");
+  const widget = { type: "http-check", checks: [{ label: "Web", url: "http://alpha:8080/" }, { label: "API", url: "http://alpha:9000/" }, { label: "New", url: "http://alpha:7000/" }] };
+  const withChecks = { ...data, checks: { "http://alpha:8080/": { status: "up", httpStatus: 200, latencyMs: 12 }, "http://alpha:9000/": { status: "down", error: "timeout" } } };
+  const html = renderWidget(widget, withChecks, ctx);
+  assert.match(html, /Up.*200 · 12 ms/s);
+  assert.match(html, /Down.*timeout/s);
+  assert.match(html, /Waiting for the first check/);
+  assert.ok(attentionItems(withChecks).some((i) => i.level === "problem" && /Health check failed: alpha/.test(i.text)));
+});
+
 test("the preview banner says how to apply and escapes the note", () => {
   const html = previewBanner({ id: "abcd1234", status: "open", author: "claude-code", note: "<i>x</i>" });
   assert.match(html, /labmon dashboard apply abcd1234/);

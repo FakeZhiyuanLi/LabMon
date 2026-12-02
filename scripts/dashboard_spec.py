@@ -21,6 +21,8 @@ import copy
 import re
 from urllib.parse import urlsplit
 
+MAX_CHECKS_PER_WIDGET = 20
+
 SCHEMA = 1
 BUILTIN_PAGES = {
     "nodes": "Node list with live metrics and history for each node",
@@ -89,6 +91,10 @@ CATALOG = {
               "options": {"items": _opt("links", "Links: [{label, url}]", required=True)}},
     "text": {"description": "A plain-text note (no HTML or Markdown rendering)",
              "options": {"body": _opt("text", "The note text", required=True)}},
+    "http-check": {"description": "HTTP health checks the hub runs every poll: up/down, status code and response time. "
+                                  "Targets must be registered nodes or hosts listed in the hub's check_hosts (see describe).",
+                   "options": {"checks": _opt("checks", "Checks: [{label, url, expect?}]; expect is the HTTP status that "
+                                                        "means up (default: any 2xx or 3xx)", required=True)}},
 }
 COMMON_OPTIONS = {
     "title": _opt("string", "Heading shown above the widget"),
@@ -141,8 +147,9 @@ def _safe_url(value):
 
 
 class _Checker:
-    def __init__(self, known_nodes=None, known_items=None):
+    def __init__(self, known_nodes=None, known_items=None, check_hosts=None):
         self.errors, self.warnings = [], []
+        self.check_hosts = set(check_hosts) if check_hosts is not None else None
         self.known_nodes = set(known_nodes) if known_nodes is not None else None
         self.known_items = set(known_items) if known_items is not None else None
 
@@ -187,6 +194,27 @@ class _Checker:
                 self.warn(path, f"project {value!r} does not exist")
         elif kind == "links":
             self.links(path, value)
+        elif kind == "checks":
+            self.checks(path, value)
+
+    def checks(self, path, value):
+        if not isinstance(value, list) or not 1 <= len(value) <= MAX_CHECKS_PER_WIDGET:
+            return self.error(path, f"must be a list of 1-{MAX_CHECKS_PER_WIDGET} checks")
+        for index, check in enumerate(value):
+            where = f"{path}[{index}]"
+            if not isinstance(check, dict) or set(check) - {"label", "url", "expect"}:
+                self.error(where, "must be an object with label, url and optional expect")
+                continue
+            if not _clean_text(check.get("label"), MAX_TITLE):
+                self.error(where + ".label", f"must be 1-{MAX_TITLE} characters of plain text")
+            url = check.get("url")
+            if not _safe_url(url):
+                self.error(where + ".url", "must be an http(s) URL without credentials")
+            elif self.check_hosts is not None and (urlsplit(url).hostname or "").lower() not in self.check_hosts:
+                self.error(where + ".url", "host is not a registered node or in the hub's check_hosts")
+            expect = check.get("expect")
+            if expect is not None and (type(expect) is not int or not 100 <= expect <= 599):
+                self.error(where + ".expect", "must be an HTTP status code from 100 to 599")
 
     def links(self, path, value):
         if not isinstance(value, list) or not 1 <= len(value) <= MAX_LINKS:
@@ -266,13 +294,13 @@ class _Checker:
             self.warn("nav", f"page {ident!r} is not in the nav; it is reachable only by link (#{ident})")
 
 
-def validate(spec, known_nodes=None, known_items=None):
+def validate(spec, known_nodes=None, known_items=None, check_hosts=None):
     """Return the list of warnings; raise SpecError listing every error.
 
     ``known_nodes`` and ``known_items`` turn references to missing nodes or
     projects into warnings: they still render, as "not found".
     """
-    checker = _Checker(known_nodes, known_items)
+    checker = _Checker(known_nodes, known_items, check_hosts)
     checker.spec(spec)
     if checker.errors:
         raise SpecError(checker.errors)

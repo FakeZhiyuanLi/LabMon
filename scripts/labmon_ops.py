@@ -12,9 +12,11 @@ import json
 import os
 
 from dashboard_spec import SpecError, describe as describe_catalog, validate
+from health_checks import check_hosts as allowed_check_hosts
 from dashboard_store import DashboardError, DashboardStore
 from labmon_config import ConfigError, load_config
 from node_registry import RegistryError
+from oauth_store import OAuthError, OAuthStore
 from tracker_backend import APIError, TrackerStore, load_node_config
 
 WORKFLOW = (
@@ -44,6 +46,10 @@ class Context:
     def node_ids(self):
         return [n["id"] for n in self.nodes]
 
+    @property
+    def check_hosts(self):
+        return allowed_check_hosts(self.nodes, self.config.tailnet_domain, self.config.check_hosts)
+
     def project_ids(self):
         return [p["id"] for p in self.store.projects()]
 
@@ -69,6 +75,8 @@ def run(fn, *args, **kwargs):
         return False, {"ok": False, "error": "invalid_spec", "problems": error.problems}
     except (DashboardError, APIError) as error:
         return False, {"ok": False, "error": error.code, "message": error.message}
+    except OAuthError as error:
+        return False, {"ok": False, "error": error.error, "message": error.description}
     except (OpError, ConfigError, RegistryError) as error:
         return False, {"ok": False, "error": "invalid_request", "message": str(error)}
 
@@ -82,6 +90,7 @@ def describe(ctx):
             "nodes": [{"id": n["id"], "name": n["name"], "role": n["role"]} for n in ctx.nodes],
             "projects": [{"id": p["id"], "name": p["name"], "status": p["status"], "node": p["node"]} for p in ctx.store.projects()],
             "preview_url_template": ctx.base_url() + "/index.html?proposal=<id>",
+            "check_hosts": sorted(ctx.check_hosts),
             "workflow": list(WORKFLOW)}
 
 
@@ -90,12 +99,13 @@ def dashboard_get(ctx, version=None):
 
 
 def dashboard_validate(ctx, spec):
-    return {"valid": True, "warnings": validate(spec, ctx.node_ids, ctx.project_ids())}
+    return {"valid": True, "warnings": validate(spec, ctx.node_ids, ctx.project_ids(), ctx.check_hosts)}
 
 
 def dashboard_propose(ctx, spec, note=""):
     current = ctx.dashboard.current()
-    result = ctx.dashboard.propose(spec, note=note, author=ctx.author, known_nodes=ctx.node_ids, known_items=ctx.project_ids())
+    result = ctx.dashboard.propose(spec, note=note, author=ctx.author, known_nodes=ctx.node_ids, known_items=ctx.project_ids(),
+                                   check_hosts=ctx.check_hosts)
     return {**result, "preview": f"{ctx.base_url()}/index.html?proposal={result['id']}",
             "apply": f"labmon dashboard apply {result['id']}", "diff": spec_diff(current["spec"], spec)}
 
@@ -175,3 +185,22 @@ def task_delete(ctx, task_id):
 
 def note_add(ctx, project_id, text):
     return {"note": ctx.store.add_note({"projectId": project_id, "text": text})}
+
+
+# ---- public endpoint for chat apps (owner only; never offered as MCP tools) ----
+
+def connect_list(ctx):
+    public = ctx.config.public_mcp
+    return {"enabled": public is not None, "url": f"{public.base_url}/mcp" if public else None, **OAuthStore(ctx.store).overview()}
+
+
+def connect_approve(ctx, code):
+    return OAuthStore(ctx.store).decide(code, approve=True)
+
+
+def connect_deny(ctx, code):
+    return OAuthStore(ctx.store).decide(code, approve=False)
+
+
+def connect_revoke(ctx, client_id):
+    return OAuthStore(ctx.store).revoke(client_id)

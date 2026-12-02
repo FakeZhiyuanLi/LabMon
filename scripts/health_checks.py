@@ -1,0 +1,109 @@
+"""HTTP health checks: a widget data source the hub measures itself.
+
+Checks are declared in the dashboard spec (``http-check`` widgets), but the
+hub only probes hosts it already trusts: registered nodes (by id, Tailscale
+name or recorded address) and hosts the operator lists in ``check_hosts``.
+An agent editing the layout therefore cannot point the hub at an arbitrary
+address. Only the status line and timing are recorded; bodies are never read
+and redirects are never followed.
+"""
+from __future__ import annotations
+
+import concurrent.futures
+import datetime as dt
+import http.client
+import ssl
+import threading
+import time
+from urllib.parse import urlsplit
+
+CHECK_TIMEOUT_SECONDS = 4
+MAX_CHECKS = 50
+MAX_WORKERS = 8
+
+
+def check_hosts(node_config, tailnet_domain, extra_hosts=()):
+    """Every host name or address a check may target, lowercase."""
+    hosts = {host.lower() for host in extra_hosts}
+    for node in node_config:
+        hostname = urlsplit(node["url"]).hostname or ""
+        address = urlsplit(node.get("collector_url") or node["url"]).hostname or ""
+        hosts |= {node["id"].lower(), hostname.lower(), address.lower(), hostname.split(".")[0].lower()}
+    if tailnet_domain:
+        hosts |= {f"{host}.{tailnet_domain}".lower() for host in list(hosts) if "." not in host and ":" not in host}
+    return frozenset(h for h in hosts if h)
+
+
+def host_of(url):
+    try:
+        return (urlsplit(url).hostname or "").lower()
+    except ValueError:
+        return ""
+
+
+def spec_checks(spec):
+    """{url: expected status or None} for every http-check widget in a spec."""
+    found = {}
+    for page in (spec or {}).get("pages", []):
+        for widget in page.get("widgets", []):
+            if widget.get("type") == "http-check":
+                for check in widget.get("checks", []):
+                    found.setdefault(check["url"], check.get("expect"))
+    return dict(list(found.items())[:MAX_CHECKS])
+
+
+def probe(url, expect=None, timeout=CHECK_TIMEOUT_SECONDS, clock=time.monotonic):
+    """One GET; returns status, HTTP code and latency. Never reads the body."""
+    parsed = urlsplit(url)
+    path = (parsed.path or "/") + (f"?{parsed.query}" if parsed.query else "")
+    if parsed.scheme == "https":
+        connection = http.client.HTTPSConnection(parsed.hostname, parsed.port, timeout=timeout, context=ssl.create_default_context())
+    else:
+        connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=timeout)
+    started = clock()
+    try:
+        connection.request("GET", path, headers={"User-Agent": "LabMon health check", "Connection": "close"})
+        code = connection.getresponse().status
+        latency = round((clock() - started) * 1000, 1)
+        ok = code == expect if expect else 200 <= code < 400
+        return {"status": "up" if ok else "down", "httpStatus": code, "latencyMs": latency, "error": None if ok else f"HTTP {code}"}
+    except ssl.SSLError:
+        return {"status": "down", "httpStatus": None, "latencyMs": None, "error": "TLS error"}
+    except TimeoutError:
+        return {"status": "down", "httpStatus": None, "latencyMs": None, "error": "timeout"}
+    except OSError:
+        return {"status": "down", "httpStatus": None, "latencyMs": None, "error": "unreachable"}
+    except (http.client.HTTPException, ValueError):
+        return {"status": "down", "httpStatus": None, "latencyMs": None, "error": "invalid response"}
+    finally:
+        connection.close()
+
+
+class CheckRunner:
+    """Runs the live layout's checks each poll and keeps the latest result per URL."""
+
+    def __init__(self, allowed_hosts=frozenset(), prober=probe, clock=time.time):
+        self.allowed_hosts = frozenset(allowed_hosts)
+        self.prober, self.clock = prober, clock
+        self.lock = threading.Lock()
+        self.latest = {}
+
+    def run(self, checks):
+        """``checks`` is {url: expect}. Disallowed hosts are recorded, never contacted."""
+        now = dt.datetime.fromtimestamp(self.clock(), dt.timezone.utc).isoformat(timespec="seconds")
+        allowed = {url: expect for url, expect in checks.items() if host_of(url) in self.allowed_hosts}
+        results = {url: {"status": "blocked", "httpStatus": None, "latencyMs": None, "checkedAt": now,
+                         "error": "host is not a registered node or in check_hosts"}
+                   for url in checks if url not in allowed}
+        if allowed:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=min(MAX_WORKERS, len(allowed)), thread_name_prefix="health-check") as pool:
+                futures = {url: pool.submit(self.prober, url, expect) for url, expect in allowed.items()}
+                for url, future in futures.items():
+                    results[url] = {**future.result(), "checkedAt": now}
+        with self.lock:
+            self.latest = results
+        return results
+
+    def results(self):
+        with self.lock:
+            return dict(self.latest)

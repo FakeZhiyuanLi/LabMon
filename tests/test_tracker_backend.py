@@ -2,6 +2,7 @@
 import concurrent.futures
 import http.client
 import json
+import os
 from pathlib import Path
 import tempfile
 import threading
@@ -11,8 +12,8 @@ from unittest.mock import patch
 from support import TAILNET, node, registry
 
 import tracker_backend
-from tracker_backend import (APIError, ClusterCollector, TrackerApp, TrackerStore, build_node_config, fetch_glances,
-                             iso, load_node_config, sanitize_glances)
+from tracker_backend import (APIError, ClusterCollector, RegistryWatcher, TrackerApp, TrackerStore, build_node_config,
+                             fetch_glances, iso, load_node_config, sanitize_glances)
 from serve import make_server
 
 
@@ -310,6 +311,32 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(response.status, 201)
         self.assertEqual(response.getheader("Cache-Control"), "no-store")
 
+
+class RegistryReloadTests(unittest.TestCase):
+    def write(self, path, document, bump):
+        path.write_text(json.dumps(document))
+        os.utime(path, (NOW + bump, NOW + bump))  # a distinct mtime even on coarse filesystems
+
+    def test_registry_changes_apply_without_a_restart(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "nodes.json"
+            self.write(path, registry(node("alpha", 1)), 0)
+            app = TrackerApp(Path(temp) / "state", node_config=load_node_config(path, TAILNET), watcher=RegistryWatcher(path, TAILNET))
+            self.assertFalse(app.reload_nodes())  # unchanged
+            self.write(path, registry(node("alpha", 1), node("beta", 2)), 10)
+            self.assertTrue(app.reload_nodes())
+            self.assertEqual([n["id"] for n in app.collector.snapshot()], ["alpha", "beta"])
+            self.assertEqual(app.store.create_project({"name": "On beta", "node": "beta"})["node"], "beta")
+            self.assertIn("http://192.0.2.2:61208/api/4/all", tracker_backend.collector_allowlist(app.collector.fetcher.keywords["node_config"]))
+            path.write_text("{broken")
+            os.utime(path, (NOW + 20, NOW + 20))
+            self.assertFalse(app.reload_nodes())  # invalid file: keep the last good list
+            self.assertEqual(len(app.collector.snapshot()), 2)
+            self.write(path, registry(node("beta", 2)), 30)
+            self.assertTrue(app.reload_nodes())
+            self.assertEqual([n["id"] for n in app.collector.snapshot()], ["beta"])
+            with self.assertRaises(APIError):
+                app.store.history("alpha", "1h")
 
 if __name__ == "__main__":
     unittest.main()

@@ -326,7 +326,7 @@ def enroll(node_id, *, config, assume_yes=False, reader=prompt_stderr, observe=N
     # The nonce is spent; a retry needs a new bundle.
     directory = enrollment_dir(config.state_dir, node_id)
     (directory / "pending.json").rename(directory / f"used-{pending['nonce'][:8]}.json")
-    receipt["next"] = "Restart the hub so it starts collecting from the new node."
+    receipt["next"] = "The hub starts collecting from the new node within one poll; no restart is needed."
     return receipt
 
 

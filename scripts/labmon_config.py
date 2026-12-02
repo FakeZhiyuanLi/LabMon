@@ -7,6 +7,7 @@ Nothing else in LabMon hardcodes a hostname, user or address.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Optional
 import ipaddress
 import json
 import os
@@ -14,6 +15,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+from urllib.parse import urlsplit
 
 try:
     from tailnet_identity import ANYONE, LOCAL, ROLES, AccessPolicy
@@ -29,13 +31,21 @@ POSIX_USER = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
 TAILSCALE_CANDIDATES = ("tailscale", "/Applications/Tailscale.app/Contents/MacOS/Tailscale")
 KNOWN_KEYS = {
     "tailnet_domain", "hub_node", "bind", "port", "state_dir", "node_user",
-    "registry", "collector_port", "poll_seconds", "access",
+    "registry", "collector_port", "poll_seconds", "access", "check_hosts", "public_mcp",
 }
+MAX_CHECK_HOSTS = 50
 LOGIN = re.compile(r"^[^\s@]{1,128}@[^\s@]{1,125}$")
 
 
 class ConfigError(ValueError):
     """The configuration file is missing or invalid."""
+
+
+@dataclass(frozen=True)
+class PublicMcp:
+    """The public endpoint for chat apps: its https address and local port."""
+    base_url: str
+    port: int
 
 
 @dataclass(frozen=True)
@@ -50,6 +60,8 @@ class LabMonConfig:
     collector_port: int = 61208
     poll_seconds: int = 15
     access: AccessPolicy = AccessPolicy()
+    check_hosts: tuple = ()
+    public_mcp: Optional[PublicMcp] = None
 
     @property
     def hub_hostname(self) -> str:
@@ -107,6 +119,42 @@ def _access(value) -> AccessPolicy:
     return AccessPolicy(tuple(sorted(pairs)))
 
 
+def _check_hosts(value) -> tuple:
+    """Extra hosts that http-check widgets may probe, besides registered nodes."""
+    if value is None:
+        return ()
+    if not isinstance(value, list) or len(value) > MAX_CHECK_HOSTS:
+        raise ConfigError(f"check_hosts must be a list of at most {MAX_CHECK_HOSTS} host names or IP addresses")
+    hosts = []
+    for host in value:
+        try:
+            ipaddress.ip_address(host)
+        except (TypeError, ValueError):
+            if not isinstance(host, str) or not host or any(not DNS_LABEL.fullmatch(label) for label in host.split(".")):
+                raise ConfigError(f"check_hosts: {host!r} is not a host name or IP address")
+        hosts.append(host.lower())
+    return tuple(sorted(set(hosts)))
+
+
+def _public_mcp(value, dashboard_port) -> Optional[PublicMcp]:
+    """{"base_url": "https://hub.example-tailnet.ts.net", "port": 8188}; absent means off."""
+    if value is None:
+        return None
+    if not isinstance(value, dict) or set(value) != {"base_url", "port"}:
+        raise ConfigError('public_mcp must be {"base_url": "https://...", "port": N}')
+    url = value["base_url"]
+    try:
+        parsed = urlsplit(url) if isinstance(url, str) else None
+    except ValueError:
+        parsed = None
+    if not parsed or parsed.scheme != "https" or not parsed.hostname or parsed.path.strip("/") or parsed.query or parsed.username:
+        raise ConfigError("public_mcp.base_url must be the public https origin, e.g. https://hub.example-tailnet.ts.net")
+    port = _port(value["port"], "public_mcp.port")
+    if port == dashboard_port:
+        raise ConfigError("public_mcp.port must differ from the dashboard port")
+    return PublicMcp(url.rstrip("/"), port)
+
+
 def _path(value, field: str, base: Path) -> Path:
     if not isinstance(value, str) or not value.strip():
         raise ConfigError(f"{field} must be a path")
@@ -141,6 +189,8 @@ def parse_config(document, base: Path) -> LabMonConfig:
         collector_port=_port(document.get("collector_port", 61208), "collector_port"),
         poll_seconds=poll,
         access=_access(document.get("access")),
+        check_hosts=_check_hosts(document.get("check_hosts")),
+        public_mcp=_public_mcp(document.get("public_mcp"), document.get("port", 8187)),
     )
 
 

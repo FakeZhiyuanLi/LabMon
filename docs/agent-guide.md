@@ -103,9 +103,9 @@ claude mcp add --scope user --transport http labmon http://hub.<tailnet>:8187/mc
 
 Other clients take the same URL as a "streamable HTTP" MCP server. The
 endpoint is reachable only inside your tailnet. Chat apps such as ChatGPT,
-Claude.ai and Grok connect from their own cloud, so they cannot reach it. A
-public endpoint for them is planned, and it will be limited to reading and
-proposing.
+Claude.ai and Grok connect from their own cloud, so they use the separate
+public endpoint instead (off by default; read and propose only). See
+[providers.md](providers.md#chat-apps-chatgpt-claudeai-grok-and-others).
 
 ## The workflow (for the agent)
 
@@ -174,11 +174,30 @@ labmon note add <project-id> "Backup ran 42 min; disk at 62%"
 }
 ```
 
+**Health checks.** An `http-check` widget lists URLs that the hub probes
+after every poll. It shows up or down, the status code and the response time,
+and a failed check appears in the attention list:
+
+```json
+{"type": "http-check", "title": "Sites", "checks": [
+  {"label": "Website", "url": "https://nas.<tailnet>/", "expect": 200},
+  {"label": "Jellyfin", "url": "http://nas:8096/health"}
+]}
+```
+
+The hub only probes registered nodes (by id, Tailscale name or address) and
+the hosts that the operator lists in `check_hosts` in the hub config.
+`describe` returns the allowed hosts, and a proposal that targets any other
+host is rejected. Agents cannot widen this list, because it is not part of
+the spec.
+
 Built-in pages (`nodes`, `services`, `projects`, `tasks`, `activity`) can be
 reordered in `nav` or removed from it. They stay reachable by link. Two
 widgets in a row with `"width": "half"` share a line.
 
 ## Using a specific agent
+
+For full setup per client, see [providers.md](providers.md).
 
 - **Claude Code.** Add the MCP server and the skill (see above), then ask in
   plain words, for example: *"Add a 24-hour disk chart for the NAS to the home
@@ -190,5 +209,5 @@ widgets in a row with `"width": "half"` share a line.
 - **Chat-only assistants (ChatGPT, Grok, Gemini, DeepSeek in a browser).**
   Paste the output of `labmon describe` and `labmon dashboard get`, and ask
   for a new spec. Then run `labmon dashboard propose` with the reply yourself.
-  These apps can only reach remote MCP servers over HTTPS. A remote LabMon
-  endpoint with Tailscale-identity authentication is planned.
+  Or turn on LabMon's public endpoint, which is limited to reading and
+  proposing; see [providers.md](providers.md#chat-apps-chatgpt-claudeai-grok-and-others).

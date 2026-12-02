@@ -38,7 +38,8 @@ class SpecTests(unittest.TestCase):
     def test_every_catalog_widget_accepts_its_minimal_form(self):
         required = {"metric-chart": {"node": "alpha", "metric": "cpuPercent"},
                     "links": {"items": [{"label": "Docs", "url": "https://example.org/"}]},
-                    "text": {"body": "Hello"}}
+                    "text": {"body": "Hello"},
+                    "http-check": {"checks": [{"label": "Web", "url": "http://alpha:8080/health", "expect": 204}]}}
         widgets = [{"type": kind, **required.get(kind, {})} for kind in CATALOG]
         self.assertEqual(validate(spec_with(*widgets), known_nodes={"alpha"}), [])
 
