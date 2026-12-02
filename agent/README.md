@@ -86,6 +86,31 @@ The reader (`read_environments.py`, which Glances runs as `[amp_projects]`) is
 read-only. It runs `incus list`, `podman ps` and `docker ps`, and never starts
 or stops anything.
 
+**Rootless Podman.** The collector service is sandboxed
+(`ProtectHome=read-only`), and rootless `podman` cannot run inside that
+sandbox. On such nodes, run the reader from a user timer instead, and let
+Glances read its file:
+
+```ini
+# ~/.config/systemd/user/labmon-environments.service
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 %h/.local/share/labmon-agent/read_environments.py --config %h/.config/labmon-agent/services.json --output %h/.cache/labmon-agent/environments.txt
+
+# ~/.config/systemd/user/labmon-environments.timer
+[Timer]
+OnBootSec=20s
+OnUnitActiveSec=15s
+AccuracySec=1s
+[Install]
+WantedBy=timers.target
+```
+
+Then run `systemctl --user enable --now labmon-environments.timer`, and in
+`glances.conf` set the `[amp_projects]` command to
+`/usr/bin/cat /home/<you>/.cache/labmon-agent/environments.txt`. If the timer
+stops, the file's timestamp ages and the hub marks the list stale.
+
 To show whether a tool is installed, add a `command` entry to the services
 list. It appears as Installed or Not installed:
 

@@ -19,11 +19,17 @@ and prints the hub's environment lines::
 
 Read-only: it runs ``incus list``, ``podman ps`` and ``docker ps`` with fixed
 arguments, never through a shell, and never starts or stops anything.
+
+Rootless Podman cannot run inside a sandboxed collector (ProtectHome makes
+/run/user read-only). On such nodes run this from a user timer with
+``--output FILE`` and let Glances read the file (``command=cat FILE``); if the
+timer stops, the file's checked_at ages and the hub marks the list stale.
 """
 import argparse
 import datetime as dt
 import json
 import os
+import tempfile
 from pathlib import Path
 import re
 import subprocess
@@ -119,7 +125,8 @@ def docker_environments(command, runner):
 READERS = {"incus": incus_environments, "podman": podman_environments, "docker": docker_environments}
 
 
-def collect(config, runner=subprocess.run):
+def collect(config, runner=None):
+    runner = runner or subprocess.run  # looked up per call, so tests can replace it
     found = []
     for source in config["sources"]:
         found += READERS[source](config["commands"][source], runner)
@@ -143,6 +150,7 @@ def render(config, rows, now=None):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--config", default=os.environ.get(CONFIG_ENV, str(DEFAULT_CONFIG)))
+    parser.add_argument("--output", help="write to this file (atomically) instead of stdout, e.g. from a timer")
     args = parser.parse_args(argv)
     try:
         config = parse_config(json.loads(Path(args.config).expanduser().read_text(encoding="utf-8")))
@@ -150,10 +158,28 @@ def main(argv=None):
         print(f"read_environments: {error}", file=sys.stderr)
         config = None
     if config is None:  # not configured: report an empty, fresh list
-        sys.stdout.write(f"checked_at|{dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds')}\n")
+        text = f"checked_at|{dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds')}\n"
+    else:
+        text = render(config, collect(config))
+    if not args.output:
+        sys.stdout.write(text)
         return 0
-    sys.stdout.write(render(config, collect(config)))
+    write_atomically(Path(args.output).expanduser(), text)
     return 0
+
+
+def write_atomically(path, text):
+    """Readers (Glances) never see a half-written file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix=path.name + ".", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w") as handle:
+            handle.write(text)
+        os.chmod(temporary, 0o644)
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
 
 
 if __name__ == "__main__":

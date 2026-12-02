@@ -4,6 +4,7 @@ import json
 import subprocess
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from support import TAILNET, node, registry
@@ -106,6 +107,22 @@ class ReaderTests(unittest.TestCase):
         for bad in ({"sources": ["lxc"]}, {"prefix": "a b"}, {"links": {"x": "javascript:alert(1)"}}, {"capacity": 0}, {"surprise": 1}):
             with self.subTest(bad=bad), self.assertRaises(read_environments.EnvironmentsConfigError):
                 read_environments.parse_config({"environments": bad})
+
+
+class OutputFileTests(unittest.TestCase):
+    def test_output_file_is_written_atomically_and_readable(self):
+        with tempfile.TemporaryDirectory() as temp:
+            config, out = Path(temp) / "services.json", Path(temp) / "cache" / "environments.txt"
+            config.write_text(json.dumps({"services": [], "environments": {"sources": ["podman"], "prefix": "proj-"}}))
+            runner = FakeRunner({"podman": json.dumps([{"Names": ["proj-a"], "State": "running"}])})
+            with patch.object(read_environments, "find_command", side_effect=lambda name: name), \
+                 patch.object(read_environments.subprocess, "run", runner):
+                self.assertEqual(read_environments.main(["--config", str(config), "--output", str(out)]), 0)
+            lines = out.read_text().splitlines()
+            self.assertTrue(lines[0].startswith("checked_at|"))
+            self.assertEqual(lines[1].split("|"), ["project", "proj-a", "running", "", "", "", "", "Podman"])
+            self.assertEqual(out.stat().st_mode & 0o777, 0o644)
+            self.assertEqual(sorted(p.name for p in out.parent.iterdir()), ["environments.txt"])
 
 
 class CommandCheckTests(unittest.TestCase):
