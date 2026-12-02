@@ -56,6 +56,15 @@ class ConfigTests(unittest.TestCase):
         with patch.object(labmon_config, "tailscale_binary", return_value=None), self.assertRaises(ConfigError):
             resolve_bind(config)
 
+    def test_access_policy_is_optional_and_strict(self):
+        base = {"tailnet_domain": TAILNET, "hub_node": "hub", "node_user": "ops"}
+        self.assertFalse(parse_config(base, Path("/tmp")).access.enabled)
+        access = parse_config({**base, "access": {"users": {"alice@example.com": "write", "*": "read", "local": "propose"}}}, Path("/tmp")).access
+        self.assertEqual(dict(access.users), {"alice@example.com": "write", "*": "read", "local": "propose"})
+        for bad in ({"users": {}}, {"users": {"alice": "write"}}, {"users": {"a@b.c": "admin"}}, {"users": {"a@b.c": "read"}, "extra": 1}, ["a@b.c"]):
+            with self.subTest(bad=bad), self.assertRaises(ConfigError):
+                parse_config({**base, "access": bad}, Path("/tmp"))
+
     def test_config_file_round_trip(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "config.json"

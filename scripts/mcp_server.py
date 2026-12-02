@@ -6,9 +6,11 @@ start it over SSH::
 
     claude mcp add labmon -- ssh hub labmon mcp
 
-The transport is newline-delimited JSON-RPC 2.0 on stdin/stdout, as the MCP
-stdio transport specifies. Only protocol messages go to stdout; diagnostics
-go to stderr. Standard library only (Python 3.9+), like the rest of LabMon.
+The stdio transport is newline-delimited JSON-RPC 2.0 on stdin/stdout. Only
+protocol messages go to stdout; diagnostics go to stderr. The hub also serves
+the same tools at POST /mcp (Streamable HTTP, JSON responses) to tailnet
+users that the config's access policy names; ``http_reply`` handles one such
+request. Standard library only (Python 3.9+), like the rest of LabMon.
 """
 from __future__ import annotations
 
@@ -16,6 +18,7 @@ import json
 import sys
 
 import labmon_ops as ops
+from tailnet_identity import role_at_least
 
 SERVER_INFO = {"name": "labmon", "version": "0.2.0"}
 # Newest first. Tools work the same in all of these.
@@ -23,6 +26,7 @@ PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 STRUCTURED_SINCE = "2025-06-18"
 MAX_LINE_BYTES = 1024 * 1024
 
+DEFAULT_HTTP_PROTOCOL = "2025-03-26"  # assumed when an HTTP client sends no MCP-Protocol-Version
 PARSE_ERROR, INVALID_REQUEST, METHOD_NOT_FOUND, INVALID_PARAMS = -32700, -32600, -32601, -32602
 
 INSTRUCTIONS = (
@@ -42,7 +46,11 @@ PROPOSAL = {"type": "string", "pattern": "^[a-f0-9]{8}$", "description": "Propos
 FIELDS = {"type": "object", "description": "Fields to set, e.g. {\"status\": \"active\"}"}
 
 
+PROPOSE_TOOLS = {"dashboard_propose", "dashboard_discard"}
+
+
 def _tool(name, title, description, operation, properties=None, required=(), annotations=READ):
+    role = "read" if annotations is READ else "propose" if name in PROPOSE_TOOLS else "write"
     return {
         "name": name,
         "title": title,
@@ -51,6 +59,7 @@ def _tool(name, title, description, operation, properties=None, required=(), ann
         "annotations": {"title": title, **annotations},
         "_operation": operation,
         "_arguments": list((properties or {}).keys()),
+        "_role": role,
     }
 
 
@@ -106,13 +115,19 @@ def _result(ident, result):
 class Server:
     """One MCP session. ``handle`` maps a decoded message to a reply (or None)."""
 
-    def __init__(self, config_path=None, author=None, context_factory=ops.Context):
+    def __init__(self, config_path=None, author=None, context_factory=ops.Context, role=None, protocol=None):
         self.config_path = config_path
         self.author = author
         self.context_factory = context_factory
-        self.protocol = PROTOCOL_VERSIONS[0]
+        self.role = role  # None: every tool (local stdio); otherwise only tools this role allows
+        self.protocol = protocol or PROTOCOL_VERSIONS[0]
+
+    def allows(self, tool):
+        return self.role is None or role_at_least(self.role, tool["_role"])
 
     def handle(self, message):
+        if isinstance(message, dict) and "method" not in message and ("result" in message or "error" in message):
+            return None  # a response to a server request; this server sends none
         if not isinstance(message, dict) or message.get("jsonrpc") != "2.0" or not isinstance(message.get("method"), str):
             return _error(message.get("id") if isinstance(message, dict) else None, INVALID_REQUEST, "Not a JSON-RPC 2.0 request")
         ident, method = message.get("id"), message["method"]
@@ -126,7 +141,7 @@ class Server:
         if method == "ping":
             return _result(ident, {})
         if method == "tools/list":
-            return _result(ident, {"tools": [public_tool(tool) for tool in TOOLS]})
+            return _result(ident, {"tools": [public_tool(tool) for tool in TOOLS if self.allows(tool)]})
         if method == "tools/call":
             tool = TOOLS_BY_NAME.get(params.get("name"))
             if tool is None:
@@ -144,6 +159,9 @@ class Server:
                 "serverInfo": SERVER_INFO, "instructions": INSTRUCTIONS}
 
     def call(self, tool, arguments):
+        if not self.allows(tool):
+            return self._tool_result(False, {"ok": False, "error": "forbidden", "message":
+                                             f"{tool['name']} needs the {tool['_role']} role; {self.author or 'this caller'} has {self.role}"})
         if not isinstance(arguments, dict):
             return self._tool_result(False, {"ok": False, "error": "invalid_request", "message": "arguments must be an object"})
         unknown = set(arguments) - set(tool["_arguments"])
@@ -174,6 +192,17 @@ class Server:
         if self.protocol >= STRUCTURED_SINCE:
             result["structuredContent"] = envelope
         return result
+
+
+def http_reply(message, *, config_path, author, role, protocol=None, context_factory=ops.Context):
+    """One Streamable HTTP POST: returns (status, reply or None). 202 means "accepted, no body"."""
+    if protocol is not None and protocol not in PROTOCOL_VERSIONS:
+        return 400, _error(None, INVALID_REQUEST, f"Unsupported MCP-Protocol-Version: {protocol}")
+    if isinstance(message, list):
+        return 400, _error(None, INVALID_REQUEST, "Batched requests are not supported")
+    server = Server(config_path, author, context_factory, role=role, protocol=protocol or DEFAULT_HTTP_PROTOCOL)
+    reply = server.handle(message)
+    return (202, None) if reply is None else (200, reply)
 
 
 def serve(config_path=None, author=None, stdin=None, stdout=None):

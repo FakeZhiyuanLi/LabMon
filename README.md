@@ -65,6 +65,7 @@ Edit the config:
 | `registry` | The node registry. A relative path is resolved against the config file's folder. |
 | `collector_port` | The Glances port on nodes (default `61208`). |
 | `poll_seconds` | The collection interval (default `15`). |
+| `access` | Optional. Gives Tailscale logins a role (`read`, `propose` or `write`) and turns on remote MCP at `/mcp`. See [the agent guide](docs/agent-guide.md#remote-mcp-inside-your-tailnet). |
 
 Then start the hub:
 
@@ -177,6 +178,14 @@ the same operations as tools:
 claude mcp add --scope user labmon -- ssh hub labmon mcp
 ```
 
+With an `access` policy in the config, the hub also serves these tools over
+HTTP inside your tailnet. Agents on any of your devices can then connect
+without SSH keys, as the Tailscale user they run under:
+
+```sh
+claude mcp add --scope user --transport http labmon http://hub.<tailnet>:8187/mcp
+```
+
 A ready-made Claude Code skill is in
 [integrations/claude-code/skills/labmon](integrations/claude-code/skills/labmon/SKILL.md).
 
@@ -218,7 +227,8 @@ the spec format and notes for each provider are in
 | `scripts/dashboard_store.py` | Dashboard versions, proposals, apply and rollback (SQLite) |
 | `scripts/labmon.py`, `bin/labmon` | The agent-facing CLI |
 | `scripts/labmon_ops.py` | The operations shared by the CLI and the MCP server |
-| `scripts/mcp_server.py` | `labmon mcp`: the operations as MCP tools over stdio |
+| `scripts/mcp_server.py` | The operations as MCP tools: over stdio (`labmon mcp`) and over HTTP (`/mcp`) |
+| `scripts/tailnet_identity.py` | Identifies callers with `tailscale whois`; access roles |
 | `integrations/claude-code/` | The Claude Code skill |
 | `assets/js/dashboard.js`, `assets/js/widgets.js` | Render the navigation and pages from the spec |
 | `scripts/node_registry.py` | Registry validation, Tailscale comparison and retire |
@@ -237,12 +247,15 @@ lists and command output are never forwarded.
 
 The security of LabMon rests on these points. Read them before you install it.
 
-1. **The tailnet is the only authentication.** LabMon has no user accounts and
-   no login. Anyone who can reach the hub's port on your tailnet can read every
-   page and can create or edit projects, tasks and notes. Use
+1. **Tailscale is the only authentication.** LabMon has no passwords or user
+   accounts of its own. Without an `access` policy, anyone who can reach the
+   hub's port on your tailnet can read every page and can create or edit
+   projects, tasks and notes. With a policy, the hub asks its own `tailscaled`
+   (`tailscale whois`) who each caller is, and gives them only the role that
+   the policy names (`read`, `propose` or `write`). Nothing the client sends
+   can change who it is. Either way, use
    [Tailscale ACLs/grants](https://tailscale.com/kb/1018/acls) to limit who can
-   reach `hub:8187` and the nodes' collector port. Do not share the hub node
-   with people who must not see or change this data.
+   reach `hub:8187` and the nodes' collector port.
 2. **The dashboard binds only to the Tailscale IP.** With `"bind": "tailscale"`
    the hub reads its address from `tailscale ip -4` at startup. It refuses to
    start if it cannot find one, and it never falls back to another interface.
@@ -269,7 +282,9 @@ The security of LabMon rests on these points. Read them before you install it.
    catalog: it cannot contain HTML or scripts, links must be http(s), and all
    text is escaped when shown. The MCP server (`labmon mcp`) is the same CLI
    speaking MCP over stdio: it opens no network port, and clients reach it
-   through SSH. A proposal based on an older version is
+   through SSH. Remote MCP at `/mcp` is off unless an `access` policy names
+   who may use it, and it checks Host (and Origin, when one is sent) like the
+   rest of the API. A proposal based on an older version is
    refused rather than overwriting newer work.
 7. **Enrollment is verified and approved by a person.** Bundles hold no
    secrets, expire after 24 hours by default, and carry a one-time nonce.
@@ -300,16 +315,14 @@ python3 scripts/serve.py --config /tmp/labmon/config.json
 
 ## Roadmap
 
-- **Remote MCP over HTTPS** with Tailscale-identity authentication, for chat
-  apps that cannot start a local process (ChatGPT, Grok and others).
+- **Public MCP endpoint for chat apps** (ChatGPT, Claude.ai, Grok and others),
+  through Tailscale Funnel with an OAuth 2.1 login, limited to reading and
+  proposing.
 - **Provider guides and skills** beyond Claude Code (Codex, Gemini CLI,
   DeepSeek-based agents).
 - **New data sources** for widgets, such as HTTP health checks and values
   from fixed read-only commands.
 - **An ask box in the dashboard** that hands a request to your agent.
-- **Tailscale identity for writes.** Use `tailscale whois` / the LocalAPI to
-  find the user behind each request, so that writes can be limited to chosen
-  tailnet users. This would replace "anyone on the tailnet".
 - Reload the registry without a restart after `enroll` or `retire`.
 - A launchd plist for running the hub on macOS.
 

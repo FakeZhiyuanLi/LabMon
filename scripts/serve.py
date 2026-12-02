@@ -4,6 +4,9 @@
 By default the hub binds only to this machine's Tailscale IPv4 address
 (``"bind": "tailscale"`` in the config), so the dashboard is reachable only
 from the tailnet. Write requests must come from the dashboard's own origin.
+With an access policy in the config, each caller is identified with
+``tailscale whois`` and needs a role: read to view, write to change, and
+POST /mcp serves LabMon's MCP tools to the roles that allow them.
 """
 from __future__ import annotations
 
@@ -17,8 +20,10 @@ import sqlite3
 import sys
 from urllib.parse import parse_qs, urlsplit
 
-from labmon_config import ConfigError, load_config, resolve_bind
+from labmon_config import ConfigError, config_path, load_config, resolve_bind, tailscale_binary
+import mcp_server
 from node_registry import RegistryError
+from tailnet_identity import UNKNOWN, AccessPolicy, TailnetIdentifier, role_at_least
 from tracker_backend import APIError, TrackerApp, load_node_config
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -32,9 +37,11 @@ class OverviewHandler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(getattr(args[2], "asset_root", ROOT)), **kwargs)
 
-    def _json_head(self, status, document):
+    def _json_head(self, status, document, headers=()):
         body = json.dumps(document, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8") + b"\n"
         self.send_response(status)
+        for name, value in headers:
+            self.send_header(name, value)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
@@ -58,9 +65,16 @@ class OverviewHandler(SimpleHTTPRequestHandler):
             return None
         if route == "/healthz":
             return self._json_head(200, {"ok": True, "service": "labmon"})
+        if route == "/mcp":
+            return self._json_head(405, {"error": {"code": "method_not_allowed", "message": "POST JSON-RPC messages to /mcp"}}, [("Allow", "POST")])
+        denied = self._require("read")
+        if denied:
+            return self._json_head(denied.status, denied.payload())
         if route.startswith("/api/"):
             try:
                 status, body = self.server.app.route("GET", route, parse_qs(parsed.query))
+                if route == "/api/overview":
+                    body = {**body, "viewer": self._viewer()}
                 return self._json_head(status, body)
             except APIError as error:
                 return self._json_head(error.status, error.payload())
@@ -98,9 +112,41 @@ class OverviewHandler(SimpleHTTPRequestHandler):
             raise APIError(403, "origin_denied", "Use the dashboard's own origin to save changes")
         return parsed_host, host_port
 
-    def _guard_write(self):
-        """Writes need an Origin that exactly matches the Host (CSRF defence)."""
-        parsed_host, host_port = self._guard_host()
+    # ---- identity and roles --------------------------------------------------
+
+    def _caller(self):
+        """The Tailscale identity behind this connection, asked of tailscaled once."""
+        if not self.server.access.enabled:
+            return UNKNOWN
+        if getattr(self, "_identity", None) is None:
+            self._identity = self.server.identify(self.client_address[0])
+        return self._identity
+
+    def _role(self):
+        return self.server.access.role_for(self._caller()) if self.server.access.enabled else "write"
+
+    def _require(self, needed):
+        """None when allowed; otherwise the APIError to send."""
+        if not self.server.access.enabled:
+            return None
+        role = self._role()
+        if role and role_at_least(role, needed):
+            return None
+        who = self._caller().login or "This device"
+        verb = "view" if needed == "read" else "change"
+        return APIError(403, "forbidden", f"{who} may not {verb} this LabMon" + (f" (role: {role})." if role else "."))
+
+    def _viewer(self):
+        if not self.server.access.enabled:
+            return {"identified": False, "login": None, "role": "write"}
+        identity = self._caller()
+        return {"identified": True, "login": identity.login or None, "name": identity.name, "node": identity.node, "role": self._role()}
+
+    # ---- writes --------------------------------------------------------------
+
+    def _check_origin(self, parsed_host, host_port, required=True):
+        if "Origin" not in self.headers and not required:
+            return
         try:
             origin = urlsplit(self.headers.get("Origin", ""))
             origin_port = origin.port or (443 if origin.scheme == "https" else 80)
@@ -108,6 +154,11 @@ class OverviewHandler(SimpleHTTPRequestHandler):
             raise APIError(403, "origin_denied", "Invalid request origin")
         if origin.scheme not in {"http", "https"} or origin.username or origin.password or origin.path or origin.query or origin.fragment or origin.hostname != parsed_host.hostname or origin_port != host_port:
             raise APIError(403, "origin_denied", "Use the dashboard's own origin to save changes")
+
+    def _guard_write(self):
+        """Writes need an Origin that exactly matches the Host (CSRF defence)."""
+        parsed_host, host_port = self._guard_host()
+        self._check_origin(parsed_host, host_port)
         if self.headers.get("Sec-Fetch-Site") not in {None, "same-origin", "none"}:
             raise APIError(403, "origin_denied", "Cross-site changes are not allowed")
 
@@ -137,9 +188,42 @@ class OverviewHandler(SimpleHTTPRequestHandler):
             raise APIError(400, "invalid_json", "Expected a JSON object")
         return result
 
+    def _mcp(self, method):
+        """Streamable HTTP for MCP: one JSON-RPC message per POST, JSON replies."""
+        try:
+            parsed_host, host_port = self._guard_host()
+            self._check_origin(parsed_host, host_port, required=False)  # non-browser clients send none
+            if method != "POST":
+                raise APIError(405, "method_not_allowed", "POST JSON-RPC messages to /mcp")
+            if not self.server.access.enabled or not self.server.config_path:
+                raise APIError(403, "mcp_off", "Remote MCP is off. Add an access policy (access.users) to the hub config.")
+            denied = self._require("read")
+            if denied:
+                raise denied
+            status, reply = mcp_server.http_reply(self._read_json(), config_path=self.server.config_path,
+                                                  author=self._caller().login, role=self._role(),
+                                                  protocol=self.headers.get("MCP-Protocol-Version"))
+        except APIError as error:
+            status, reply = error.status, error.payload()
+        except sqlite3.Error:
+            status, reply = 503, STORAGE_ERROR
+        if reply is None:
+            self.send_response(status)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        file = self._json_head(status, reply)
+        self.copyfile(file, self.wfile)
+        file.close()
+
     def _write(self, method):
+        if urlsplit(self.path).path == "/mcp":
+            return self._mcp(method)
         try:
             self._guard_write()
+            denied = self._require("write")
+            if denied:
+                raise denied
             parsed = urlsplit(self.path)
             body = self._read_json() if method in {"POST", "PATCH"} else None
             status, document = self.server.app.route(method, parsed.path, parse_qs(parsed.query), body)
@@ -164,12 +248,16 @@ class OverviewHandler(SimpleHTTPRequestHandler):
         self.log_message("%s %s %s", self.command, code, size)
 
 
-def make_server(bind, port, state_dir, asset_root=ROOT, fetcher=None, start_collector=True, node_config=(), hub_hostname=None, hub_node=None, poll_seconds=15):
+def make_server(bind, port, state_dir, asset_root=ROOT, fetcher=None, start_collector=True, node_config=(), hub_hostname=None,
+                hub_node=None, poll_seconds=15, access=AccessPolicy(), identify=None, config_path=None):
     app = TrackerApp(state_dir, node_config=node_config, fetcher=fetcher, poll_seconds=poll_seconds, hub_node=hub_node)
     server = ThreadingHTTPServer((bind, port), OverviewHandler)
     server.app = app
     server.asset_root = Path(asset_root).resolve()
     server.allowed_hostnames = frozenset({hub_hostname} if hub_hostname else ())
+    server.access = access
+    server.identify = identify or (TailnetIdentifier(tailscale_binary()) if access.enabled else (lambda address: UNKNOWN))
+    server.config_path = str(config_path) if config_path else None
     if start_collector:
         app.collector.start()
     return server
@@ -186,9 +274,12 @@ def main(argv=None):
     except (ConfigError, RegistryError) as error:
         print(f"labmon: {error}", file=sys.stderr)
         return 2
-    server = make_server(bind, config.port, config.state_dir, node_config=node_config, hub_hostname=config.hub_hostname, hub_node=config.hub_node, poll_seconds=config.poll_seconds)
+    server = make_server(bind, config.port, config.state_dir, node_config=node_config, hub_hostname=config.hub_hostname,
+                         hub_node=config.hub_node, poll_seconds=config.poll_seconds, access=config.access,
+                         config_path=config_path(args.config))
     with server:
-        print(f"LabMon listening on http://{bind}:{config.port}/ ({len(node_config)} nodes)", flush=True)
+        access = f"access policy for {len(config.access.users)} logins, MCP at /mcp" if config.access.enabled else "tailnet-only access, remote MCP off"
+        print(f"LabMon listening on http://{bind}:{config.port}/ ({len(node_config)} nodes; {access})", flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:

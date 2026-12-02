@@ -113,6 +113,7 @@ function renderChrome() {
   document.title = `${pageTitle(spec, route.view)} · ${spec?.title || "LabMon"}`;
   renderConnection();
   if (!data) return;
+  renderViewer(data.viewer);
   setBadge("nodes", (data.nodes || []).length);
   setBadge("services", failedServiceCount(data), "is-problem");
   setBadge("projects", (data.projects || []).length);
@@ -122,6 +123,17 @@ function renderChrome() {
     const items = attentionItems(data);
     setBadge(landing, items.length, items.some((i) => i.level === "problem") ? "is-problem" : "is-warn");
   }
+}
+
+// With an access policy, the hub says who Tailscale identifies you as and your role.
+function renderViewer(viewer) {
+  const el = $("#viewer");
+  const readOnly = Boolean(viewer?.identified) && viewer.role !== "write";
+  document.body.classList.toggle("is-readonly", readOnly);
+  el.hidden = !viewer?.identified;
+  if (el.hidden) return;
+  el.textContent = `${viewer.name || viewer.login || "Unknown"} · ${viewer.role || "no access"}`;
+  el.title = `Signed in through Tailscale as ${viewer.login || "an unknown device"}${viewer.node ? " on " + viewer.node : ""}`;
 }
 
 function renderConnection() {

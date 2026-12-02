@@ -408,3 +408,10 @@ fieldset.field .btn { align-self: flex-start; margin-top: 6px; }
 .feed .task-title:hover { color: var(--accent); }
 .preview-banner code { font: 12px var(--mono); }
 @media (max-width: 760px) { .split-even { grid-template-columns: minmax(0, 1fr); } }
+
+
+/* Access policy: who is signed in, and read-only viewers */
+.viewer { display: block; width: 100%; color: var(--text-3); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.is-readonly [data-action^="new-"], .is-readonly [data-action^="edit-"], .is-readonly .move { display: none; }
+.sidebar-foot { flex-wrap: wrap; }
+.sidebar-foot .viewer { flex: 1 0 100%; }

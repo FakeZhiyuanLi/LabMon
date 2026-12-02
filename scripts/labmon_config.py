@@ -15,6 +15,11 @@ import re
 import shutil
 import subprocess
 
+try:
+    from tailnet_identity import ANYONE, LOCAL, ROLES, AccessPolicy
+except ImportError:  # pragma: no cover - imported as scripts.labmon_config
+    from scripts.tailnet_identity import ANYONE, LOCAL, ROLES, AccessPolicy
+
 DEFAULT_CONFIG = Path("~/.config/labmon/config.json")
 CONFIG_ENV = "LABMON_CONFIG"
 BIND_TAILSCALE = "tailscale"
@@ -24,8 +29,9 @@ POSIX_USER = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
 TAILSCALE_CANDIDATES = ("tailscale", "/Applications/Tailscale.app/Contents/MacOS/Tailscale")
 KNOWN_KEYS = {
     "tailnet_domain", "hub_node", "bind", "port", "state_dir", "node_user",
-    "registry", "collector_port", "poll_seconds",
+    "registry", "collector_port", "poll_seconds", "access",
 }
+LOGIN = re.compile(r"^[^\s@]{1,128}@[^\s@]{1,125}$")
 
 
 class ConfigError(ValueError):
@@ -43,6 +49,7 @@ class LabMonConfig:
     registry: Path
     collector_port: int = 61208
     poll_seconds: int = 15
+    access: AccessPolicy = AccessPolicy()
 
     @property
     def hub_hostname(self) -> str:
@@ -84,6 +91,22 @@ def _bind(value) -> str:
     return value
 
 
+def _access(value) -> AccessPolicy:
+    """{"users": {"<tailscale login>" | "*" | "local": "read" | "propose" | "write"}}"""
+    if value is None:
+        return AccessPolicy()
+    if not isinstance(value, dict) or set(value) != {"users"} or not isinstance(value["users"], dict) or not value["users"]:
+        raise ConfigError('access must be {"users": {"<tailscale login>": "read" | "propose" | "write"}}')
+    pairs = []
+    for login, role in value["users"].items():
+        if login not in (ANYONE, LOCAL) and not LOGIN.fullmatch(login):
+            raise ConfigError(f'access.users: {login!r} is not a Tailscale login (user@example.com), "*" or "local"')
+        if role not in ROLES:
+            raise ConfigError(f"access.users[{login!r}] must be one of " + ", ".join(ROLES))
+        pairs.append((login, role))
+    return AccessPolicy(tuple(sorted(pairs)))
+
+
 def _path(value, field: str, base: Path) -> Path:
     if not isinstance(value, str) or not value.strip():
         raise ConfigError(f"{field} must be a path")
@@ -117,6 +140,7 @@ def parse_config(document, base: Path) -> LabMonConfig:
         registry=_path(document.get("registry", "nodes.json"), "registry", base),
         collector_port=_port(document.get("collector_port", 61208), "collector_port"),
         poll_seconds=poll,
+        access=_access(document.get("access")),
     )
 
 

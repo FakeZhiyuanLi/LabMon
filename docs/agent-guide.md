@@ -72,6 +72,41 @@ The tools are `describe`, `dashboard_get`, `dashboard_validate`,
 `integrations/claude-code/skills/labmon` to `~/.claude/skills/labmon`. It uses
 the MCP tools when they are connected and the CLI otherwise.
 
+## Remote MCP inside your tailnet
+
+The hub can also serve the MCP tools over HTTP at `/mcp`, so agents on any of
+your devices can connect without SSH keys. Turn it on with an access policy
+in the hub config. The policy names Tailscale logins and gives each one a
+role:
+
+```json
+"access": {"users": {"you@example.com": "write", "*": "read"}}
+```
+
+| Role | Allows |
+|---|---|
+| `read` | View the dashboard and use read-only tools. |
+| `propose` | Also `dashboard_propose` and `dashboard_discard`. |
+| `write` | Also apply, roll back, reset, and edit projects, tasks and notes (web and MCP). |
+
+`"*"` means any user on your tailnet. `"local"` means requests from the hub
+machine itself. Tagged devices act for no user and get no role.
+
+The hub identifies each caller by asking its own `tailscaled`
+(`tailscale whois`). Clients send no token, and nothing they send can change
+who they are. The caller's login is recorded as the author of each change.
+`tools/list` shows only the tools that the caller's role allows.
+
+```sh
+claude mcp add --scope user --transport http labmon http://hub.<tailnet>:8187/mcp
+```
+
+Other clients take the same URL as a "streamable HTTP" MCP server. The
+endpoint is reachable only inside your tailnet. Chat apps such as ChatGPT,
+Claude.ai and Grok connect from their own cloud, so they cannot reach it. A
+public endpoint for them is planned, and it will be limited to reading and
+proposing.
+
 ## The workflow (for the agent)
 
 Every command prints one JSON document. A non-zero exit code means it failed.
