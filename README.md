@@ -170,6 +170,16 @@ labmon dashboard apply 1a2b3c4d                   # after you approve
 labmon dashboard rollback 3                       # undo, any time
 ```
 
+Agents that speak MCP (Claude Code, Codex CLI, Gemini CLI and others) get
+the same operations as tools:
+
+```sh
+claude mcp add --scope user labmon -- ssh hub labmon mcp
+```
+
+A ready-made Claude Code skill is in
+[integrations/claude-code/skills/labmon](integrations/claude-code/skills/labmon/SKILL.md).
+
 Open dashboards switch to the new layout within one poll. The agent can also
 add projects, tasks and notes (`labmon project add ...`). The full workflow,
 the spec format and notes for each provider are in
@@ -207,6 +217,9 @@ the spec format and notes for each provider are in
 | `scripts/dashboard_spec.py` | The widget catalog, spec validation and the default layout |
 | `scripts/dashboard_store.py` | Dashboard versions, proposals, apply and rollback (SQLite) |
 | `scripts/labmon.py`, `bin/labmon` | The agent-facing CLI |
+| `scripts/labmon_ops.py` | The operations shared by the CLI and the MCP server |
+| `scripts/mcp_server.py` | `labmon mcp`: the operations as MCP tools over stdio |
+| `integrations/claude-code/` | The Claude Code skill |
 | `assets/js/dashboard.js`, `assets/js/widgets.js` | Render the navigation and pages from the spec |
 | `scripts/node_registry.py` | Registry validation, Tailscale comparison and retire |
 | `scripts/node_enroll.py` | Bundle, deliver and enroll |
@@ -254,7 +267,9 @@ The security of LabMon rests on these points. Read them before you install it.
    happen only through `labmon` on the hub, so changing the dashboard needs a
    shell on the hub. The spec is plain data checked against a fixed widget
    catalog: it cannot contain HTML or scripts, links must be http(s), and all
-   text is escaped when shown. A proposal based on an older version is
+   text is escaped when shown. The MCP server (`labmon mcp`) is the same CLI
+   speaking MCP over stdio: it opens no network port, and clients reach it
+   through SSH. A proposal based on an older version is
    refused rather than overwriting newer work.
 7. **Enrollment is verified and approved by a person.** Bundles hold no
    secrets, expire after 24 hours by default, and carry a one-time nonce.
@@ -285,10 +300,10 @@ python3 scripts/serve.py --config /tmp/labmon/config.json
 
 ## Roadmap
 
-- **MCP server** over the same operations as `labmon`, plus a Claude Code
-  skill, so that MCP clients can drive LabMon directly.
-- **Other agent providers** (ChatGPT, Gemini, Grok, DeepSeek and others),
-  through MCP where the client supports it.
+- **Remote MCP over HTTPS** with Tailscale-identity authentication, for chat
+  apps that cannot start a local process (ChatGPT, Grok and others).
+- **Provider guides and skills** beyond Claude Code (Codex, Gemini CLI,
+  DeepSeek-based agents).
 - **New data sources** for widgets, such as HTTP health checks and values
   from fixed read-only commands.
 - **An ask box in the dashboard** that hands a request to your agent.

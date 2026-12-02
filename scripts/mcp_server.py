@@ -1,0 +1,202 @@
+"""LabMon as an MCP server over stdio (``labmon mcp``).
+
+Exposes the same operations as the labmon CLI to any MCP client: Claude
+Code, Codex, Gemini CLI and others. Run it on the hub, or let the client
+start it over SSH::
+
+    claude mcp add labmon -- ssh hub labmon mcp
+
+The transport is newline-delimited JSON-RPC 2.0 on stdin/stdout, as the MCP
+stdio transport specifies. Only protocol messages go to stdout; diagnostics
+go to stderr. Standard library only (Python 3.9+), like the rest of LabMon.
+"""
+from __future__ import annotations
+
+import json
+import sys
+
+import labmon_ops as ops
+
+SERVER_INFO = {"name": "labmon", "version": "0.2.0"}
+# Newest first. Tools work the same in all of these.
+PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
+STRUCTURED_SINCE = "2025-06-18"
+MAX_LINE_BYTES = 1024 * 1024
+
+PARSE_ERROR, INVALID_REQUEST, METHOD_NOT_FOUND, INVALID_PARAMS = -32700, -32600, -32601, -32602
+
+INSTRUCTIONS = (
+    "LabMon is a dashboard for the user's Tailscale nodes. Change the layout only through proposals: "
+    "call describe and dashboard_get first, edit the current spec, call dashboard_propose with a short note, "
+    "and give the user the preview URL. Call dashboard_apply only after the user approves (or told you to apply "
+    "directly). If apply returns stale_proposal, get the current spec again and propose again. Use only widgets "
+    "listed by describe; the spec is plain data and never contains HTML."
+)
+
+READ = {"readOnlyHint": True, "openWorldHint": False}
+WRITE = {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False}
+REPLACE = {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False}
+
+SPEC = {"type": "object", "description": "A complete dashboard spec (schema 1). Call describe for the widget catalog and dashboard_get for the current spec."}
+PROPOSAL = {"type": "string", "pattern": "^[a-f0-9]{8}$", "description": "Proposal id returned by dashboard_propose"}
+FIELDS = {"type": "object", "description": "Fields to set, e.g. {\"status\": \"active\"}"}
+
+
+def _tool(name, title, description, operation, properties=None, required=(), annotations=READ):
+    return {
+        "name": name,
+        "title": title,
+        "description": description,
+        "inputSchema": {"type": "object", "properties": properties or {}, "required": list(required), "additionalProperties": False},
+        "annotations": {"title": title, **annotations},
+        "_operation": operation,
+        "_arguments": list((properties or {}).keys()),
+    }
+
+
+TOOLS = [
+    _tool("describe", "Describe LabMon", "Widget catalog with options, built-in pages, metrics, registered nodes, projects, "
+          "the current layout version and the preview URL template. Call this first.", ops.describe),
+    _tool("dashboard_get", "Get dashboard spec", "The live dashboard spec (or an older version) with its version number.",
+          ops.dashboard_get, {"version": {"type": "integer", "minimum": 0, "description": "Omit for the live layout; 0 is the built-in default"}}),
+    _tool("dashboard_validate", "Validate a spec", "Check a spec without storing it. Errors carry exact paths; warnings flag missing nodes or projects.",
+          ops.dashboard_validate, {"spec": SPEC}, ["spec"]),
+    _tool("dashboard_propose", "Propose a layout", "Store a validated proposal. Returns its id, a preview URL to give the user, "
+          "and a diff against the live spec. Does not change the live dashboard.",
+          ops.dashboard_propose, {"spec": SPEC, "note": {"type": "string", "maxLength": 200, "description": "One line: what changed and why"}},
+          ["spec", "note"], WRITE),
+    _tool("dashboard_show", "Show a proposal", "A proposal's spec, note, author and status.", ops.dashboard_show, {"proposal_id": PROPOSAL}, ["proposal_id"]),
+    _tool("dashboard_apply", "Apply a proposal", "Make a proposal the live layout. Only after the user approves. Refused if the "
+          "layout changed after the proposal was made (stale_proposal).", ops.dashboard_apply, {"proposal_id": PROPOSAL}, ["proposal_id"], REPLACE),
+    _tool("dashboard_discard", "Discard a proposal", "Drop an open proposal.", ops.dashboard_discard, {"proposal_id": PROPOSAL}, ["proposal_id"], WRITE),
+    _tool("dashboard_history", "Dashboard history", "Applied versions, newest first.", ops.dashboard_history),
+    _tool("dashboard_rollback", "Roll back the dashboard", "Re-apply an older version as a new version. History is kept.",
+          ops.dashboard_rollback, {"version": {"type": "integer", "minimum": 0}}, ["version"], REPLACE),
+    _tool("dashboard_reset", "Reset the dashboard", "Return to the built-in default layout as a new version.", ops.dashboard_reset, annotations=REPLACE),
+    _tool("projects_list", "List projects", "All projects with status, place, links and task progress.", ops.projects_list),
+    _tool("tasks_list", "List tasks", "All tasks across projects.", ops.tasks_list),
+    _tool("project_add", "Add a project", "Create a project. Fields: name (required), node, status, priority, description, owner, "
+          "dueDate (YYYY-MM-DD), progress, nextAction, links [{label, url}].", ops.project_add, {"fields": FIELDS}, ["fields"], WRITE),
+    _tool("project_update", "Update a project", "Change fields of a project.", ops.project_update,
+          {"project_id": {"type": "string"}, "fields": FIELDS}, ["project_id", "fields"], WRITE),
+    _tool("task_add", "Add a task", "Create a task. Fields: projectId and title (required), status, priority, description, owner, dueDate.",
+          ops.task_add, {"fields": FIELDS}, ["fields"], WRITE),
+    _tool("task_update", "Update a task", "Change fields of a task, e.g. {\"status\": \"done\"}.", ops.task_update,
+          {"task_id": {"type": "string"}, "fields": FIELDS}, ["task_id", "fields"], WRITE),
+    _tool("task_delete", "Delete a task", "Delete one task.", ops.task_delete, {"task_id": {"type": "string"}}, ["task_id"], REPLACE),
+    _tool("note_add", "Add a note", "Add a note to a project's activity feed.", ops.note_add,
+          {"project_id": {"type": "string"}, "text": {"type": "string", "maxLength": 4000}}, ["project_id", "text"], WRITE),
+]
+TOOLS_BY_NAME = {tool["name"]: tool for tool in TOOLS}
+OBJECT_ARGUMENTS = {"spec", "fields"}
+
+
+def public_tool(tool):
+    return {key: value for key, value in tool.items() if not key.startswith("_")}
+
+
+def _error(ident, code, message):
+    return {"jsonrpc": "2.0", "id": ident, "error": {"code": code, "message": message}}
+
+
+def _result(ident, result):
+    return {"jsonrpc": "2.0", "id": ident, "result": result}
+
+
+class Server:
+    """One MCP session. ``handle`` maps a decoded message to a reply (or None)."""
+
+    def __init__(self, config_path=None, author=None, context_factory=ops.Context):
+        self.config_path = config_path
+        self.author = author
+        self.context_factory = context_factory
+        self.protocol = PROTOCOL_VERSIONS[0]
+
+    def handle(self, message):
+        if not isinstance(message, dict) or message.get("jsonrpc") != "2.0" or not isinstance(message.get("method"), str):
+            return _error(message.get("id") if isinstance(message, dict) else None, INVALID_REQUEST, "Not a JSON-RPC 2.0 request")
+        ident, method = message.get("id"), message["method"]
+        params = message.get("params") or {}
+        if "id" not in message:  # a notification: never answered
+            return None
+        if not isinstance(params, dict):
+            return _error(ident, INVALID_PARAMS, "params must be an object")
+        if method == "initialize":
+            return _result(ident, self.initialize(params))
+        if method == "ping":
+            return _result(ident, {})
+        if method == "tools/list":
+            return _result(ident, {"tools": [public_tool(tool) for tool in TOOLS]})
+        if method == "tools/call":
+            tool = TOOLS_BY_NAME.get(params.get("name"))
+            if tool is None:
+                return _error(ident, INVALID_PARAMS, f"Unknown tool: {params.get('name')}")
+            return _result(ident, self.call(tool, params.get("arguments") or {}))
+        return _error(ident, METHOD_NOT_FOUND, f"Method not supported: {method}")
+
+    def initialize(self, params):
+        requested = params.get("protocolVersion")
+        self.protocol = requested if requested in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0]
+        client = params.get("clientInfo") if isinstance(params.get("clientInfo"), dict) else {}
+        if not self.author and isinstance(client.get("name"), str) and client["name"].strip():
+            self.author = client["name"].strip()[:60]
+        return {"protocolVersion": self.protocol, "capabilities": {"tools": {"listChanged": False}},
+                "serverInfo": SERVER_INFO, "instructions": INSTRUCTIONS}
+
+    def call(self, tool, arguments):
+        if not isinstance(arguments, dict):
+            return self._tool_result(False, {"ok": False, "error": "invalid_request", "message": "arguments must be an object"})
+        unknown = set(arguments) - set(tool["_arguments"])
+        missing = [name for name in tool["inputSchema"]["required"] if name not in arguments]
+        if unknown or missing:
+            detail = "; ".join(filter(None, [unknown and "unknown: " + ", ".join(sorted(unknown)), missing and "missing: " + ", ".join(missing)]))
+            return self._tool_result(False, {"ok": False, "error": "invalid_request", "message": detail})
+        values = [self._argument(name, arguments.get(name)) for name in tool["_arguments"] if name in arguments]
+
+        def invoke():
+            ctx = self.context_factory(self.config_path, self.author or "mcp")
+            return tool["_operation"](ctx, *values)
+        return self._tool_result(*ops.run(invoke))
+
+    @staticmethod
+    def _argument(name, value):
+        # Some clients send object arguments as JSON text; accept either.
+        if name in OBJECT_ARGUMENTS and isinstance(value, str):
+            try:
+                return json.loads(value)
+            except json.JSONDecodeError:
+                return value
+        return value
+
+    def _tool_result(self, ok, envelope):
+        envelope = json.loads(json.dumps(envelope))  # plain JSON types, the same as the text
+        result = {"content": [{"type": "text", "text": json.dumps(envelope, indent=2)}], "isError": not ok}
+        if self.protocol >= STRUCTURED_SINCE:
+            result["structuredContent"] = envelope
+        return result
+
+
+def serve(config_path=None, author=None, stdin=None, stdout=None):
+    """Read requests line by line until EOF; write one reply line per request."""
+    stdin, stdout = stdin or sys.stdin, stdout or sys.stdout
+    server = Server(config_path, author)
+    for line in stdin:
+        if not line.strip():
+            continue
+        if len(line) > MAX_LINE_BYTES:
+            reply = _error(None, INVALID_REQUEST, "Message too large")
+        else:
+            try:
+                message = json.loads(line)
+            except json.JSONDecodeError:
+                reply = _error(None, PARSE_ERROR, "Invalid JSON")
+            else:
+                try:
+                    reply = server.handle(message)
+                except Exception as error:  # never let one request end the session
+                    print(f"labmon mcp: {type(error).__name__}: {error}", file=sys.stderr)
+                    reply = _error(message.get("id") if isinstance(message, dict) else None, -32603, "Internal error")
+        if reply is not None:
+            stdout.write(json.dumps(reply, separators=(",", ":")) + "\n")
+            stdout.flush()
+    return 0

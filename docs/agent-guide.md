@@ -25,6 +25,53 @@ There are two ways to set this up:
 
 `deploy/install-hub.sh` links the command into `~/.local/bin/labmon`.
 
+## Connect over MCP (recommended)
+
+`labmon mcp` serves the same operations as MCP tools over stdio. The client
+starts it through SSH, so LabMon opens no extra network port and the agent
+acts with your SSH account on the hub. SSH must log in without a prompt
+(key-based, no passphrase prompt), because the client cannot answer one.
+
+**Claude Code:**
+
+```sh
+claude mcp add --scope user labmon -- ssh hub labmon mcp
+```
+
+If `labmon` is not on the hub's PATH for non-interactive SSH, use the full
+path, for example `ssh hub ~/LabMon/bin/labmon mcp`.
+
+**Codex CLI** (`~/.codex/config.toml`):
+
+```toml
+[mcp_servers.labmon]
+command = "ssh"
+args = ["hub", "labmon", "mcp"]
+```
+
+**Gemini CLI and other JSON-configured clients** (`mcpServers` in their
+settings file):
+
+```json
+{"mcpServers": {"labmon": {"command": "ssh", "args": ["hub", "labmon", "mcp"]}}}
+```
+
+The tools are `describe`, `dashboard_get`, `dashboard_validate`,
+`dashboard_propose`, `dashboard_show`, `dashboard_apply`,
+`dashboard_discard`, `dashboard_history`, `dashboard_rollback`,
+`dashboard_reset`, `projects_list`, `tasks_list`, `project_add`,
+`project_update`, `task_add`, `task_update`, `task_delete` and `note_add`.
+
+- Read-only tools are marked read-only. `dashboard_apply`, `dashboard_rollback`,
+  `dashboard_reset` and `task_delete` are marked destructive, so clients that
+  ask before risky calls will ask.
+- The client's name (for example `claude-code`) is recorded as the author of
+  each change.
+
+**Claude Code skill.** To teach Claude Code the workflow, copy
+`integrations/claude-code/skills/labmon` to `~/.claude/skills/labmon`. It uses
+the MCP tools when they are connected and the CLI otherwise.
+
 ## The workflow (for the agent)
 
 Every command prints one JSON document. A non-zero exit code means it failed.
@@ -98,15 +145,15 @@ widgets in a row with `"width": "half"` share a line.
 
 ## Using a specific agent
 
-- **Claude Code.** Give it shell access to the hub (on the hub, or through
-  SSH) and ask in plain words, for example: *"Add a 24-hour disk chart for the
-  NAS to the home page and show me a preview."* To make it permanent, add one
-  line to your `CLAUDE.md`: `Change the LabMon dashboard with the labmon CLI;
-  see docs/agent-guide.md.`
-- **Codex CLI, Gemini CLI and other agents with a shell.** These work the same
-  way. Point them at this guide from `AGENTS.md` or `GEMINI.md`.
+- **Claude Code.** Add the MCP server and the skill (see above), then ask in
+  plain words, for example: *"Add a 24-hour disk chart for the NAS to the home
+  page and show me a preview."* Without MCP, it can use the `labmon` CLI over
+  SSH just as well.
+- **Codex CLI, Gemini CLI and other MCP-capable agents.** Add the MCP server
+  with the config above. Agents with only a shell can use the CLI; point them
+  at this guide from `AGENTS.md` or `GEMINI.md`.
 - **Chat-only assistants (ChatGPT, Grok, Gemini, DeepSeek in a browser).**
   Paste the output of `labmon describe` and `labmon dashboard get`, and ask
   for a new spec. Then run `labmon dashboard propose` with the reply yourself.
-  A planned MCP server will let MCP-capable clients call these operations
-  directly.
+  These apps can only reach remote MCP servers over HTTPS. A remote LabMon
+  endpoint with Tailscale-identity authentication is planned.
