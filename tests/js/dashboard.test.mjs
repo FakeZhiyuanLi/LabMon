@@ -62,6 +62,12 @@ test("filters: failed services and urgent tasks first", () => {
   assert.match(renderWidget({ type: "task-list" }, data, ctx), /Check.*Urgent/s);
 });
 
+test("the summary never calls an empty lab healthy", () => {
+  const html = renderWidget({ type: "summary" }, { nodes: [], projects: [], tasks: [], activity: [] }, ctx);
+  assert.match(html, /No nodes yet/);
+  assert.doesNotMatch(html, /Everything is running|restart the hub/);
+});
+
 test("charts request the history they need, deduplicated by the caller", () => {
   const page = { widgets: [{ type: "metric-chart", node: "alpha", metric: "cpuPercent" }, { type: "metric-chart", node: "alpha", metric: "diskPercent", range: "24h" }, { type: "summary" }] };
   assert.deepEqual(historyNeeds(page), [["alpha", "1h"], ["alpha", "24h"]]);

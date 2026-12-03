@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+import gzip
 from io import BytesIO
 import ipaddress
 import json
@@ -32,6 +33,7 @@ ROOT = Path(__file__).resolve().parent.parent
 JS_MODULES = ("app", "api", "format", "health", "ui", "editor", "dashboard", "widgets", "nodes", "services", "projects", "tasks", "activity")
 FILES = {"/index.html", "/assets/app.css", *(f"/assets/js/{name}.js" for name in JS_MODULES)}
 MAX_BODY = 65536
+GZIP_MIN_BYTES = 1024  # smaller replies are not worth compressing
 STORAGE_ERROR = {"error": {"code": "storage_unavailable", "message": "Tracker storage is temporarily unavailable"}, "message": "Tracker storage is temporarily unavailable"}
 
 
@@ -43,15 +45,28 @@ class OverviewHandler(SimpleHTTPRequestHandler):
 
     def _json_head(self, status, document, headers=()):
         body = json.dumps(document, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8") + b"\n"
+        compressed = len(body) >= GZIP_MIN_BYTES and self._accepts_gzip()
+        if compressed:
+            body = gzip.compress(body, compresslevel=5, mtime=0)
         self.send_response(status)
         for name, value in headers:
             self.send_header(name, value)
+        if compressed:
+            self.send_header("Content-Encoding", "gzip")
+        self.send_header("Vary", "Accept-Encoding")
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.end_headers()
         return BytesIO(body)
+
+    def _accepts_gzip(self):
+        for part in (self.headers.get("Accept-Encoding") or "").split(","):
+            name, _, params = part.strip().partition(";")
+            if name.strip().lower() == "gzip":
+                return params.replace(" ", "").lower() not in {"q=0", "q=0.0", "q=0.00", "q=0.000"}
+        return False
 
     def send_head(self):
         self._static_response = False

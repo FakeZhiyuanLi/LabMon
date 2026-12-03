@@ -114,6 +114,15 @@ class StoreTests(unittest.TestCase):
         with self.assertRaises(APIError):
             self.store.history("arbitrary-node", "24h")
 
+    def test_history_point_cap_keeps_the_newest_points_per_node(self):
+        with patch("tracker_backend.HISTORY_MAX_POINTS", 3):
+            for step in range(5):
+                self.store.save_history_many([("alpha", {"cpuPercent": step}, NOW - 50 + step), ("beta", {"cpuPercent": step}, NOW - 50 + step)])
+        with self.store.connection() as db:
+            for name in ("alpha", "beta"):
+                kept = [row[0] for row in db.execute("SELECT at FROM history WHERE node=? ORDER BY at", (name,))]
+                self.assertEqual(kept, [NOW - 48, NOW - 47, NOW - 46], name)
+
 
 class RegistryLoadingTests(unittest.TestCase):
     def test_missing_registry_means_no_nodes(self):
@@ -179,12 +188,13 @@ class CollectorTests(unittest.TestCase):
         seen = []
         payload = sample()
 
-        def fake(url, allowed):
+        def fake(url, allowed, deadline_seconds=None):
             self.assertIn(url, allowed)
             seen.append(url)
             name = url.rsplit("/", 1)[-1]
             if name == "all":
                 raise TimeoutError()
+            self.assertLessEqual(deadline_seconds, tracker_backend.COLLECTOR_DEADLINE_SECONDS)
             return payload[name]
         with patch("tracker_backend.fetch_fixed_json", side_effect=fake):
             result = fetch_glances(NODES[0]["collector_url"], NODES)
@@ -192,6 +202,31 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(result["_sourceMode"], "plugins")
         self.assertEqual(len(seen), 1 + len(tracker_backend.PLUGIN_NAMES))
         self.assertTrue(all(url.startswith("http://192.0.2.1:61208/api/4/") for url in seen))
+
+    def test_a_node_that_refuses_connections_gets_no_plugin_fallback(self):
+        seen = []
+
+        def fake(url, allowed, deadline_seconds=None):
+            seen.append(url)
+            raise tracker_backend.CollectorUnreachable("down")
+        with patch("tracker_backend.fetch_fixed_json", side_effect=fake), self.assertRaises(OSError):
+            fetch_glances(NODES[0]["collector_url"], NODES)
+        self.assertEqual(len(seen), 1)
+
+    def test_the_fallback_stays_within_the_node_deadline(self):
+        clock = iter([100.0, 100.0 + tracker_backend.NODE_DEADLINE_SECONDS - 0.5])
+        with patch("tracker_backend.fetch_fixed_json", side_effect=TimeoutError()), \
+                patch("tracker_backend.time.monotonic", side_effect=lambda: next(clock)), self.assertRaises(TimeoutError):
+            fetch_glances(NODES[0]["collector_url"], NODES)
+
+    def test_a_closed_port_fails_fast_as_unreachable(self):
+        import socket
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        url = f"http://127.0.0.1:{port}/api/4/all"
+        with self.assertRaises(tracker_backend.CollectorUnreachable):
+            tracker_backend.fetch_fixed_json(url, (url,))
 
     def test_unregistered_destinations_are_refused(self):
         for url in ("http://evil.example/api/4/all", "http://192.0.2.9:61208/api/4/all", NODES[0]["collector_url"].replace("/all", "/cpu")):
@@ -285,6 +320,17 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(content, b"")
         self.assertEqual(headers["Cache-Control"], "no-store")
+
+    def test_json_is_gzipped_only_for_clients_that_ask(self):
+        import gzip
+        plain = self.request("GET", "/api/overview")
+        self.assertNotIn("Content-Encoding", plain[2])
+        status, body, headers = self.request("GET", "/api/overview", headers={"Accept-Encoding": "br, gzip;q=0.8"})
+        self.assertEqual((status, headers["Content-Encoding"], headers["Vary"]), (200, "gzip", "Accept-Encoding"))
+        self.assertEqual(int(headers["Content-Length"]), len(body))
+        self.assertEqual(json.loads(gzip.decompress(body))["nodes"], json.loads(plain[1])["nodes"])
+        self.assertNotIn("Content-Encoding", self.request("GET", "/api/overview", headers={"Accept-Encoding": "gzip;q=0"})[2])
+        self.assertNotIn("Content-Encoding", self.request("GET", "/healthz", headers={"Accept-Encoding": "gzip"})[2])  # too small
 
     def test_front_end_modules_served_and_revalidated(self):
         root = Path(self.temp.name) / "public"

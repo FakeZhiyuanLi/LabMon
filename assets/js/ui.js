@@ -87,7 +87,7 @@ export function environmentRow(e, place = "") {
 export const sortEnvironments = (list) =>
   [...list].sort((a, b) => ENV_ORDER[envLevel(a)] - ENV_ORDER[envLevel(b)] || a.name.localeCompare(b.name));
 
-export const NO_NODES_HINT = "Enroll a node with scripts/node_enroll.py on the hub, then restart the hub.";
+export const NO_NODES_HINT = "Enroll a node with scripts/node_enroll.py on the hub. It appears here within one poll, with no restart.";
 
 export function placeChip(nodeId, nodes) {
   const node = nodes.find((n) => n.id === nodeId);

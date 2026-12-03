@@ -40,6 +40,9 @@ STALE_SECONDS = 90
 # Glances refreshes several sources on a five-second cadence. Allow one normal
 # update window before falling back to per-plugin collection.
 COLLECTOR_DEADLINE_SECONDS = 6
+# All the time one node may take in a poll, including the per-plugin fallback,
+# so one bad node cannot stretch a cycle past the poll interval.
+NODE_DEADLINE_SECONDS = 10
 MAX_RESPONSE = 2 * 1024 * 1024
 HISTORY_RETENTION_SECONDS = 86400
 HISTORY_MAX_POINTS = 6000
@@ -375,12 +378,27 @@ class TrackerStore:
             return self._activity(db, project, "note", text)
 
     def save_history(self, node, metrics, timestamp):
-        point = {key: metrics.get(key) for key in ("cpuPercent", "memoryPercent", "diskPercent", "networkRxBytesPerSec", "networkTxBytesPerSec")}
-        point["at"] = iso(timestamp)
+        self.save_history_many([(node, metrics, timestamp)])
+
+    def save_history_many(self, samples):
+        """Store one poll's points for every node in one transaction, then prune."""
+        if not samples:
+            return
+        rows = []
+        for node, metrics, timestamp in samples:
+            point = {key: metrics.get(key) for key in ("cpuPercent", "memoryPercent", "diskPercent", "networkRxBytesPerSec", "networkTxBytesPerSec")}
+            point["at"] = iso(timestamp)
+            rows.append((node, timestamp, json.dumps(point)))
+        newest = max(timestamp for _, _, timestamp in samples)
         with self.connection(True) as db:
-            db.execute("INSERT OR REPLACE INTO history VALUES (?,?,?)", (node, timestamp, json.dumps(point)))
-            db.execute("DELETE FROM history WHERE at < ?", (timestamp - HISTORY_RETENTION_SECONDS,))
-            db.execute("DELETE FROM history WHERE node=? AND at NOT IN (SELECT at FROM history WHERE node=? ORDER BY at DESC LIMIT ?)", (node, node, HISTORY_MAX_POINTS))
+            db.executemany("INSERT OR REPLACE INTO history VALUES (?,?,?)", rows)
+            db.execute("DELETE FROM history WHERE at < ?", (newest - HISTORY_RETENTION_SECONDS,))
+            # The point cap only matters with polls faster than retention / cap. Find the oldest point
+            # to keep through the (node, at) key and delete below it, instead of a NOT IN scan.
+            for node in {node for node, _, _ in samples}:
+                cutoff = db.execute("SELECT at FROM history WHERE node=? ORDER BY at DESC LIMIT 1 OFFSET ?", (node, HISTORY_MAX_POINTS - 1)).fetchone()
+                if cutoff:
+                    db.execute("DELETE FROM history WHERE node=? AND at < ?", (node, cutoff[0]))
 
     def history(self, node, range_name):
         if node not in self.node_ids or range_name not in {"1h", "6h", "24h"}:
@@ -395,14 +413,22 @@ class TrackerStore:
         return {"node": node, "range": range_name, "points": points, "retentionHours": HISTORY_RETENTION_SECONDS // 3600}
 
 
-def fetch_fixed_json(url, allowed_urls):
+class CollectorUnreachable(OSError):
+    """The node did not accept a connection, so the per-plugin fallback would fail too."""
+
+
+def fetch_fixed_json(url, allowed_urls, deadline_seconds=COLLECTOR_DEADLINE_SECONDS):
     """Fixed destinations only, no proxy/redirects, size and wall deadline caps."""
     if url not in set(allowed_urls):
         raise ValueError("Unknown collector destination")
     parsed = urlsplit(url)
-    deadline = time.monotonic() + COLLECTOR_DEADLINE_SECONDS
-    connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=COLLECTOR_DEADLINE_SECONDS)
+    deadline = time.monotonic() + deadline_seconds
+    connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=deadline_seconds)
     try:
+        try:
+            connection.connect()
+        except OSError as error:
+            raise CollectorUnreachable("Collector connection failed") from error
         connection.request("GET", parsed.path, headers={"Accept": "application/json", "Connection": "close"})
         response = connection.getresponse()
         if response.status != 200:
@@ -440,24 +466,30 @@ def fetch_glances(url, node_config):
     allowed = collector_allowlist(node_config)
     if url not in allowed or not url.endswith("/all"):
         raise ValueError("Unknown collector destination")
+    started = time.monotonic()
     try:
         result = fetch_fixed_json(url, allowed)
         if not isinstance(result, dict) or not isinstance(result.get("cpu"), dict) or not isinstance(result.get("mem"), dict):
             raise ValueError("Missing core collector data")
         result["_sourceMode"] = "all"
         return result
+    except CollectorUnreachable:
+        raise  # a node that is down: asking for each plugin would only wait longer
     except Exception:
-        # A blocked /all route must not make a reachable node appear offline.
-        # Fixed plugin paths, four workers, each with the same bounded deadline.
+        # A blocked or slow /all route must not make a reachable node appear offline.
+        # Fixed plugin paths, all at once, within what is left of the node's deadline.
+        budget = min(COLLECTOR_DEADLINE_SECONDS, NODE_DEADLINE_SECONDS - (time.monotonic() - started))
+        if budget < 1:
+            raise TimeoutError("Collector deadline exceeded")
         base = url.rsplit("/", 1)[0]
         result, missing = {}, []
 
         def read_plugin(plugin):
             try:
-                return plugin, fetch_fixed_json(base + "/" + plugin, allowed), None
+                return plugin, fetch_fixed_json(base + "/" + plugin, allowed, deadline_seconds=budget), None
             except Exception:
                 return plugin, None, "unavailable"
-        with concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="glances-plugin") as pool:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(PLUGIN_NAMES), thread_name_prefix="glances-plugin") as pool:
             for plugin, value, error in pool.map(read_plugin, PLUGIN_NAMES):
                 if error is None:
                     result[plugin] = value
@@ -593,20 +625,21 @@ class ClusterCollector:
             with self.lock:
                 sample = {**self.samples[config["id"]], **sanitized, "status": "online", "checkedAt": iso(now), "lastSuccess": iso(now), "latencyMs": round((time.monotonic() - started) * 1000, 1), "error": None, "source": {"url": config["url"], "lastCheckedAt": iso(now)}}
                 self.samples[config["id"]] = sample
-            self.store.save_history(config["id"], sample["metrics"], now)
+            return config["id"], sample["metrics"], now
         except Exception as error:
             # Error types only: library messages may contain destinations/headers.
             category = "timeout" if isinstance(error, TimeoutError) else "unreachable" if isinstance(error, OSError) else "invalid_response"
             with self.lock:
                 old = self.samples[config["id"]]
                 self.samples[config["id"]] = {**old, "status": "stale" if old["lastSuccess"] else "offline", "checkedAt": iso(now), "error": category, "source": {"url": config["url"], "lastCheckedAt": iso(now)}}
-            self.store.save_history(config["id"], {}, now)
+            return config["id"], {}, now
 
     def collect_once(self):
         if not self.node_config:
             return
         with concurrent.futures.ThreadPoolExecutor(max_workers=len(self.node_config), thread_name_prefix="cluster-node") as executor:
-            list(executor.map(self._collect, self.node_config))
+            points = list(executor.map(self._collect, self.node_config))
+        self.store.save_history_many(points)
 
     def _run(self):
         while not self.stop_event.is_set():

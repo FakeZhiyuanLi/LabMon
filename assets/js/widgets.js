@@ -31,6 +31,10 @@ function summary(data) {
   const running = nodes.reduce((sum, n) => sum + serviceCounts(n).ok, 0);
   const live = (data.projects || []).filter((p) => p.status === "active").length;
   const problems = items.filter((i) => i.level === "problem").length;
+  if (!nodes.length) {
+    // With nothing monitored there is nothing to call healthy.
+    return `<section class="hero hero-idle">${dot("idle")}<div><h1>No nodes yet</h1><p>${esc(NO_NODES_HINT)}</p></div></section>`;
+  }
   const level = problems ? "problem" : items.length ? "warn" : "ok";
   const title = !items.length ? "Everything is running" : `${items.length} ${items.length === 1 ? "thing needs" : "things need"} attention`;
   return (
