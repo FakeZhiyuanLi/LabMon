@@ -4,10 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark light">
-<title>LabMon — an agent-driven dashboard for your Tailscale homelab</title>
-<meta name="description" content="LabMon is a small, self-hosted dashboard for the machines on your Tailscale tailnet. Customize it by asking Claude Code or any MCP agent: it proposes, you preview, then it goes live.">
+<title>LabMon — a small dashboard and alerts for your Tailscale homelab</title>
+<meta name="description" content="LabMon is a small, self-hosted dashboard for the machines on your Tailscale tailnet: node health, alerts to your phone, health checks, your whole tailnet and the projects you run. Your agent can read it and change it, with your approval.">
 <meta property="og:title" content="LabMon">
-<meta property="og:description" content="A self-hosted dashboard for your Tailscale homelab that your agent can customize.">
+<meta property="og:description" content="A self-hosted dashboard and alerts for your Tailscale homelab that your agent can read and customize.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://labmon.betanine.dev/">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
@@ -19,6 +19,7 @@
   <nav aria-label="Main">
     <a href="#features">Features</a>
     <a href="#agents">Agents</a>
+    <a href="#compare">Compare</a>
     <a href="#security">Security</a>
     <a href="#start">Quick start</a>
     <a class="button small" href="https://github.com/FakeZhiyuanLi/LabMon">GitHub</a>
@@ -28,19 +29,20 @@
 <main>
   <section class="hero">
     <p class="eyebrow">Open source · MIT · Python standard library</p>
-    <h1>Your homelab at a glance.<br><span>Your agent keeps the dashboard right.</span></h1>
+    <h1>Your homelab at a glance.<br><span>Told when it needs you.</span></h1>
     <p class="lede">LabMon is a small, self-hosted dashboard for the machines on your
-      <a href="https://tailscale.com">Tailscale</a> tailnet: node health, services, containers,
-      health checks, and the projects you run on them. You change it by asking an agent.
-      It proposes a layout, you open the preview, and it goes live only when you approve.</p>
+      <a href="https://tailscale.com">Tailscale</a> tailnet: node health, services, health checks,
+      every device on your tailnet, and the projects you run. It alerts your phone when something
+      breaks, and your agent can look things up or change the dashboard, with your approval.</p>
     <div class="actions">
-      <a class="button" href="#start">Get started</a>
+      <a class="button" href="#try">Try the demo</a>
       <a class="button ghost" href="https://github.com/FakeZhiyuanLi/LabMon">View on GitHub</a>
     </div>
   </section>
 
   <figure class="preview">
-    <img src="preview.svg" width="1200" height="720" alt="The LabMon dashboard: an all-clear headline, cards for each node with CPU, memory and disk bars, a CPU history chart and a list of services.">
+    <img src="screenshot.jpg" width="800" height="562" alt="The LabMon home page with made-up nodes: three things that need attention, firing alerts, health checks with uptime, 7- and 30-day charts, and node cards.">
+    <figcaption>The home page in <code>labmon demo</code>, with made-up machines.</figcaption>
   </figure>
 
   <section id="features" class="section">
@@ -48,23 +50,35 @@
     <div class="grid">
       <article class="card">
         <h3>Node health</h3>
-        <p>CPU, memory, disk, network, temperature and uptime for each node, with 24 hours of history. Problems rise to the top.</p>
+        <p>CPU, memory, disk, network, temperature and uptime for each node. A day at full detail and 90 days of hourly history.</p>
+      </article>
+      <article class="card">
+        <h3>Alerts to your phone</h3>
+        <p>A node stops reporting, a disk fills, a service fails, a check goes down, a certificate or Tailscale key is about to expire. Sent through ntfy, a webhook or Telegram.</p>
+      </article>
+      <article class="card">
+        <h3>Health checks with uptime</h3>
+        <p>HTTP(S), TCP and TLS checks, with uptime over 24 hours, 7 and 30 days and certificate days left, limited to hosts you trust.</p>
       </article>
       <article class="card">
         <h3>Services and containers</h3>
-        <p>The systemd units, Docker containers and pm2 apps you choose, plus each node's Incus, Podman and Docker environments.</p>
+        <p>systemd units, Docker containers and pm2 apps on each node, found for you at install, plus Incus, Podman and Docker environments.</p>
       </article>
       <article class="card">
-        <h3>Health checks</h3>
-        <p>Up or down, status code and response time for the URLs you care about, limited to hosts you trust.</p>
+        <h3>Your whole tailnet</h3>
+        <p>Every device Tailscale knows: online, last seen, key expiry, tags and exit nodes, and which ones LabMon monitors.</p>
       </article>
       <article class="card">
         <h3>Projects and tasks</h3>
-        <p>A shared tracker for what runs where, with links, notes and an activity feed that every device sees.</p>
+        <p>A shared tracker for what runs where. Link a project to the services it needs, and it is flagged when one of them fails.</p>
       </article>
       <article class="card">
         <h3>Your layout, as data</h3>
         <p>Pages and widgets are a versioned JSON spec. Every change has a preview link, a history and a rollback.</p>
+      </article>
+      <article class="card">
+        <h3>Backups in one command</h3>
+        <p><code>labmon backup</code> saves the database, config and node list as a private archive while the hub runs.</p>
       </article>
       <article class="card">
         <h3>Small and dependency-free</h3>
@@ -73,25 +87,54 @@
     </div>
   </section>
 
+  <section id="try" class="section split">
+    <div>
+      <h2>Try it in a minute</h2>
+      <p><code>labmon demo</code> starts the dashboard with five made-up machines, alerts, checks and 30 days of history. It needs no tailnet, config or nodes, contacts nothing on the network, and deletes its data when you stop it.</p>
+    </div>
+    <pre><code>git clone https://github.com/FakeZhiyuanLi/LabMon
+python3 LabMon/scripts/labmon.py demo
+# then open http://127.0.0.1:8190/</code></pre>
+  </section>
+
   <section id="agents" class="section split">
     <div>
       <h2>Ask, preview, approve</h2>
-      <p>LabMon is built to be changed by agents. Tell Claude Code what you want; it reads what is possible, writes a proposal and gives you a preview link with your live data. Nothing changes until you approve it.</p>
+      <p>LabMon is built for agents. Ask Claude Code why a node is slow and it reads live metrics, history, checks and alerts with read-only tools. Ask for a new chart and it writes a proposal with a preview link. Nothing on the dashboard changes until you approve it.</p>
       <ul class="checks">
-        <li><strong>MCP over SSH</strong> for Claude Code, Codex CLI, Gemini CLI, Cursor and VS Code.</li>
-        <li><strong>MCP over your tailnet</strong>, with each caller identified by Tailscale and given a role.</li>
+        <li><strong>MCP over SSH</strong> for Claude Code, Codex CLI, Gemini CLI, Cursor and VS Code. <code>labmon mcp-config</code> prints the setup and prompts to try.</li>
+        <li><strong>MCP over your tailnet</strong>, with each caller identified by Tailscale and given a role. Remote agents can propose, but only you apply.</li>
         <li><strong>An optional public endpoint</strong> for chat apps such as ChatGPT, Claude.ai and Grok, limited to reading and proposing, and connected only after you approve on your hub.</li>
       </ul>
     </div>
-    <div class="terminal" role="img" aria-label="An example agent session that adds a disk chart and returns a preview link">
-      <p class="prompt">&gt; Add a 24-hour disk chart for the NAS to the home page.</p>
+    <div class="terminal" role="img" aria-label="An example agent session that diagnoses a slow node, then adds a disk chart and returns a preview link">
+      <p class="prompt">&gt; Why is the NAS slow today?</p>
+      <p class="muted">nodes_status · node_history nas 24h · alerts_list</p>
+      <p>CPU is fine (9%), but the disk is 91% full and has grown 6 points in 30 days. The "Disk on nas" alert fired 2 hours ago.</p>
+      <p class="prompt">&gt; Add a 30-day disk chart for it to the home page.</p>
       <p class="muted">describe · dashboard_get · dashboard_propose</p>
-      <p>Proposed <code>1a2b3c4d</code>: “Disk chart for nas (24h)”.</p>
-      <p>Preview: <span class="link">http://hub.example.ts.net:8187/index.html?proposal=1a2b3c4d</span></p>
-      <p class="prompt">&gt; Looks good, apply it.</p>
-      <p class="muted">dashboard_apply</p>
-      <p class="ok">Applied as version 4. Open dashboards update within 15 seconds.</p>
+      <p>Proposed <code>1a2b3c4d</code>. Preview: <span class="link">http://hub.example.ts.net:8187/index.html?proposal=1a2b3c4d</span></p>
+      <p class="ok">Apply it on the hub with: labmon dashboard apply 1a2b3c4d</p>
     </div>
+  </section>
+
+  <section id="compare" class="section">
+    <h2>Why LabMon and not …</h2>
+    <div class="table-wrap">
+      <table class="compare">
+        <thead><tr><th></th><th>LabMon</th><th>Beszel</th><th>Netdata</th><th>Uptime Kuma</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Host metrics</th><td>Every 15 s</td><td>Yes</td><td>Every second</td><td>No</td></tr>
+          <tr><th scope="row">Uptime and certificate checks</th><td>HTTP, TCP, TLS</td><td>No</td><td>Some</td><td>Many kinds</td></tr>
+          <tr><th scope="row">Alerts to your phone</th><td>ntfy, webhook, Telegram</td><td>Yes</td><td>Yes</td><td>Many services</td></tr>
+          <tr><th scope="row">Built for Tailscale</th><td>Tailnet-only, Tailscale logins, device list</td><td>No</td><td>No</td><td>No</td></tr>
+          <tr><th scope="row">Project and task tracker</th><td>Yes</td><td>No</td><td>No</td><td>No</td></tr>
+          <tr><th scope="row">Read and changed by AI agents</th><td>Yes, with your approval</td><td>No</td><td>No</td><td>No</td></tr>
+          <tr><th scope="row">Hub needs</th><td>Python 3.9, standard library</td><td>Go binary or Docker</td><td>An agent per node</td><td>Node.js or Docker</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="note">Pick Netdata for deep, per-second metrics, Uptime Kuma for many kinds of external checks, and Beszel for a polished metrics hub with Docker stats. Pick LabMon if your machines live on a tailnet and you want one small page that also tracks what runs where, and that your agent can read and change.</p>
   </section>
 
   <section id="security" class="section">
@@ -103,11 +146,23 @@
       </article>
       <article class="card">
         <h3>Identity from Tailscale</h3>
-        <p>With an access policy, the hub asks its own Tailscale daemon who is calling and gives them a role: read, propose or write.</p>
+        <p>The hub asks its own Tailscale daemon who is calling and gives them a role. The installer gives write access to your login only.</p>
       </article>
       <article class="card">
-        <h3>Changes you approve</h3>
-        <p>Layouts are plain data from a fixed widget catalog, so no HTML or scripts. New nodes join only after an identity check and your typed approval.</p>
+        <h3>Only you apply</h3>
+        <p>No remote caller can apply a layout, whatever it is told: agents propose, you apply on the hub. Layouts are plain data, never HTML or scripts.</p>
+      </article>
+      <article class="card">
+        <h3>Every change is logged</h3>
+        <p>The activity feed records who changed a project and every link added or removed, so a swapped link stands out.</p>
+      </article>
+      <article class="card">
+        <h3>Secrets stay put</h3>
+        <p>Notification tokens live only in the hub's private config. They are never logged, shown or returned to agents.</p>
+      </article>
+      <article class="card">
+        <h3>Nodes you approve</h3>
+        <p>New nodes join only after an identity check against Tailscale and your typed approval. Their agent's dependencies are pinned to exact versions.</p>
       </article>
     </div>
   </section>
@@ -119,18 +174,24 @@
         <h3>Install the hub</h3>
         <pre><code>git clone https://github.com/FakeZhiyuanLi/LabMon.git ~/LabMon
 cd ~/LabMon && deploy/install-hub.sh</code></pre>
-        <p>Set your tailnet name in <code>~/.config/labmon/config.json</code>, then start the service the installer prints (systemd on Linux, a LaunchAgent on macOS).</p>
+        <p>The installer reads your tailnet from Tailscale, writes the config with write access for your login only, and starts the hub (systemd on Linux, a LaunchAgent on macOS).</p>
       </li>
       <li>
         <h3>Add a node</h3>
         <pre><code>python3 scripts/node_enroll.py bundle nas --role "Storage and backups"
 # on the node: python3 prepare_node.py all
 python3 scripts/node_enroll.py enroll nas</code></pre>
+        <p>The node's service list is filled with what runs there; review it once.</p>
+      </li>
+      <li>
+        <h3>Get alerts on your phone</h3>
+        <pre><code>"alerts": {"notify": [{"type": "ntfy", "url": "https://ntfy.sh/a-long-random-topic"}]}</code></pre>
+        <p>Add this to the hub config, restart the hub, subscribe to the topic in the ntfy app, and run <code>labmon alerts test</code>.</p>
       </li>
       <li>
         <h3>Connect your agent</h3>
-        <pre><code>claude mcp add --scope user labmon -- ssh hub labmon mcp</code></pre>
-        <p>Then ask for the dashboard you want.</p>
+        <pre><code>labmon mcp-config     # prints the command for your agent</code></pre>
+        <p>Then ask what state your homelab is in, or for the dashboard you want.</p>
       </li>
     </ol>
   </section>
