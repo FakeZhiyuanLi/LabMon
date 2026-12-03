@@ -114,3 +114,55 @@ class SshCheckTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FoundInATrialSetupTests(unittest.TestCase):
+    """Problems a fresh setup in a clean Debian container ran into."""
+
+    def test_the_hub_can_enroll_itself(self):
+        from node_registry import peer_map
+        status = {"BackendState": "Running", "Self": {"DNSName": "hub.example-tailnet.ts.net.", "HostName": "hub", "PublicKey": "nodekey:" + "a" * 64,
+                                                      "TailscaleIPs": ["fd7a::1", "192.0.2.1"]}, "Peer": {}}
+        found = peer_map(status)["hub.example-tailnet.ts.net"]
+        self.assertEqual((found["online"], found["tailscale_ip"], found["public_key"]), (True, "192.0.2.1", "nodekey:" + "a" * 64))
+        self.assertFalse(peer_map({**status, "BackendState": "Stopped"})["hub.example-tailnet.ts.net"]["online"])
+
+    def test_the_owner_key_is_any_key_ssh_would_use(self):
+        import tempfile
+        from pathlib import Path
+        import node_enroll
+        with tempfile.TemporaryDirectory() as home:
+            keys = Path(home)
+            (keys / "id_ed25519.pub").write_text("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample owner\n")
+            listing = "".join(f"identityfile {keys / name}\n" for name in ("id_rsa", "id_ecdsa", "id_ed25519"))
+            fake = lambda argv, **kw: subprocess.CompletedProcess(argv, 0, listing.encode(), b"")
+            with patch.object(node_enroll, "run", fake):
+                self.assertTrue(node_enroll.operator_pubkey("alex@hub").startswith("ssh-ed25519 "))
+                (keys / "id_ed25519.pub").unlink()
+                with self.assertRaises(node_enroll.EnrollError) as caught:
+                    node_enroll.operator_pubkey("alex@hub")
+            self.assertIn("ssh-keygen -t ed25519", str(caught.exception))
+
+    def test_a_missing_ssh_key_is_reported_before_install(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as home:
+            listing = f"identityfile {home}/id_rsa\nidentityfile {home}/id_ed25519\n"
+            fake = lambda argv, **kw: subprocess.CompletedProcess(argv, 0, listing, "")
+            report = labmon_setup.Report()
+            with patch.object(labmon_setup.shutil, "which", return_value="/usr/bin/ssh"):
+                labmon_setup.check_ssh_key(report, runner=fake)
+                self.assertEqual(report.checks[-1]["level"], "warn")
+                (Path(home) / "id_ed25519.pub").write_text("ssh-ed25519 AAAA x\n")
+                labmon_setup.check_ssh_key(report, runner=fake)
+            self.assertEqual(report.checks[-1]["level"], "ok")
+
+    def test_a_restricted_key_gets_a_useful_message(self):
+        manifest = '{\n  "schema": 1,\n  "node_id": "hub"\n}\n'
+        result = labmon_setup.ssh_check("alex@hub", runner=lambda argv, **kw: subprocess.CompletedProcess(argv, 0, manifest, ""))
+        self.assertIn("fixed command", result["checks"][0]["fix"])
+
+    def test_container_gettys_are_not_suggested(self):
+        import read_services
+        self.assertTrue(read_services.BASE_UNITS.match("console-getty.service"))
+        self.assertTrue(read_services.BASE_UNITS.match("container-getty@1.service"))

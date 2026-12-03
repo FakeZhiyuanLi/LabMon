@@ -132,16 +132,31 @@ def ssh_config(target: str) -> dict:
     return config
 
 
+def identity_files(target: str) -> list:
+    """Every IdentityFile ssh would try for the target, in order (``ssh -G`` lists the defaults too)."""
+    result = run(["ssh", "-G", target])
+    if result.returncode != 0:
+        raise EnrollError(f"ssh -G {target} failed")
+    found = [line.partition(" ")[2] for line in result.stdout.decode().splitlines() if line.startswith("identityfile ")]
+    return [Path(value).expanduser() for value in found] or [Path("~/.ssh/id_ed25519").expanduser()]
+
+
 def operator_pubkey(target: str) -> str:
-    identity = Path(ssh_config(target).get("identityfile", "~/.ssh/id_ed25519")).expanduser()
-    public = identity.with_name(identity.name + ".pub")
-    try:
-        text = public.read_text().strip()
-    except OSError as error:
-        raise EnrollError(f"Operator public key not readable: {public}") from error
-    if not re.fullmatch(r"ssh-(ed25519|rsa) [A-Za-z0-9+/=]+( .*)?", text):
-        raise EnrollError(f"{public} does not look like an SSH public key")
-    return text
+    """The owner's public key: the first identity ssh would use for the target that has a .pub file."""
+    candidates = identity_files(target)
+    for identity in candidates:
+        public = identity.with_name(identity.name + ".pub")
+        if not public.exists():
+            continue
+        try:
+            text = public.read_text().strip()
+        except OSError as error:
+            raise EnrollError(f"Operator public key not readable: {public}") from error
+        if not re.fullmatch(r"ssh-(ed25519|rsa) [A-Za-z0-9+/=]+( .*)?", text):
+            raise EnrollError(f"{public} does not look like an SSH public key")
+        return text
+    looked = ", ".join(str(c.with_name(c.name + ".pub")) for c in candidates[:4])
+    raise EnrollError(f"No SSH public key found (looked for {looked}). Create one with: ssh-keygen -t ed25519")
 
 
 def payload_files() -> dict:

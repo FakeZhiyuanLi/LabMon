@@ -160,6 +160,11 @@ The node id must be the machine's Tailscale name (`rack1` for
 `rack1.<tailnet>`). The node needs Python 3.9+, an SSH server (Remote Login
 on a Mac) and internet access to install Glances from PyPI.
 
+The hub needs an SSH key pair: enrolling puts the public key on the node, so
+the hub can read the node's answer. If `setup check` reported `ssh-key`, ask
+the owner whether to protect the new key with a passphrase, then create it
+with `ssh-keygen -t ed25519`.
+
 1. Build a one-time bundle on the hub:
 
    ```sh
@@ -167,6 +172,8 @@ on a Mac) and internet access to install Glances from PyPI.
    ```
 
 2. Get it onto the node:
+   - **The node is the hub itself:** unpack it here:
+     `mkdir -p ~/labmon-onboarding && tar -xzf <archive from step 1> -C ~/labmon-onboarding`.
    - If this machine can already SSH to the node:
      `python3 scripts/node_enroll.py deliver <id>`. It prints the folder.
    - Otherwise give the owner the bundle path from step 1 and ask them to
@@ -193,7 +200,14 @@ on a Mac) and internet access to install Glances from PyPI.
    (`ssh <node> 'cd <folder> && python3 prepare_node.py all'`); otherwise
    give them the commands.
 
-4. Verify and approve on the hub:
+4. Verify and approve on the hub. The hub reads the node's answer over SSH
+   with strict host-key checking, so the node's host key must be in the
+   hub's `~/.ssh/known_hosts`, under the node's tailnet name
+   (`<id>.<tailnet_domain>`), even when the node is the hub itself. If it is
+   not, ask the owner to connect once (`ssh <user>@<id>.<tailnet_domain>`),
+   compare the fingerprint with the node's own
+   (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` there) and accept it.
+   Then:
 
    ```sh
    python3 scripts/node_enroll.py enroll <id> --check
@@ -296,6 +310,8 @@ Tell the owner, briefly:
 | `enroll --check`: collector unreachable | Glances is not running on the node: check its service there (`systemctl --user status labmon-agent`, or `launchctl print gui/$(id -u)/local.labmon.agent` on a Mac). |
 | A node shows `offline` | Is the machine on and on the tailnet? Is its collector running? On Linux, is lingering on? |
 | `ssh-check`: no python3 | Python 3.9+ must be installed there first, or the machine cannot be a node. |
+| `bundle`: no SSH public key | Create a key pair on the hub with `ssh-keygen -t ed25519` (step 5). |
+| `ssh-check`: "answered, but not with the probe's result" | The key used there is restricted to a fixed command (for example after enrolling that machine as a Tailscale node). Use another account or key. |
 | Port 8187 is taken | Set another `port` in the config before starting the hub. |
 
 To remove LabMon later, follow "Uninstall" in `docs/operations.md`.

@@ -180,6 +180,20 @@ def check_port_and_install(report, status):
     for tool, why in (("ssh", "adding nodes"), ("ssh-keygen", "the hub's monitoring key for SSH nodes"), ("git", "updates")):
         if not shutil.which(tool):
             report.add(tool, "warn" if tool != "git" else "info", f"{tool} is not installed; it is needed for {why}.", f"Install {tool}.")
+    check_ssh_key(report)
+
+
+def check_ssh_key(report, runner=None):
+    """Enrolling a node puts the owner's public key on it, so the hub needs a key pair."""
+    if not shutil.which("ssh"):
+        return
+    result = (runner or run)(["ssh", "-G", "localhost"])
+    files = [Path(line.partition(" ")[2]).expanduser() for line in (result.stdout if result else "").splitlines() if line.startswith("identityfile ")]
+    if any(f.with_name(f.name + ".pub").exists() for f in files):
+        report.add("ssh-key", "ok", "An SSH key pair is ready for enrolling nodes.")
+    else:
+        report.add("ssh-key", "warn", "This user has no SSH key pair, which enrolling a node needs.",
+                   "Create one with `ssh-keygen -t ed25519` (ask the owner whether to protect it with a passphrase).")
 
 
 # ---- what can be monitored ---------------------------------------------------------------------
@@ -314,7 +328,9 @@ def ssh_check(target, port=22, runner=subprocess.run):
         info = json.loads(result.stdout.strip().splitlines()[-1])
     except (ValueError, IndexError):
         return {"verdict": "incompatible", "role": "ssh-node", "target": target, "checks": [
-            {"id": "probe", "level": "blocker", "message": "The machine answered, but not with the probe's result."}]}
+            {"id": "probe", "level": "blocker", "message": "The machine answered, but not with the probe's result.",
+             "fix": "Your key there may run a fixed command (for example after enrolling that machine as a Tailscale node, "
+                    "your key only prints LabMon's manifest). Use an account or key with a normal shell."}]}
     report = evaluate_remote(info)
     return {"verdict": report.verdict(), "role": "ssh-node", "target": target, "machine": info, "checks": report.checks,
             "next": f"python3 scripts/node_enroll.py ssh-add <id> --target {target} --role \"...\"" if report.verdict() != "incompatible" else

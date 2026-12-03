@@ -197,7 +197,10 @@ def peer_map(status: dict) -> dict[str, dict]:
     if not isinstance(peers, dict):
         raise RegistryError("tailscale status has no Peer map")
     result = {}
-    for row in peers.values():
+    # This machine is in "Self", not "Peer": include it, so the hub can be one of its own nodes.
+    me = status.get("Self") if isinstance(status.get("Self"), dict) else None
+    rows = [(row, False) for row in peers.values()] + ([(me, True)] if me else [])
+    for row, is_self in rows:
         if not isinstance(row, dict):
             continue
         dns = str(row.get("DNSName", "")).rstrip(".").lower()
@@ -207,7 +210,8 @@ def peer_map(status: dict) -> dict[str, dict]:
             "dns": dns,
             "hostname": row.get("HostName") if isinstance(row.get("HostName"), str) else "",
             "public_key": row.get("PublicKey") if isinstance(row.get("PublicKey"), str) else "",
-            "online": row.get("Online") is True,
+            # Self is online whenever tailscaled is running, which the caller already required.
+            "online": row.get("Online") is True or (is_self and status.get("BackendState") == "Running"),
             # Tailscale may list an IPv6 address first.
             "tailscale_ip": next((a for a in (row.get("TailscaleIPs") or []) if isinstance(a, str) and "." in a), None),
         }

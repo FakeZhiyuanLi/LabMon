@@ -48,7 +48,7 @@ ABSOLUTE_RE = re.compile(r"^/[A-Za-z0-9_./-]{1,255}$")
 
 # Units every machine runs: not what a homelab owner wants on a dashboard.
 BASE_UNITS = re.compile(
-    r"^(systemd-|dbus|getty@|serial-getty@|user@|user-runtime-dir@|polkit|rtkit|udisks|upower|accounts-daemon|avahi|"
+    r"^(systemd-|dbus|getty@|serial-getty@|console-getty|container-getty@|user@|user-runtime-dir@|polkit|rtkit|udisks|upower|accounts-daemon|avahi|"
     r"bluetooth|colord|cron|crond|irqbalance|ModemManager|NetworkManager|networkd-dispatcher|rsyslog|snapd|switcheroo|"
     r"thermald|unattended-upgrades|wpa_supplicant|packagekit|power-profiles|fwupd|multipathd|chronyd|auditd|gdm|lightdm|"
     r"cups|firewalld|kerneloops|atd|lvm2|mdmonitor|smartd|abrt|sssd|gssproxy|qemu-guest|fprintd|geoclue|gnome-|xdg-|"
