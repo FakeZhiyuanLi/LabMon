@@ -11,8 +11,8 @@ LabMon has no passwords or user accounts of its own.
 
 - **Without an access policy**, anyone who can reach the hub's port on your
   tailnet can read every page and can create or edit projects, tasks and
-  notes. The header then says **Open to your whole tailnet** and the hub warns
-  in its log.
+  notes. The header then says **Open to your tailnet** and the hub warns in
+  its log.
 - **With a policy**, the hub asks its own `tailscaled` (`tailscale whois`) who
   each caller is, and gives them only the role that the policy names (`read`,
   `propose` or `write`). Nothing the client sends can change who it is. The
@@ -20,6 +20,38 @@ LabMon has no passwords or user accounts of its own.
 
 Either way, use [Tailscale ACLs or grants](https://tailscale.com/kb/1018/acls)
 to limit who can reach `hub:8187` and the nodes' collector port.
+
+## Give other people access
+
+Add their Tailscale logins to `access` in the
+[hub config](/reference/configuration/), then restart the hub:
+
+```json
+"access": {"users": {"you@example.com": "write", "*": "read"}}
+```
+
+| Role | Allows |
+|---|---|
+| `read` | See every page, and use the read-only agent tools. |
+| `propose` | Also propose layout changes and catalog cards. |
+| `write` | Also edit projects, tasks, notes and the settings on the Settings page. |
+
+`"*"` means everyone on your tailnet. `"local"` means requests from the hub
+itself. Tagged devices act for no user and get no role. Access cannot be
+changed on the Settings page.
+
+## Ports and network access
+
+| Port | Who connects | What for |
+|---|---|---|
+| TCP 8187 (`port`) | Your devices → hub | The dashboard and `/mcp` |
+| TCP 61208 (`collector_port`) | Hub → Tailscale nodes | Glances, every poll |
+| TCP 22 | Hub → nodes | Adding a node; for SSH nodes, every poll |
+| 8188 (`public_mcp`) | Only on `127.0.0.1` | The optional chat-app endpoint, reached through Tailscale Funnel |
+| 8190 | Only on `127.0.0.1` | `labmon demo` |
+
+The hub needs no other network access, except to send alerts to ntfy,
+Telegram or your webhook.
 
 ## The dashboard binds only to the Tailscale IP
 
@@ -46,15 +78,17 @@ site cannot trick you into clicking inside the dashboard.
 
 ## Nodes are read-only and opt-in
 
-A node exposes only the Glances endpoints that LabMon requests (no web UI, no
-process list, no history) and the service states that you list in
-`services.json`. The hub never runs commands on nodes. It uses SSH only during
-enrollment, to read the manifest, and the node agent installs the hub's key
-with `restrict` and a forced `cat` of that manifest, so the key opens no
-shell. You can remove that key once the node is enrolled.
+A Tailscale node exposes only the Glances endpoints that LabMon requests (no
+web UI and no history), the service states that you list in `services.json`,
+and the names and resource use of its busiest processes. The hub never runs
+commands on Tailscale nodes. It uses SSH only while you add a node, to read
+its evidence. The node's setup script installs the hub's key with `restrict`
+and a forced `cat` of that evidence, so the key opens no shell. You can remove
+that key once the node is added.
 
 Glances responses are reduced to a fixed set of fields before they are stored
-or served. Process lists and command output are never forwarded.
+or served. Command output is never forwarded. The process list is kept only in
+the hub's memory and never written to the database.
 
 ## SSH nodes can only be read
 
@@ -87,6 +121,10 @@ is told to.
 - Catalog cards follow the same rule: agents propose, only you approve on the
   hub, and the hub refuses text that looks like a credential.
 
+An agent that runs `labmon` on the hub, for example through
+`ssh hub labmon mcp`, acts as your account and can apply changes itself. See
+[What an agent can do without you](/agents/agent-guide/#what-an-agent-can-do-without-you).
+
 ## The public endpoint for chat apps is off by default
 
 It is never the dashboard. It is a separate listener on `127.0.0.1` that
@@ -102,11 +140,13 @@ Tailscale Funnel for its port. Its OAuth 2.1 flow:
   first use, even when the exchange fails.
 - Connected apps get at most the `propose` role: read and propose, never apply
   or edit.
-- Anyone can register an app, so the endpoint limits the damage: errors are
-  shown on its own page (no open redirect), apps never approved are forgotten
-  after an hour, registration is rate-limited, each app may have two requests
-  waiting, and the approval page shows the address an app returns to, since
-  its name is self-chosen.
+- Anyone can register an app. The endpoint limits what such an app can do:
+  - errors are shown on its own page, so there is no open redirect;
+  - apps that are never approved are forgotten after an hour;
+  - registration is rate-limited;
+  - each app may have two requests waiting;
+  - the approval page shows the address an app returns to, because its name
+    is self-chosen.
 - The listener drops a client that stalls for 10 seconds and serves at most 32
   connections at once.
 

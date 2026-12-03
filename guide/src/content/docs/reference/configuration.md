@@ -15,7 +15,7 @@ notification targets it holds secrets.
   "bind": "tailscale",
   "port": 8187,
   "state_dir": "~/.local/state/labmon",
-  "node_user": "labmon",
+  "node_user": "your-login-name",
   "registry": "nodes.json"
 }
 ```
@@ -29,13 +29,13 @@ notification targets it holds secrets.
 | `bind` | `"tailscale"` (default) binds to this machine's Tailscale IPv4 address only. A specific IP address is also accepted, for example `127.0.0.1` for local testing. Wildcard addresses (`0.0.0.0`, `::`) are refused. |
 | `port` | The dashboard port. |
 | `state_dir` | Where the SQLite tracker and enrollment receipts are kept. |
-| `node_user` | The default SSH user on nodes, used as `node_user@<node>.<tailnet_domain>`. |
+| `node_user` | The default SSH user on nodes, used as `node_user@<node>.<tailnet_domain>`. The installer sets your login name on the hub. |
 | `registry` | The node registry. A relative path is resolved against the config file's folder. |
 | `collector_port` | The Glances port on nodes (default `61208`). |
 | `poll_seconds` | The collection interval (default `15`). |
 | `check_hosts` | Optional. Extra hosts that health checks may probe, besides registered nodes (for example `["nas.lan"]`). |
 | `history_days` | How long hourly averages are kept for the 7-, 30- and 90-day charts (default `90`). |
-| `access` | Gives Tailscale logins a role (`read`, `propose` or `write`) and turns on remote MCP at `/mcp`. The installer sets your own login to `write`. Without it, anyone on your tailnet can edit (the header then says "Open to your whole tailnet"). See [Remote MCP inside your tailnet](/agents/agent-guide/#remote-mcp-inside-your-tailnet). |
+| `access` | Gives Tailscale logins a role (`read`, `propose` or `write`) and turns on remote MCP at `/mcp`. The installer sets your own login to `write`. Without it, anyone on your tailnet can edit (the header then says "Open to your tailnet"). See [Give other people access](/reference/security/#give-other-people-access). |
 | `alerts` | Optional. Alert rules and notification targets (ntfy, webhook, Telegram). Alerts are on with sensible defaults. See [Alerts and notifications](/operations/running/#alerts-and-notifications). |
 | `lifecycle` | Optional. `{"quiet_days": 30, "sunset_days": 90}`: when projects get a Quiet tag and when things become sunset candidates. See [Last activity and sunsetting](/operations/running/#last-activity-and-sunsetting). |
 | `public_mcp` | Optional, off by default. `{"base_url": "https://hub.<tailnet>.ts.net", "port": 8188}` starts a separate listener for chat apps (OAuth, read and propose only). See [Chat apps](/agents/providers/#chat-apps-chatgpt-claudeai-grok-and-others). |
@@ -54,15 +54,35 @@ the SSH key and the paths are shown read-only. Change them in the file, then
 restart the hub:
 
 ```sh
-systemctl --user restart labmon-hub                        # Linux
-launchctl kickstart -k gui/$(id -u)/local.labmon.hub       # macOS
+# Linux
+systemctl --user restart labmon-hub
+
+# macOS
+launchctl kickstart -k gui/$(id -u)/local.labmon.hub
 ```
 
 ## Other files
 
-| File | What it is |
+- `~/.config/labmon/nodes.json`: the node registry (mode `0600`). The
+  enrollment scripts write it, and the hub reloads it within one poll.
+- `~/.config/labmon/ssh/labmon_ed25519`: the hub's read-only key for SSH
+  nodes. Backups do not include it, so copy it yourself.
+- `~/.local/state/labmon/tracker.sqlite3`: projects, tasks, activity, metric
+  history, layouts and the catalog. Never edit it directly.
+- `~/.config/labmon-agent/services.json`, on each node: the services,
+  environments and facts that the node reports. See
+  [Choose which services appear](/start/services/).
+
+## How long data is kept
+
+| Data | Kept for |
 |---|---|
-| `~/.config/labmon/nodes.json` | The node registry (mode `0600`). Written by the enrollment scripts; the hub reloads it within one poll. |
-| `~/.config/labmon/ssh/labmon_ed25519` | The hub's read-only key for SSH nodes. |
-| `~/.local/state/labmon/tracker.sqlite3` | Projects, tasks, activity, metric history, layouts and the catalog. Never edit it directly. |
-| `~/.config/labmon-agent/services.json` (on each node) | The services, environments and facts that node reports. See [Choose which services appear](/start/services/). |
+| Readings at every poll | 24 hours |
+| Hourly averages and hourly health-check results | `history_days` (default 90 days) |
+| Hourly record of each service and container | 90 days |
+| State changes of each service and container | The newest 200 |
+| Resolved alerts | 30 days |
+| Closed layout and catalog proposals | 30 days |
+| Layout versions, projects, tasks, notes, activity | Until you delete them |
+| Process lists | Only the latest, in memory |
+| Config backups (`config.json.bak-<time>`) | The newest 10 |

@@ -54,7 +54,8 @@ LabMon never stops or deletes anything on a node. Change the thresholds on the
 On the hub (agents use the same commands, or the matching MCP tools):
 
 ```sh
-labmon projects | labmon tasks
+labmon projects
+labmon tasks
 labmon project add '{"name": "Backups", "node": "nas", "status": "active"}'
 labmon project update <id> '{"nextAction": "Rotate the old snapshots"}'
 labmon task add '{"projectId": "<id>", "title": "Check retention", "priority": "high"}'

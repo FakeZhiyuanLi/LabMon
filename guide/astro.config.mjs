@@ -10,12 +10,17 @@ export default defineConfig({
 	trailingSlash: 'always',
 	integrations: [
 		starlight({
-			title: "LabMon",
+			title: 'LabMon Guide',
 			description:
 				'How to install, use and run LabMon, a small self-hosted dashboard and alerts for your Tailscale homelab.',
 			logo: { src: './src/assets/logo.svg', replacesTitle: false },
 			favicon: '/favicon.svg',
 			customCss: ['./src/styles/labmon.css'],
+			// Wrap long lines in JSON and text, so pages fit a phone; shell lines
+			// stay unwrapped so they can be copied exactly.
+			expressiveCode: {
+				defaultProps: { wrap: true, preserveIndent: true, overridesByLang: { 'sh,bash,shell': { wrap: false } } },
+			},
 			social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/FakeZhiyuanLi/LabMon' }],
 			editLink: { baseUrl: 'https://github.com/FakeZhiyuanLi/LabMon/edit/main/guide/' },
 			lastUpdated: false,
@@ -29,7 +34,8 @@ export default defineConfig({
 						{ label: 'Set it up with your agent', slug: 'start/with-an-agent' },
 						{ label: 'Install the hub', slug: 'start/install' },
 						{ label: 'Add nodes', slug: 'start/add-nodes' },
-						{ label: 'Choose which services appear', slug: 'start/services' },
+						{ label: 'Choose services', slug: 'start/services' },
+						{ label: 'Questions and answers', slug: 'start/faq' },
 					],
 				},
 				{
@@ -37,19 +43,19 @@ export default defineConfig({
 					items: [
 						{ label: 'Find your way around', slug: 'dashboard/tour' },
 						{ label: 'Edit the layout', slug: 'dashboard/layout' },
-						{ label: 'Projects and tasks', slug: 'dashboard/projects' },
+						{ label: 'Track projects and tasks', slug: 'dashboard/projects' },
 					],
 				},
 				{
 					label: 'Work with agents',
 					items: [
-						{ label: 'Driving LabMon with an agent', slug: 'agents/agent-guide' },
-						{ label: 'Connecting your agent', slug: 'agents/providers' },
+						{ label: 'Connect your agent', slug: 'agents/providers' },
+						{ label: 'Work with your agent', slug: 'agents/agent-guide' },
 					],
 				},
 				{
 					label: 'Run it',
-					items: [{ label: 'Running LabMon', slug: 'operations/running' }],
+					items: [{ label: 'Keep it running', slug: 'operations/running' }],
 				},
 				{
 					label: 'Reference',

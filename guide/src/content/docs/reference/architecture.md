@@ -4,24 +4,20 @@ description: How the hub, the nodes and the dashboard fit together, and where ea
 ---
 
 ```text
- browser on the tailnet
-        │  HTTP, Tailscale IP only
-        ▼
- ┌──────────────────────── hub ────────────────────────┐
- │ scripts/serve.py      static UI + JSON API          │
- │ scripts/tracker_backend.py                          │
- │   ├─ ClusterCollector  polls each registry node     │
- │   └─ TrackerStore      SQLite: projects, tasks,     │
- │                        activity, metric history     │
- │ ~/.config/labmon/{config.json,nodes.json}           │
- └──────────────┬──────────────────────────────────────┘
-                │  GET /api/4/all (or per plugin), every poll_seconds
-                ▼  to the IPv4 recorded in the registry
- ┌──────────────────────── node ───────────────────────┐
- │ Glances (venv, bound to Tailscale IP, read-only)    │
- │   └─ [amp_services] → agent/read_services.py        │
- │                        reads services.json          │
- └─────────────────────────────────────────────────────┘
+  browser, phone       agents (MCP, CLI)
+        │ HTTP, tailnet only   │ SSH or /mcp
+        ▼                      ▼
+ ┌──────────────── hub ───────────────┐
+ │ serve.py: dashboard + JSON API     │
+ │ collector: polls every node        │
+ │ health checks, alert rules         │
+ │ SQLite: history, projects, layouts │
+ └──┬──────────────┬───────────────┬──┘
+    │ Glances API  │ SSH, forced   │ ntfy,
+    ▼ :61208       ▼ command       ▼ webhook,
+ Tailscale node  SSH node        Telegram
+ Glances +       readers run
+ readers         per poll
 ```
 
 - The **hub** is one Python process that uses only the standard library. It
@@ -30,14 +26,16 @@ description: How the hub, the nodes and the dashboard fit together, and where ea
   everything in one SQLite file.
 - Each **Tailscale node** runs a pinned Glances bound to its Tailscale address,
   plus LabMon's read-only readers for services, facts (clocks, throttling,
-  logins) and containers.
+  logins), containers and processes.
 - An **SSH node** runs nothing permanently. The hub calls the same readers
   over SSH with a key whose only allowed command prints one reading.
 - The **front end** is plain ES modules with no build step. It renders the
   sidebar and pages from the layout spec.
 - **Agents** use the `labmon` command on the hub, or the same operations as
   MCP tools over stdio (`labmon mcp`) or over HTTP at `/mcp` inside the
-  tailnet.
+  tailnet. Chat apps can use an optional, separate endpoint on
+  `127.0.0.1:8188`, reached through Tailscale Funnel.
+- **Alerts** go out through ntfy, a webhook or Telegram after each poll.
 
 The hub collects **only** the nodes in the registry. It connects to the IPv4
 address recorded at enrollment, never to an address it discovers. A peer that

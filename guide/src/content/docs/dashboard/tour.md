@@ -3,8 +3,12 @@ title: Find your way around
 description: The dashboard's pages, search, keyboard shortcuts and view settings.
 ---
 
-Open `http://<hub>.<tailnet>:8187/` from any device on your tailnet. The top
-bar has search and **Customize**; the sidebar on the left lists the pages.
+Open `http://<hub>.<your-tailnet>.ts.net:8187/` from any device on your
+tailnet, using the hub's full Tailscale name. The top bar has search and
+**Customize**; the sidebar on the left lists the pages.
+
+On your phone, connect the Tailscale app and open the same address in its
+browser. The layout adapts to narrow screens.
 
 ## The pages
 
@@ -69,6 +73,14 @@ Hover over any chart to read its value at that time.
   and inferred from heat, load and clocks on other CPUs (for example AMD).
 - History is kept for a day at every poll and for 90 days as hourly averages.
   Charts of 7 days and longer use the hourly averages.
+
+## Who can see and change it
+
+Everyone you let reach the hub on your tailnet can see the dashboard. What
+they can change depends on their Tailscale login's role (`read`, `propose` or
+`write`). If the header says **Open to your tailnet**, the hub has no access
+policy and anyone on your tailnet can edit. See
+[Give other people access](/reference/security/#give-other-people-access).
 
 ## Next
 

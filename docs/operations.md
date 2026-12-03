@@ -1,4 +1,4 @@
-# Running LabMon
+# Keep LabMon running
 
 How to set up alerts, upgrade, back up, restore and remove LabMon, and where
 to look when something is wrong. Commands run on the hub unless a step says
@@ -18,10 +18,14 @@ Alerts are on by default. After every poll the hub checks these rules:
 | `tls_expiry_days` | 14 | an HTTPS or `tls://` certificate expires within this many days |
 | `key_expiry_days` | 14 | a tailnet device's Tailscale key expires within this many days |
 | `temperature_c` | 90 | the CPU is at least this hot (for 5 minutes) |
-| `throttling` | on | the CPU is thermal throttling (for 2 minutes): throttle events on Intel, the speed limit on macOS, or hot, busy and well below its top clock on CPUs without a counter (AMD) |
+| `throttling` | on | the CPU is thermal throttling (for 2 minutes) |
 | `ssh_logins` | off | someone is logged in (one alert per session; needs `"sessions": true` on the node) |
 | `failed_logins` | off | at least this many failed SSH logins in 24 hours (needs `"failed_logins": true` on the node) |
 | `undervoltage` | on | a Raspberry Pi reports under-voltage right now (its power supply or cable is too weak) |
+
+How throttling is detected: throttle events on Intel, the speed limit on
+macOS, and on CPUs without a counter (AMD) a CPU that is hot, busy and well
+below its top clock.
 
 Firing and resolved alerts appear in the activity feed, in `labmon alerts
 list`, in the `alert-list` widget and in the `alerts_list` MCP tool. To be
@@ -46,40 +50,65 @@ told on your phone, add notification targets to the hub config:
   `severity`, `text`, `key`, `at` and `hub`.
 - **telegram** sends a message from your bot to a chat.
 
-A rule set to `null` is off; `"enabled": false` turns alerts off. With
-`repeat_hours` above 0 a firing alert is sent again at that interval.
-Restart the hub after changing the config, then check every target:
+A rule set to `null` is off; `"enabled": false` turns alerts off. Rules
+apply to every node; there are no rules for one node. Restart the hub after
+changing the config, then check every target:
 
 ```sh
 labmon alerts test
 ```
 
-The config now holds secrets (topic URLs, bot tokens). Keep it at mode 0600.
-LabMon never logs targets or shows them in the dashboard.
+> [!CAUTION]
+> The config now holds secrets (topic URLs, bot tokens). Keep it at mode 0600.
+> LabMon never logs targets or shows them in the dashboard.
+
+### Quiet a noisy alert
+
+By default each alert sends one message when it fires and one when it
+resolves, so a known problem does not keep paging you. With `repeat_hours`
+above 0, a firing alert is sent again at that interval. LabMon has no
+acknowledge, snooze or maintenance-window button. To stop an alert:
+
+- change or turn off its rule on **Settings → Configuration** (it applies to
+  every node);
+- for one service, remove it from that node's `services.json`;
+- for one health check, remove it from the layout;
+- for one node, retire the node (`python3 scripts/node_registry.py retire <id> --apply`);
+- to stop every alert, set `"enabled": false` under `alerts`.
+
+Nothing watches the hub itself: while it is down, no alerts are sent. To be
+told when it stops, point another monitor at
+`http://<hub_node>.<tailnet_domain>:8187/healthz`.
 
 ## Settings, health and setup
 
 The **Settings** page (or <kbd>g</kbd> <kbd>m</kbd>) has three tabs:
 
-- **Health:** LabMon checks itself: polls on schedule and how long they take,
-  how many nodes report, database size and free disk, the latest backup, whether
-  alerts have somewhere to go and the last delivery worked, the access policy,
-  the config file's permissions, and registry or SSH key problems.
+- **Health:** LabMon checks itself:
+  - whether polls run on schedule, and how long they take;
+  - how many nodes report;
+  - the database size and free disk;
+  - the latest backup;
+  - whether alerts have somewhere to go, and whether the last delivery worked;
+  - the access policy and the config file's permissions;
+  - registry and SSH key problems.
 - **Configuration:** the poll interval, hourly history retention, the extra
   health-check hosts, the quiet and sunset thresholds, and every alert rule.
-  People with the `write` role can change these. A save is checked by the same
-  code that reads the config at start, writes the file atomically (mode 0600)
-  after copying the old one to `config.json.bak-<time>` (the newest 10 are
-  kept), applies at once without a restart and is recorded in the activity
-  feed. A save based on an older file (another editor, or a change by hand) is
-  refused. **Send a test** sends a test notification (once every 30 seconds).
+  People with the `write` role can change these. When you save, LabMon checks
+  the file with the same code that reads it at start. It copies the old file
+  to `config.json.bak-<time>` (the newest 10 are kept), writes the new one
+  (mode 0600), applies it at once and records the change in the activity
+  feed. The hub refuses a save that is based on an older file (another
+  editor, or a change by hand). **Send a test** sends a test notification
+  (once every 30 seconds).
 - **Setup:** the commands to connect agents, the registered nodes and how each
   is reached, and the common commands on the hub.
 
 The access policy, notification targets (they hold secrets), the bind address
 and port, the public endpoint, the SSH key and the paths are shown read-only.
-Change them in the config file on the hub, then `systemctl --user restart
-labmon-hub`; the Health tab says when the file was changed but not applied.
+Change them in the config file on the hub, then restart the hub (see
+[Restart the hub](#restart-the-hub)). The Health tab says when the file was
+changed but not applied.
 
 ## Last activity and sunsetting
 
@@ -105,16 +134,17 @@ the same view to agents.
 Each node's page has a **Processes** panel: the busiest processes by CPU and
 memory from the node's `read_processes.py`, sortable by any column, with a
 filter and a "group by program" view. The hub keeps only the latest list, in
-memory; it is never written to the database. Clicking any service, container
-or VM opens its history: uptime over 24 hours, 7 and 30 days, the last week
-hour by hour, every state change (the newest 200 are kept), the projects that
-depend on it and its alerts. The hourly record is kept for 90 days.
+memory; it is never written to the database.
 
-Existing Tailscale nodes need the process reader added once: copy
-`agent/read_processes.py` (and, on Macs, `agent/macos_sensors.py` next to
-`read_facts.py`) to the node's LabMon reader folder, add the
-`[amp_processes]` section from `agent/README.md` to `glances.conf`, and
-restart Glances. SSH nodes get both the next time you run `ssh-add` for them.
+Click any service, container or VM to open its history:
+
+- uptime over 24 hours, 7 and 30 days;
+- the last week, hour by hour (the hourly record is kept for 90 days);
+- every state change (the newest 200 are kept);
+- the projects that depend on it, and its alerts.
+
+Nodes enrolled before the process view need the process reader added once;
+see [Upgrade the readers on a node](#upgrade-the-readers-on-a-node).
 
 ## The service catalog
 
@@ -129,7 +159,10 @@ labmon catalog approve ID           # publish (or retire) as proposed
 labmon catalog discard ID           # drop it
 ```
 
-No MCP role can approve, so an agent cannot list its own card. Cards with a
+No HTTP role can approve, so an agent connected over the tailnet or a chat
+app cannot list its own card. An agent that runs `labmon` on the hub (for
+example through `ssh hub labmon mcp`) acts as you and can approve; tell it
+not to. Cards with a
 `health` URL are checked after each poll (at most 30), and a down check
 raises the usual `check_down_minutes` alert. Cards are readable by anyone
 with the read role; the hub refuses text that looks like a credential.
@@ -137,38 +170,59 @@ Approved and retired cards are in `labmon export` and in backups.
 
 ## Upgrade
 
-Each release is a folder; `current` points at the one that runs, so you can go
-back at once.
+Back up first (`labmon backup`). Then, on the hub:
 
 ```sh
-cd ~/LabMon && git pull                      # or check out a release tag
-python3 -m unittest discover -s tests        # optional: run the tests
+cd ~/LabMon
+git pull
 ```
 
-If you installed from a git checkout with `deploy/install-hub.sh`, restart the
-hub to load the new code:
+Restart the hub to load the new code (see [Restart the hub](#restart-the-hub)).
+Running `deploy/install-hub.sh` again is safe: it keeps your config. The
+database upgrades itself on start: new tables are added, and nothing is
+removed. Read `CHANGELOG.md` for changes that need a step from you.
+
+To run the tests first (optional):
 
 ```sh
-systemctl --user restart labmon-hub          # Linux
-launchctl kickstart -k gui/$(id -u)/local.labmon.hub   # macOS
+python3 -m unittest discover -s tests
 ```
 
-To keep the previous version ready for a rollback, unpack each version into
-its own folder and switch a symlink instead:
+### Restart the hub
 
 ```sh
-git -C ~/LabMon archive --prefix=labmon-$(git -C ~/LabMon rev-parse --short HEAD)/ HEAD \
-  | tar -x -C ~/.local/share/labmon/releases
-ln -sfn releases/labmon-<rev> ~/.local/share/labmon/current.new && mv -T ~/.local/share/labmon/current.new ~/.local/share/labmon/current
+# Linux
 systemctl --user restart labmon-hub
+
+# macOS
+launchctl kickstart -k gui/$(id -u)/local.labmon.hub
 ```
 
-The database upgrades itself: new tables are added on start, and nothing is
-removed. Back up first anyway.
+### Upgrade the readers on a node
 
-Node agents rarely need an upgrade. To pick up a newer agent, build a new
-bundle for the node (`scripts/node_enroll.py bundle <id> ...`) and run
-`python3 prepare_node.py install` there; its service list is kept.
+The readers on a node rarely change. When `CHANGELOG.md` says they did, copy
+the new ones from the hub's `agent/` folder to the node. `bundle` and
+`ssh-add` refuse a node that is already registered, so do it by hand. On the
+hub, for a Tailscale node:
+
+```sh
+cd ~/LabMon
+scp agent/read_*.py agent/macos_sensors.py <user>@<node>:.local/share/labmon-agent/
+```
+
+Then, on the node, restart the collector:
+
+```sh
+# Linux
+systemctl --user restart labmon-agent
+
+# macOS
+launchctl kickstart -k gui/$(id -u)/local.labmon.agent
+```
+
+An SSH node needs no restart: the hub runs the readers each time it polls.
+Copy the same files to `~/.local/share/labmon-agent/` on that node with your
+own SSH access.
 
 ## Back up and restore
 
@@ -179,19 +233,39 @@ labmon export > labmon-export.json    # projects, tasks, notes, layouts as JSON
 ```
 
 A backup holds a consistent copy of the database (safe while the hub runs),
-the config and the node registry. It includes notification secrets, so store
-it privately. Metric history older than the backup is kept in it too.
+the config and the node registry. Metric history is kept in it too.
 
-To restore on the same or a new hub:
+> [!CAUTION]
+> A backup includes your notification secrets, so store it privately.
+
+A backup does **not** include the hub's SSH key for SSH nodes
+(`~/.config/labmon/ssh/labmon_ed25519` and its `.pub`). Copy it yourself,
+with mode 0600. Without it, SSH nodes stop reporting on a new hub until you
+remove them and run `ssh-add` again.
+
+To restore on the same or a new hub, stop the hub, copy the files back, and
+start it again:
 
 ```sh
+# Linux
 systemctl --user stop labmon-hub
+# macOS
+launchctl bootout gui/$(id -u)/local.labmon.hub
+```
+
+```sh
 tar -xzf labmon-backup-<time>.tar.gz
 cp labmon-backup-<time>/tracker.sqlite3 ~/.local/state/labmon/tracker.sqlite3
 cp labmon-backup-<time>/config.json ~/.config/labmon/config.json
 cp labmon-backup-<time>/nodes.json ~/.config/labmon/nodes.json
 chmod 600 ~/.local/state/labmon/tracker.sqlite3 ~/.config/labmon/*.json
+```
+
+```sh
+# Linux
 systemctl --user start labmon-hub
+# macOS
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.labmon.hub.plist
 ```
 
 On a new machine, also change `hub_node` in the config if the hub's Tailscale
@@ -200,44 +274,70 @@ port in your Tailscale ACLs.
 
 ## Uninstall
 
-On the hub:
+First retire each node, so the hub stops polling it. On the hub:
 
 ```sh
-systemctl --user disable --now labmon-hub && rm ~/.config/systemd/user/labmon-hub.service   # Linux
-launchctl bootout gui/$(id -u)/local.labmon.hub && rm ~/Library/LaunchAgents/local.labmon.hub.plist   # macOS
+cd ~/LabMon
+python3 scripts/node_registry.py retire <id> --apply
+```
+
+On each Tailscale node, stop the collector and remove its files:
+
+```sh
+# Linux
+systemctl --user disable --now labmon-agent
+rm ~/.config/systemd/user/labmon-agent.service
+
+# macOS
+launchctl bootout gui/$(id -u)/local.labmon.agent
+rm ~/Library/LaunchAgents/local.labmon.agent.plist
+```
+
+```sh
+# From the node's bundle folder; or delete the hub's line in ~/.ssh/authorized_keys
+python3 prepare_node.py remove-key
+rm -r ~/.local/share/labmon-agent ~/.config/labmon-agent ~/.local/state/labmon-agent
+```
+
+For an SSH node, run this on the hub. It removes the hub's key and the
+readers:
+
+```sh
+python3 scripts/node_enroll.py ssh-remove --target admin@nas.lan
+```
+
+Last, on the hub:
+
+```sh
+# Linux
+systemctl --user disable --now labmon-hub
+rm ~/.config/systemd/user/labmon-hub.service
+
+# macOS
+launchctl bootout gui/$(id -u)/local.labmon.hub
+rm ~/Library/LaunchAgents/local.labmon.hub.plist
+```
+
+```sh
 rm ~/.local/bin/labmon
 ```
 
 Then remove `~/.config/labmon` and `~/.local/state/labmon` when you no longer
 need the data (take a backup first).
 
-On each node:
-
-```sh
-systemctl --user disable --now labmon-agent && rm ~/.config/systemd/user/labmon-agent.service   # Linux
-launchctl bootout gui/$(id -u)/local.labmon.agent && rm ~/Library/LaunchAgents/local.labmon.agent.plist   # macOS
-python3 prepare_node.py remove-key   # from the node's bundle, or delete the hub's line in ~/.ssh/authorized_keys
-rm -r ~/.local/share/labmon-agent ~/.config/labmon-agent ~/.local/state/labmon-agent
-```
-
-Retire the node in the registry first (`scripts/node_registry.py retire <id>
---apply`) so the hub stops polling it.
-
-On an SSH node, from the hub:
-
-```sh
-python3 scripts/node_enroll.py ssh-remove --target admin@nas.lan   # the hub's key and the readers
-```
-
 ## When something is wrong
 
 | What you see | Look at |
 |---|---|
-| The hub does not start | `journalctl --user -u labmon-hub -n 50` (Linux) or `~/Library/Logs/labmon-hub.log` (macOS). Config errors name the key. |
-| A node is "not reporting" | `labmon node <id>` shows the last error: `timeout` or `unreachable` means the hub cannot reach the collector port (Tailscale ACLs, or the agent is stopped: `systemctl --user status labmon-agent` on the node). |
+| The hub does not start | `journalctl --user -u labmon-hub -n 50` (Linux) or `~/Library/Logs/labmon-hub.log` (macOS). Config errors name the key. With `"bind": "tailscale"` the hub waits until Tailscale has an address, and the service tries again every 10 seconds. |
+| The dashboard does not load | Use the full address, `http://<hub_node>.<tailnet_domain>:8187/`, or the hub's Tailscale IP, from a device on your tailnet. Check that the hub runs (`curl http://<hub_node>.<tailnet_domain>:8187/healthz` answers `{"ok": true, ...}`) and that your Tailscale ACLs let your device reach port 8187. A Mac hub runs only while you are logged in. |
+| `origin_denied` | The address in the browser is not the hub's own. The hub accepts only its full tailnet name or its Tailscale IP, on its own port: not a short name such as `http://hub:8187/`, `localhost`, a LAN address or a proxy. |
+| `forbidden` | Your Tailscale login's role does not allow this. See the roles in [the security model](../README.md#security-model). |
+| The hub stops after you log out (Linux) | Run `loginctl enable-linger "$(id -un)"` once on the hub. |
+| A node is "not reporting" | `labmon node <id>` shows the last error. `timeout` or `unreachable` means the hub cannot reach the collector port: check your Tailscale ACLs, and whether the node's collector (`labmon-agent`) runs: `systemctl --user status labmon-agent` on the node. On a Linux node, run `loginctl enable-linger "$(id -un)"` once so it keeps running after you log out. Its log: `journalctl --user -u labmon-agent` (Linux) or `~/.local/state/labmon-agent/glances.err.log` (macOS). |
 | An SSH node is "not reporting" | `labmon node <id>`: `unreachable` means SSH failed (is the machine up, is the hub's key still in its `authorized_keys`?). Run `ssh -i ~/.config/labmon/ssh/labmon_ed25519 user@host` from the hub: it should print one JSON reading. |
 | "SSH host key changed" | The node presented a different host key than the registry records, and the hub stopped reading it. If you reinstalled the machine or rotated its keys, check the new fingerprint on the machine itself, then set `ssh_host_key` in the registry to the new key (`ssh-keyscan -t ed25519 host`, compared with the fingerprint). Otherwise treat it as an attack. |
 | A node's services say "Unknown" | The service list is older than 90 seconds. Run `python3 ~/.local/share/labmon-agent/read_services.py` on the node to see the reader's output. |
 | A health check says "Not allowed" | The host is neither a registered node nor in `check_hosts` in the hub config. |
-| No alerts arrive | `labmon alerts test` reports each target's result. |
-| "Open to your whole tailnet" in the header | The hub has no access policy; see the README's security model. |
+| No alerts arrive | `labmon alerts test` reports each target's result. Check that Settings → Health shows a target and the last delivery, that alerts are not turned off, and that the rule is on. Rules wait before they fire (for example 5 minutes for a node that stops reporting). |
+| "Open to your tailnet" in the header | The hub has no access policy, so everyone on your tailnet can edit. See [the security model](../README.md#security-model). |

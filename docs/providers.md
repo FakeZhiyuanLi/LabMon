@@ -12,23 +12,54 @@ Below, replace `hub` with your hub's SSH alias or Tailscale name, and
 `<tailnet>` with your MagicDNS suffix. Over HTTP, each change is recorded
 under the Tailscale login of the device the agent runs on, and the agent gets
 the role that the access policy gives that login (see
-[the agent guide](agent-guide.md#remote-mcp-inside-your-tailnet)).
+[Remote MCP inside your tailnet](agent-guide.md#remote-mcp-inside-your-tailnet)).
+
+**Check SSH first.** From the machine where the agent runs, this must print
+JSON without asking for anything:
+
+```sh
+ssh hub labmon status
+```
+
+If it says `command not found`, `~/.local/bin` is not on the hub's PATH for
+non-interactive SSH. Use the full path in every command below, for example
+`ssh hub ~/LabMon/bin/labmon mcp`.
 
 Then give the agent LabMon's workflow, so that it proposes changes, shares
 the preview link and waits for your approval. For Claude Code, install the
 skill. For the other clients, paste [integrations/instructions.md](../integrations/instructions.md)
 into the client's instructions file.
 
+> [!NOTE]
 > Client config formats change between releases. If a field name below is
 > rejected, check your client's MCP documentation; the command or URL stays
 > the same.
 
 ## Claude Code
 
+Over SSH:
+
 ```sh
-claude mcp add --scope user labmon -- ssh hub labmon mcp                         # SSH
-claude mcp add --scope user --transport http labmon http://hub.<tailnet>:8187/mcp  # tailnet HTTP
-cp -r integrations/claude-code/skills/labmon ~/.claude/skills/labmon              # the skill
+claude mcp add --scope user labmon -- ssh hub labmon mcp
+```
+
+Or over tailnet HTTP:
+
+```sh
+claude mcp add --scope user --transport http labmon \
+  http://hub.<tailnet>:8187/mcp
+```
+
+Then install the skill. Run this in a LabMon clone on the agent's machine:
+
+```sh
+cp -r integrations/claude-code/skills/labmon ~/.claude/skills/labmon
+```
+
+Without a clone there, copy it from the hub:
+
+```sh
+scp -r hub:LabMon/integrations/claude-code/skills/labmon ~/.claude/skills/
 ```
 
 ## Codex CLI

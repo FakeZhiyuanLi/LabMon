@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """labmon: change the LabMon dashboard and tracker from the hub's shell.
 
-Built for agents (Claude Code, Codex, Gemini CLI, ...) as much as for people:
-every command prints one JSON document on stdout and exits non-zero on
+Built for agents (Claude Code, Codex, Gemini CLI, ...) as much as for people.
+Every command prints one JSON document on stdout and exits non-zero on
 failure. Run it on the hub (or over SSH: ``ssh hub labmon describe``).
 
-Dashboard layout (always proposal -> preview -> apply):
+Dashboard layout (always propose, then preview, then apply):
   describe                          widgets, options, pages, nodes and projects
   dashboard get [--version N]       the current (or an older) spec
   dashboard validate FILE|-         check a spec without storing it
@@ -18,19 +18,25 @@ Dashboard layout (always proposal -> preview -> apply):
   dashboard reset                   go back to the built-in default layout
 
 Tracker data:
-  projects | tasks                  list as JSON
-  project add JSON | project update ID JSON
-  task add JSON    | task update ID JSON | task delete ID
-  note add PROJECT_ID TEXT
+  projects                          list projects
+  tasks                             list tasks
+  project add JSON                  add a project
+  project update ID JSON            change a project
+  task add JSON                     add a task
+  task update ID JSON               change a task
+  task delete ID                    delete a task
+  note add PROJECT_ID TEXT          add a note to a project
 
 Service catalog (cards say what runs where and how to use it):
   catalog list [--query Q] [--kind K] [--node N] [--tag T]
+                                    search the cards
   catalog show SERVICE              one card in full, with its health
   catalog publish FILE|- --note     propose a card (new, or a new version)
   catalog retire SERVICE --note     propose removing a card
   catalog pending                   proposals waiting for approval
   catalog proposal ID               one proposal with its card
-  catalog approve ID | discard ID   publish/retire as proposed | drop a proposal
+  catalog approve ID                publish or retire a card as proposed
+  catalog discard ID                drop a proposal
 
 Live state (read only):
   status                            every node: reachable, metrics, failed services
@@ -38,17 +44,18 @@ Live state (read only):
   history NODE [--range R]          metric history (1h 6h 24h 7d 30d 90d)
   checks                            health checks with uptime
   lifecycle                         last activity of projects, services and containers; sunset candidates
-  alerts list | alerts test         alerts and rules | send a test notification
+  alerts list                       alerts and the rules in effect
+  alerts test                       send a test notification to every target
   tailnet                           every device on the tailnet
 
-Owner:
+Backups and export:
   backup [--output FILE]            database, config and registry as a private .tar.gz
   export                            projects, tasks, notes and layouts as JSON
 
 Try it:
   demo [--port 8190]                a hub with made-up nodes on 127.0.0.1, no setup needed
 
-Set it up (see SETUP.md; works before LabMon is installed):
+Set it up (works before LabMon is installed; see SETUP.md):
   setup check [--json]              can this machine be the hub, and what can it monitor?
   setup ssh-check USER@HOST         can a machine without Tailscale be a node?
 
@@ -58,7 +65,8 @@ Agents over MCP:
 
 Chat apps on the public endpoint (see public_mcp in the config):
   connect list                      pending requests and connected apps
-  connect approve CODE | deny CODE  decide an app's access request
+  connect approve CODE              allow an app's access request
+  connect deny CODE                 refuse an app's access request
   connect revoke CLIENT_ID          disconnect an app and invalidate its tokens
 """
 from __future__ import annotations

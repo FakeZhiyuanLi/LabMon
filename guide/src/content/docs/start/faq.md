@@ -1,0 +1,121 @@
+---
+title: Questions and answers
+description: Short answers to common questions about LabMon - Windows, Docker, Raspberry Pi, cost, resource use, phones, the internet, and what happens when the hub stops.
+---
+
+## Before you install
+
+### What does it cost?
+
+Nothing. LabMon is free and open source under the MIT license. It needs no
+account, no API key and no paid service. If you use an agent, its usage is
+billed by the agent's own provider.
+
+### Which machine should be the hub?
+
+One that is always on and on your tailnet, with Linux or macOS and Python 3.9
+or newer. A small Linux box or a Raspberry Pi is enough. A Mac works, but
+there the hub runs only while you are logged in. Run
+`python3 scripts/labmon.py setup check` in a LabMon clone to check a machine;
+it changes nothing. See [Install the hub](/start/install/).
+
+### Does it work on Windows?
+
+Windows cannot be the hub or a node. WSL works only while Windows is on and
+WSL runs. Windows machines still appear on the **Tailnet** page, and you can
+watch their services with an HTTP or TCP [health check](/dashboard/layout/#health-checks)
+after you add them to `check_hosts`. BSD, phones and TVs are the same.
+
+### Can I run it in Docker?
+
+LabMon ships no Docker image or compose file. The hub is one Python process
+that uses only the standard library, so it runs without one: install it with
+`deploy/install-hub.sh`, or run `scripts/serve.py` under your own supervisor.
+It can watch Docker containers on any node; see
+[Choose which services appear](/start/services/).
+
+### Does it work on a Raspberry Pi?
+
+Yes, as the hub and as a node. LabMon also alerts you when a Pi reports
+under-voltage. A Tailscale node installs a pinned Glances from PyPI, which
+needs compiled packages for the Pi's system. If that install fails (for
+example on a 32-bit or Alpine system), add the Pi as an
+[SSH node](/start/add-nodes/#add-an-ssh-node) instead: it needs only Python.
+
+### How much does it use?
+
+Little. On Linux the hub and the node collector are each limited to 256 MB of
+memory by their service units. History takes up to a few hundred MB of disk.
+**Settings → Health** shows the database size and free disk.
+
+### Does it need the internet or a cloud account?
+
+No cloud account and no Tailscale API key. The dashboard loads nothing from
+the internet. LabMon uses the internet only to:
+
+- install Glances on a Tailscale node (from PyPI);
+- send alerts through public services such as ntfy.sh or Telegram;
+- update itself (`git pull`);
+- serve chat apps, if you turn on the optional public endpoint.
+
+`labmon demo` contacts nothing.
+
+### Is it safe to put on the internet?
+
+Do not. The dashboard binds only to the hub's Tailscale address, and Tailscale
+is its only login. It refuses wildcard addresses, and it refuses requests
+through a proxy or another name. Reach it through your tailnet instead. The
+optional chat-app endpoint is the only part meant for the internet, and it can
+only read and propose. See the [security model](/reference/security/).
+
+## Using it
+
+### Do I need an agent?
+
+No. The dashboard has a layout editor, and the `labmon` command does
+everything an agent can. See [Edit the layout](/dashboard/layout/).
+
+### Can I use it on my phone?
+
+Yes. Connect the Tailscale app, then open
+`http://<hub>.<your-tailnet>.ts.net:8187/` in the phone's browser. Alerts can
+also go to your phone through the ntfy app or Telegram; see
+[Alerts and notifications](/operations/running/#alerts-and-notifications).
+
+### Can other people use it?
+
+Yes. Give each Tailscale login a role: `read`, `propose` or `write`. See
+[Give other people access](/reference/security/#give-other-people-access).
+
+### How do I stop an alert that keeps firing?
+
+LabMon has no snooze button. Change or turn off the rule, or remove the
+service, check or node it is about. See
+[Quiet a noisy alert](/operations/running/#quiet-a-noisy-alert).
+
+### How long is my data kept?
+
+Readings at every poll for 24 hours, and hourly averages for 90 days by
+default. Projects, tasks and layouts are kept until you delete them. See
+[How long data is kept](/reference/configuration/#how-long-data-is-kept).
+
+## When things go wrong
+
+### What happens if the hub stops?
+
+Its service restarts it after a failure. While it is down, nothing is
+collected, so charts have a gap, and no alerts are sent. Your nodes are not
+affected. Alert state is kept on disk, so a restart neither forgets nor
+repeats alerts. Nothing watches the hub itself: to be told when it stops,
+point another monitor on your tailnet at
+`http://<hub>.<your-tailnet>.ts.net:8187/healthz`.
+
+### How do I move the hub to another machine?
+
+Take a backup on the old hub, install LabMon on the new one, and restore the
+backup there. Copy the hub's SSH key too, if you have SSH nodes. See
+[Back up and restore](/operations/running/#back-up-and-restore).
+
+### Something else is wrong
+
+See [When something is wrong](/operations/running/#when-something-is-wrong).

@@ -1,0 +1,179 @@
+---
+title: Install the hub
+description: Install the LabMon hub on an always-on Linux or macOS machine on your tailnet, and check that it works.
+---
+
+import { Steps, Tabs, TabItem, Aside } from '@astrojs/starlight/components';
+
+The hub is the machine that runs the dashboard. You install it once.
+
+<Aside type="tip" title="Let your agent do it">
+Your coding agent can do every step on this page and the next, and it asks
+you before it changes anything. See [Set it up with your agent](/start/with-an-agent/).
+</Aside>
+
+## Before you start
+
+Pick a machine that is always on. A small Linux box or a Raspberry Pi is
+enough. A Mac works too, but there the hub runs only while you are logged in.
+The machine needs:
+
+- Linux (with systemd) or macOS;
+- Python 3.9 or newer, and `git`, `ssh` and `ssh-keygen`;
+- Tailscale, installed and logged in, with MagicDNS on;
+- a few hundred MB of free disk for history;
+- a normal user account. Do not install the hub as root.
+
+To check a machine before you install anything, run
+`python3 scripts/labmon.py setup check` in a LabMon clone. It changes nothing.
+
+## Install
+
+<Steps>
+
+1. Clone LabMon and run the installer as your normal user:
+
+   ```sh
+   git clone https://github.com/FakeZhiyuanLi/LabMon.git ~/LabMon
+   cd ~/LabMon
+   deploy/install-hub.sh
+   ```
+
+   The installer works on Linux (a systemd user unit) and macOS (a
+   LaunchAgent). The hub runs from this folder, so keep it where it is. If you
+   already cloned LabMon for the demo, run `git pull` in `~/LabMon` instead of
+   `git clone`.
+
+   On the first run, the installer writes `~/.config/labmon/config.json` from
+   `tailscale status`: this machine is the hub, your tailnet's name is filled
+   in, and only your own Tailscale login may make changes. Then it starts the
+   hub and links the `labmon` command into `~/.local/bin/labmon`.
+
+2. On Linux, let the hub keep running after you log out. Run this once:
+
+   ```sh
+   loginctl enable-linger "$(id -un)"
+   ```
+
+3. Check that the `labmon` command works:
+
+   ```sh
+   labmon status
+   ```
+
+   It prints JSON with an empty list of nodes. If the shell says
+   `command not found`, add `~/.local/bin` to your PATH: add
+   `export PATH="$HOME/.local/bin:$PATH"` to `~/.zshrc` or `~/.bashrc`, and
+   open a new shell. Until then, use `python3 ~/LabMon/scripts/labmon.py`
+   where this guide says `labmon`.
+
+4. Open the dashboard from any device on your tailnet:
+
+   ```text
+   http://<hub>.<your-tailnet>.ts.net:8187/
+   ```
+
+   Use the hub's full Tailscale name (or its Tailscale IP). With no nodes yet,
+   the dashboard loads and shows none. You can use the project tracker at
+   once.
+
+</Steps>
+
+<Aside type="caution" title="If the installer stopped">
+If Tailscale is not up, the installer copies `config/labmon.example.json`
+instead and stops, so that you can edit the file. When you are done, start
+the hub:
+
+<Tabs syncKey="os">
+<TabItem label="Linux">
+
+```sh
+systemctl --user enable --now labmon-hub
+loginctl enable-linger "$(id -un)"
+```
+
+</TabItem>
+<TabItem label="macOS">
+
+```sh
+launchctl bootstrap gui/$(id -u) \
+  ~/Library/LaunchAgents/local.labmon.hub.plist
+```
+
+</TabItem>
+</Tabs>
+</Aside>
+
+## If the dashboard does not load
+
+- **Is the hub running?** On the hub,
+  `curl http://<hub>.<your-tailnet>.ts.net:8187/healthz` answers
+  `{"ok": true, ...}`.
+- **Read its log:**
+
+  <Tabs syncKey="os">
+  <TabItem label="Linux">
+
+  ```sh
+  journalctl --user -u labmon-hub -n 50
+  ```
+
+  </TabItem>
+  <TabItem label="macOS">
+
+  ```sh
+  tail -n 50 ~/Library/Logs/labmon-hub.log
+  ```
+
+  </TabItem>
+  </Tabs>
+
+- **Does the page say `origin_denied`?** Use the full address above. The hub
+  refuses short names such as `http://hub:8187/`, `localhost` and LAN
+  addresses.
+- **Can your device reach the hub?** Your Tailscale ACLs must let it reach
+  port 8187. See [Ports and network access](/reference/security/#ports-and-network-access).
+
+More is in [When something is wrong](/operations/running/#when-something-is-wrong).
+
+## The config file
+
+The config looks like this:
+
+```json
+{
+  "tailnet_domain": "example-tailnet.ts.net",
+  "hub_node": "hub",
+  "bind": "tailscale",
+  "port": 8187,
+  "state_dir": "~/.local/state/labmon",
+  "node_user": "your-login-name",
+  "registry": "nodes.json"
+}
+```
+
+`node_user` is the account that the hub uses to SSH to each node. The
+installer sets it to your login name on the hub, so it is simplest to use the
+same account name on your nodes. Every key is explained in
+[Hub configuration](/reference/configuration/).
+
+<Aside type="note" title="Who can change things?">
+The installer gives only your Tailscale login the `write` role. If the
+dashboard header says **Open to your tailnet**, the hub has no access policy,
+and anyone on your tailnet can edit projects and tasks. See
+[Give other people access](/reference/security/#give-other-people-access).
+</Aside>
+
+## Run it without a service
+
+For a quick try, or on a system without systemd or launchd, run the server in
+the foreground:
+
+```sh
+python3 ~/LabMon/scripts/serve.py --config ~/.config/labmon/config.json
+```
+
+## Next
+
+[Add your first node](/start/add-nodes/). To see the hub's own CPU, memory
+and disk, add the hub as a node too.

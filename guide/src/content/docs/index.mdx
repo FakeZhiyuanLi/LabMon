@@ -1,40 +1,81 @@
 ---
 title: LabMon Guide
-description: How to install, use and run LabMon, a small self-hosted dashboard and alerts for your Tailscale homelab.
+description: How to install, use and run LabMon, a small, free, self-hosted dashboard and alerts for your Tailscale homelab.
 template: splash
+head:
+  - tag: title
+    content: LabMon Guide
 hero:
-  tagline: How to install LabMon, find your way around the dashboard, connect your agent, and keep it running.
-  image:
-    file: ../../assets/screenshot.jpg
-    alt: The LabMon home page with made-up nodes
+  tagline: A small, self-hosted dashboard and alerts for the machines on your Tailscale tailnet. This guide shows you how to install it, use it and keep it running.
   actions:
-    - text: Get started
-      link: /start/introduction/
+    - text: Install LabMon
+      link: /start/install/
       icon: right-arrow
     - text: Try the demo
       link: /start/demo/
       variant: minimal
 ---
 
-import { Card, CardGrid, LinkCard } from '@astrojs/starlight/components';
+import { Image } from 'astro:assets';
+import { CardGrid, LinkCard } from '@astrojs/starlight/components';
+import shot from '../../assets/screenshot.jpg';
+
+<Image
+	src={shot}
+	alt="The LabMon home page with made-up nodes: a status banner, cluster totals, things that need attention beside firing alerts, 7- and 30-day charts, and node cards"
+	class="labmon-shot"
+	widths={[800, 1600]}
+	sizes="(min-width: 72rem) 70rem, 100vw"
+/>
+
+## Where to start
 
 <CardGrid>
-	<Card title="Start here" icon="rocket">
-		[What LabMon is](/start/introduction/), [the demo](/start/demo/),
-		[installing the hub](/start/install/) and [adding nodes](/start/add-nodes/).
-	</Card>
-	<Card title="Use the dashboard" icon="laptop">
-		[Pages, search and shortcuts](/dashboard/tour/), [editing the layout](/dashboard/layout/)
-		and [projects and tasks](/dashboard/projects/).
-	</Card>
-	<Card title="Work with agents" icon="puzzle">
-		Let [your agent](/agents/agent-guide/) read the homelab and propose changes.
-		[Connect Claude Code, Codex, Gemini CLI and others](/agents/providers/).
-	</Card>
-	<Card title="Run it" icon="setting">
-		[Alerts, upgrades, backups and troubleshooting](/operations/running/), and the
-		[security model](/reference/security/) to read before you install.
-	</Card>
+	<LinkCard
+		title="What LabMon is"
+		description="What it shows, what you need, and how it compares with other tools."
+		href="/start/introduction/"
+	/>
+	<LinkCard
+		title="Try the demo"
+		description="Five made-up machines on your own computer. One command, no tailnet."
+		href="/start/demo/"
+	/>
+	<LinkCard
+		title="Set it up with your agent"
+		description="Say “Set up LabMon” to Claude Code, Codex or Gemini CLI. It asks before it changes anything."
+		href="/start/with-an-agent/"
+	/>
+	<LinkCard
+		title="Install it yourself"
+		description="Install the hub on a Linux or macOS machine, then add your machines."
+		href="/start/install/"
+	/>
+</CardGrid>
+
+## Once it runs
+
+<CardGrid>
+	<LinkCard
+		title="Find your way around"
+		description="The pages, search, keyboard shortcuts and view settings."
+		href="/dashboard/tour/"
+	/>
+	<LinkCard
+		title="Connect your agent"
+		description="Let your agent read the homelab and propose changes."
+		href="/agents/providers/"
+	/>
+	<LinkCard
+		title="Keep it running"
+		description="Alerts, upgrades, backups and troubleshooting."
+		href="/operations/running/"
+	/>
+	<LinkCard
+		title="Questions and answers"
+		description="Windows, Docker, Raspberry Pi, cost, phones and more."
+		href="/start/faq/"
+	/>
 </CardGrid>
 
 <LinkCard
@@ -42,4 +83,3 @@ import { Card, CardGrid, LinkCard } from '@astrojs/starlight/components';
 	description="Source code, issues and releases. MIT licensed."
 	href="https://github.com/FakeZhiyuanLi/LabMon"
 />
-<LinkCard title="labmon.betanine.dev" description="The project's home page." href="https://labmon.betanine.dev/" />

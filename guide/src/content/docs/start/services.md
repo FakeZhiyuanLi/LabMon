@@ -3,9 +3,10 @@ title: Choose which services appear
 description: Pick the systemd units, Docker containers, pm2 apps, containers and VMs that each node reports.
 ---
 
-On first install, each node's service list is filled with what is running
-there: systemd services (without the ones every machine runs), Docker
-containers and pm2 apps. Review it on the node in
+On first install, each node's service list is filled with what runs there,
+without the services every machine runs: systemd services, launchd jobs and
+Homebrew services (macOS), OpenRC and runit services, Docker containers and
+pm2 apps. Review it on the node in
 `~/.config/labmon-agent/services.json`. **Only the services listed in this
 file are reported.**
 
@@ -13,21 +14,30 @@ file are reported.**
 {
   "services": [
     {"type": "systemd", "unit": "ssh.service", "label": "SSH"},
-    {"type": "systemd", "unit": "labmon-agent.service", "scope": "user", "label": "LabMon agent"},
     {"type": "docker", "container": "web", "label": "Website"},
     {"type": "pm2", "app": "api", "label": "API"}
   ]
 }
 ```
 
-| Field | Meaning |
-|---|---|
-| `type` | `systemd`, `docker` or `pm2` |
-| `unit` | The systemd unit name (for `systemd`) |
-| `scope` | `user` for a systemd user unit; leave it out for a system unit |
-| `container` | The Docker container name (for `docker`) |
-| `app` | The pm2 app name (for `pm2`) |
-| `label` | The name shown in the dashboard |
+Each entry has a `type`, the field that names the service, and a `label`
+shown in the dashboard:
+
+| `type` | Field | For |
+|---|---|---|
+| `systemd` | `unit` | A systemd unit. Add `"scope": "user"` for a user unit. |
+| `launchd` | `job` | A launchd job on a Mac. Add `"scope": "user"` for your own jobs. |
+| `brew` | `formula` | A Homebrew service on a Mac |
+| `openrc` | `service` | An OpenRC service (Alpine and others) |
+| `runit` | `service` | A runit service (Void and others) |
+| `sysv` | `service` | A SysV init script |
+| `docker` | `container` | A Docker container |
+| `pm2` | `app` | A pm2 app |
+| `command` | `command` | A tool to report as installed |
+
+The
+[agent README](https://github.com/FakeZhiyuanLi/LabMon/blob/main/agent/README.md#choosing-which-services-appear)
+has an example of each.
 
 Glances runs the reader about every 30 seconds, so a change shows up within a
 minute. To print a fresh suggestion of what to list:
@@ -36,8 +46,9 @@ minute. To print a fresh suggestion of what to list:
 python3 ~/.local/share/labmon-agent/read_services.py --suggest
 ```
 
-The reader only queries state (`systemctl show`, `docker inspect`,
-`pm2 jlist`) and never runs anything through a shell. Set `docker_command` or
+The reader only queries state (for example `systemctl show`,
+`launchctl print` or `docker inspect`) and never runs anything through a
+shell. Set `docker_command` or
 `pm2_command` in the file if those tools are not on the default `PATH` (for
 example, pm2 installed through nvm).
 
@@ -51,9 +62,8 @@ in the agent README for the format.
 
 ## Sessions and logins
 
-Every node reports thermal throttling and CPU clocks. Who is logged in is
-personal, so it is reported only if you add a `facts` block to the same
-`services.json`:
+Who is logged in is personal, so a node reports it only if you add a `facts`
+block to the same `services.json`:
 
 ```json
 "facts": {"sessions": true, "logins": true, "failed_logins": true}

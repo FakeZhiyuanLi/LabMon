@@ -4,7 +4,7 @@ description: Change the dashboard's pages and widgets in the browser or through 
 ---
 
 The whole dashboard (the sidebar, the pages and the widgets on each page) is
-one versioned layout, called the **spec**. Nobody changes the live layout
+one versioned **layout**, stored as JSON (the *spec*). Nobody changes the live layout
 directly. A person or an agent sends a **proposal**, you look at its preview,
 and you apply it on the hub. Every applied change becomes a version that you
 can roll back.
@@ -27,8 +27,9 @@ can roll back.
 Nothing changes until you apply. Open dashboards switch to the new layout
 within one poll.
 
-A draft based on an older layout is refused, so two editors cannot overwrite
-each other. If that happens, open the editor again and redo the change.
+The hub refuses a draft that is based on an older layout, so two editors
+cannot overwrite each other. If that happens, open the editor again and redo
+the change.
 
 ## Through an agent
 
@@ -43,7 +44,7 @@ http://hub.<tailnet>:8187/index.html?proposal=1a2b3c4d
 Open it. If you like it, run the apply command on the hub, or tell the agent
 to apply it if it is connected over SSH. Agents connected over HTTP can only
 propose; they cannot apply. See
-[Driving LabMon with an agent](/agents/agent-guide/).
+[Work with your agent](/agents/agent-guide/).
 
 ## Undo a change
 
@@ -53,7 +54,7 @@ labmon dashboard rollback 3       # go back to version 3
 labmon dashboard reset            # go back to the built-in default
 ```
 
-Both add a new version. History is never deleted.
+`rollback` and `reset` each add a new version. History is never deleted.
 
 ## What a layout can hold
 
@@ -73,6 +74,15 @@ alert.
 The hub only probes registered nodes and the hosts that you list in
 `check_hosts` in the [hub configuration](/reference/configuration/). A
 proposal that targets any other host is rejected.
+
+To add a health check without an agent:
+
+1. If the host is not a node, add it to the extra health-check hosts on
+   **Settings → Configuration**.
+2. Open **Customize → Edit layout…**, pick a page of your own and add an
+   **http-check** widget with the URL.
+3. Click **Send as proposal**, then run the `labmon dashboard apply <id>`
+   command it gives you on the hub.
 
 ## View settings are separate
 

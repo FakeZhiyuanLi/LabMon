@@ -1,0 +1,225 @@
+---
+title: Add nodes
+description: Add a machine on your tailnet with a verified three-step handshake, or add any Linux or macOS machine over SSH.
+---
+
+import { Steps, Tabs, TabItem, Aside } from '@astrojs/starlight/components';
+
+A node is a machine that the hub watches. There are two kinds:
+
+- A **Tailscale node** is on your tailnet and runs Glances, bound to its
+  Tailscale address. Use this for most machines.
+- An **SSH node** is any Linux or macOS machine that the hub can reach over
+  SSH: a VPS, a NAS, a Raspberry Pi on your LAN. It needs no Glances, no open
+  port and no Tailscale.
+
+Both get the same cards, charts, alerts, services, containers and history.
+SSH nodes are marked "SSH". The hub can watch itself too: add it like any
+other node.
+
+## Add a Tailscale node
+
+You approve each node on the hub, and no secret ever leaves the hub. In
+short: the hub builds a one-time **bundle**, the node installs from it and
+writes down what it is (its Tailscale key, address and SSH host key), and the
+hub checks every claim itself before it adds the node.
+
+### Before you start
+
+On the **node**, check that:
+
+- it is on your tailnet, and its Tailscale machine name is the node id you
+  will use (for example `nas` for `nas.<your-tailnet>.ts.net`);
+- it has Python 3.9 or newer with `venv`. On Debian and Ubuntu, run
+  `sudo apt install python3-venv`;
+- an SSH server runs on it. On a Mac, turn on **Remote Login**;
+- it can reach the internet, to install Glances from PyPI;
+- it has an account with the same name as `node_user` in the hub config
+  (your login name on the hub). If it does not, add
+  `--ssh-target user@nas.<your-tailnet>.ts.net` to `bundle` below.
+
+On the **hub**, check that:
+
+- you have an SSH key pair (`ls ~/.ssh/id_ed25519.pub`). If you do not, run
+  `ssh-keygen -t ed25519`;
+- your Tailscale ACLs let the hub reach the node on ports 22 and 61208.
+
+### Add it
+
+<Steps>
+
+1. **On the hub**, connect to the node once and check its host key
+   fingerprint, so that the key is in your `~/.ssh/known_hosts`. LabMon never
+   trusts a host key on first sight.
+
+   ```sh
+   ssh <node_user>@nas.<your-tailnet>.ts.net true
+   ```
+
+   A password prompt is fine here: once you have accepted the host key, you
+   can press <kbd>Ctrl</kbd>+<kbd>C</kbd>.
+
+2. **On the hub**, in your LabMon folder, build the bundle:
+
+   ```sh
+   cd ~/LabMon
+   python3 scripts/node_enroll.py bundle nas --role "Storage and backups"
+   ```
+
+   `--role` is a short description shown on the node's card. It is not an
+   access role. `bundle` prints JSON: `archive` is the bundle file, and the
+   SHA-256 checksum is next to it. The bundle holds no secrets and expires
+   after 24 hours.
+
+3. **Copy the bundle to the node.** If the hub can already SSH to the node,
+   let LabMon do it:
+
+   ```sh
+   python3 scripts/node_enroll.py deliver nas
+   ```
+
+   It unpacks the bundle on the node and prints the folder (`bundle_dir`),
+   for example `~/labmon-onboarding/nas/onboard-nas`.
+
+   Or copy it yourself, then unpack it on the node:
+
+   ```sh
+   # On the hub
+   scp ~/.local/state/labmon/enrollments/nas/onboard-nas.tar.gz \
+     <node_user>@nas.<your-tailnet>.ts.net:
+   ```
+
+   ```sh
+   # On the node: compare the checksum with the one `bundle` printed
+   sha256sum onboard-nas.tar.gz        # macOS: shasum -a 256
+   tar -xzf onboard-nas.tar.gz
+   ```
+
+4. **On the node**, in the bundle folder, check it and then install:
+
+   ```sh
+   cd onboard-nas          # or the bundle_dir that deliver printed
+   python3 prepare_node.py check
+   python3 prepare_node.py all
+   ```
+
+   `check` changes nothing. It ends with `"ok": true`; otherwise each problem
+   in its list says what to fix. `all` installs your public SSH key, a pinned
+   Glances in a venv, the readers, and a systemd user unit (Linux) or a
+   LaunchAgent (macOS). The first run takes a minute or two. It ends with
+   `"ok": true`.
+
+5. **On a Linux node**, let the collector keep running after you log out:
+
+   ```sh
+   loginctl enable-linger "$(id -un)"
+   ```
+
+6. **On the hub**, verify the node and approve it:
+
+   ```sh
+   python3 scripts/node_enroll.py enroll nas
+   ```
+
+   It reads the node's evidence over SSH and checks each claim against what
+   the hub sees itself. You see a list of `[ok]` lines, then
+   `Type 'nas' to approve enrolling this node:`. Type the node id.
+
+   Within 15 seconds the node's card appears on the dashboard, and
+   `labmon node nas` shows its readings. You do not need to restart the hub.
+
+</Steps>
+
+After approval, you can run `python3 prepare_node.py remove-key` on the node
+if you want the hub's enrollment key gone.
+
+### If a check fails
+
+`enroll` shows `[FAIL]` next to each check that failed and adds nothing. Fix
+the cause, then run `enroll` again with the same bundle.
+
+| Failed check | What to do |
+|---|---|
+| SSH host key matches known_hosts | Do step 1. |
+| Tailscale peer online, nodekey or IPv4 | Is the node up and logged in to the same tailnet? Is its machine name the node id? |
+| collector reachable from hub | On the node, `systemctl --user status labmon-agent` (Linux). Check that your ACLs let the hub reach port 61208. |
+| nonce or service reader checksum | The node ran a different bundle. Copy the right one and run `prepare_node.py all` again. |
+| The bundle expired | Run `bundle` again (after 24 hours). |
+
+Use `enroll nas --check` to see the result without registering anything.
+
+## Add an SSH node
+
+Use this for a Linux or macOS machine without Tailscale. It needs Python 3.9
+or newer and an SSH server (on a Mac, turn on **Remote Login**).
+
+<Steps>
+
+1. **On the hub**, connect to the machine once yourself and check the host key
+   fingerprint, so that it is in your `~/.ssh/known_hosts`:
+
+   ```sh
+   ssh admin@nas.lan true
+   ```
+
+2. **On the hub**, in your LabMon folder:
+
+   ```sh
+   cd ~/LabMon
+   python3 scripts/node_enroll.py ssh-add nas \
+     --target admin@nas.lan --role "Storage and backups"
+   ```
+
+   It uses your own SSH access once to:
+
+   - copy LabMon's read-only readers to `~/.local/share/labmon-agent` on the
+     machine;
+   - suggest a service list in `~/.config/labmon-agent/services.json`, with
+     the machine's containers and VMs if Incus, Podman or Docker is there;
+   - add the hub's own monitoring key (`~/.config/labmon/ssh/labmon_ed25519`,
+     created on first use) to the machine's `authorized_keys`. The key is
+     limited with `restrict` and a forced command, so it can only print
+     readings: no shell, no forwarding, no other command.
+
+3. It reads the machine once through that key, and shows the result and the
+   host key fingerprint. Type the node id to add it.
+
+</Steps>
+
+To check a machine first, without changing anything, run
+`python3 scripts/labmon.py setup ssh-check admin@nas.lan`.
+
+<Aside type="caution" title="Pinned host keys">
+The hub pins the host key. If the node ever presents a different one, the hub
+stops reading it, marks it **SSH host key changed** and alerts at once. See
+[When something is wrong](/operations/running/#when-something-is-wrong).
+</Aside>
+
+To take the hub's key and readers off an SSH node again (an edited
+`services.json` is kept):
+
+```sh
+python3 scripts/node_enroll.py ssh-remove --target admin@nas.lan
+python3 scripts/node_registry.py retire nas --apply
+```
+
+## Manage the registry
+
+On the hub, in your LabMon folder:
+
+```sh
+python3 scripts/node_registry.py validate
+python3 scripts/node_registry.py check-tailscale
+python3 scripts/node_registry.py retire nas --apply
+```
+
+`check-tailscale` compares the registry with your live tailnet. `retire`
+stops monitoring a node and keeps its record.
+
+The hub collects **only** the nodes in the registry, at the address recorded
+when you added them. A device that is visible on your tailnet is never added
+automatically.
+
+## Next
+
+[Choose which services appear](/start/services/) for each node.
