@@ -127,6 +127,8 @@ export function settingsHTML(p, navItems, { canEditLayout = false } = {}) {
     `<div class="setting"><span class="setting-label">Temperature</span>${radios("tempUnit", [["c", "°C"], ["f", "°F"]], p.tempUnit)}</div>` +
     `<div class="setting"><span class="setting-label">Refresh</span>${radios("refreshSeconds", [[15, "15 s"], [30, "30 s"], [60, "1 min"], [0, "Paused"]], p.refreshSeconds)}</div>` +
     `<fieldset class="setting-group"><legend>Node table columns</legend>${checks("nodeColumns", NODE_COLUMNS, p.nodeColumns)}</fieldset>` +
+    `<div class="setting-group"><span class="setting-label">LabMon itself</span><p class="muted-note">Its health, alert rules, poll interval and setup details are shared by everyone.</p>` +
+    `<a class="btn small" href="#settings" data-close-settings>LabMon settings…</a></div>` +
     `<fieldset class="setting-group"><legend>Pages in the sidebar</legend>${checks("navShown", navItems, shown)}` +
     `<p class="muted-note">Hidden pages still open from links and keyboard shortcuts.</p></fieldset>` +
     (canEditLayout

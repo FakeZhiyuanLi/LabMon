@@ -52,6 +52,21 @@ export function ago(value, now = Date.now()) {
   return Math.round(h / 24) + " days ago";
 }
 
+// "3d", "5h", "12m": compact ages for dense rows.
+export function shortAge(value, now = Date.now()) {
+  const d = toDate(value);
+  if (!d) return "";
+  const m = Math.max(0, Math.round((now - d.getTime()) / 60000));
+  if (m < 60) return `${m}m`;
+  if (m < 2880) return `${Math.round(m / 60)}h`;
+  return `${Math.round(m / 1440)}d`;
+}
+
+export const daysSince = (value, now = Date.now()) => {
+  const d = toDate(value);
+  return d ? (now - d.getTime()) / 86400000 : null;
+};
+
 export function dateTime(value) {
   const d = toDate(value);
   if (!d) return "—";
@@ -109,7 +124,7 @@ export const hostOf = (url) => {
 };
 
 export const LABELS = {
-  planned: "Planned", active: "Active", review: "In review", blocked: "Blocked", paused: "Paused", done: "Done",
+  planned: "Planned", active: "Active", review: "In review", blocked: "Blocked", paused: "Paused", done: "Done", archived: "Archived",
   todo: "To do", in_progress: "In progress",
   low: "Low", medium: "Medium", high: "High", urgent: "Urgent",
 };

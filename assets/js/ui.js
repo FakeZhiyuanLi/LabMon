@@ -1,6 +1,6 @@
 // Small HTML building blocks shared by the views. Every value is escaped.
 
-import { esc, isNum, label, safeURL, hostOf, bytes } from "./format.js";
+import { esc, isNum, label, safeURL, hostOf, bytes, shortAge, ago, dateTime } from "./format.js";
 
 export const $ = (q, root = document) => root.querySelector(q);
 export const $$ = (q, root = document) => Array.from(root.querySelectorAll(q));
@@ -9,7 +9,7 @@ export const dot = (level) => `<span class="dot dot-${esc(level)}" aria-hidden="
 
 export const pill = (level, text) => `<span class="pill pill-${esc(level)}">${dot(level)}${esc(text)}</span>`;
 
-const PROJECT_LEVEL = { active: "ok", review: "info", blocked: "warn", planned: "neutral", paused: "neutral", done: "muted" };
+const PROJECT_LEVEL = { active: "ok", review: "info", blocked: "warn", planned: "neutral", paused: "neutral", done: "muted", archived: "muted" };
 export const projectPill = (status) => pill(PROJECT_LEVEL[status] || "neutral", label(status));
 
 export function linkButtons(links = [], { max = 3, compact = false } = {}) {
@@ -84,13 +84,25 @@ export const NON_NODE_LABELS = { external: "External", unassigned: "Unassigned" 
 export const envLevel = (e) => (e.stale ? "unknown" : /running/i.test(e.state || "") ? "ok" : "idle");
 export const ENV_ORDER = { ok: 0, unknown: 1, idle: 2 };
 
+// How long a service or container has been as it is, from what the hub observed.
+// "for 3d+" means it was already like this when LabMon started tracking it.
+export function lifeNote(item, running) {
+  if (!item?.stateSince) return { text: "", title: "" };
+  const since = `${item.stateSinceExact ? "since" : "since at least"} ${dateTime(item.stateSince)}`;
+  const first = item.firstSeen ? `; first seen ${dateTime(item.firstSeen)}` : "";
+  if (running) return { text: `for ${shortAge(item.stateSince)}${item.stateSinceExact ? "" : "+"}`, title: `Running ${since}${first}` };
+  if (item.lastRunningAt) return { text: `last ran ${ago(item.lastRunningAt)}`, title: `Not running ${since}; last seen running ${dateTime(item.lastRunningAt)}${first}` };
+  return { text: "never seen running", title: `Not running ${since}${first}` };
+}
+
 export function environmentRow(e, place = "") {
   const level = envLevel(e);
   const memory = isNum(e.memoryBytes) ? bytes(e.memoryBytes) + (e.memoryLimit ? " / " + e.memoryLimit : "") : "";
   const link = e.url ? [{ label: /vnc/i.test(e.url) ? "Desktop" : "Open", url: e.url }] : [];
+  const life = lifeNote(e, level === "ok");
   return (
-    `<li class="svc-row level-${level}">${dot(level)}<span class="svc-name">${esc(e.name)}<small>${esc([e.kind, place].filter(Boolean).join(" · "))}</small></span>` +
-    `<span class="svc-state">${esc(e.stale ? "Unknown" : e.state || "Unknown")}${memory ? `<small>${esc(memory)}</small>` : ""}</span>` +
+    `<li class="svc-row level-${level}"${life.title ? ` title="${esc(life.title)}"` : ""}>${dot(level)}<span class="svc-name">${esc(e.name)}<small>${esc([e.kind, place].filter(Boolean).join(" · "))}</small></span>` +
+    `<span class="svc-state">${esc(e.stale ? "Unknown" : e.state || "Unknown")}${life.text ? ` <span class="age">${esc(life.text)}</span>` : ""}${memory ? `<small>${esc(memory)}</small>` : ""}</span>` +
     `${linkButtons(link, { compact: true })}</li>`
   );
 }

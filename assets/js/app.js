@@ -17,6 +17,7 @@ import { renderCatalog, renderCatalogCard, defaultCatalogFilters } from "./catal
 import { loadPrefs, prefs, updatePrefs, resetPrefs, applyPrefs, settingsHTML, nextSort } from "./prefs.js";
 import { loadEditor, newEditor, clearEditor, saveEditor, renderLayoutEditor, layoutClick, layoutInput, localProblems } from "./layout.js";
 import { shortcutHandler, helpHTML } from "./shortcuts.js";
+import { renderSettings, settingsInput, cloneValues } from "./settings.js";
 import { createEditor } from "./editor.js";
 
 loadPrefs();
@@ -40,6 +41,7 @@ const state = {
   layout: null, // the layout editor's draft (see layout.js)
   widgetCatalog: null, // widget types and their options, for the layout editor
   canPropose: true, // false for read-only viewers
+  settings: { data: null, draft: null, error: "", saving: false, testing: false, testResult: null }, // the Settings page
   pointerDown: false,
   pendingRender: false,
   lastHTML: "",
@@ -79,6 +81,7 @@ function viewHTML() {
   if (route.view === "tasks") return renderTasks(data, filters.tasks);
   if (route.view === "activity") return renderActivity(data, filters.activity);
   if (route.view === "tailnet") return renderTailnet(data);
+  if (route.view === "settings") return renderSettings(state.settings, route.id || "");
   if (route.view === "layout") {
     if (!state.canPropose) return `<div class="empty"><p class="empty-title">You can view this dashboard but not propose changes</p><p>Ask the owner for the propose role.</p></div>`;
     if (state.preview) return `<div class="empty"><p class="empty-title">Close the proposal preview to edit the layout</p></div>`;
@@ -159,6 +162,7 @@ function renderChrome() {
   setBadge("services", failedServiceCount(data), "is-problem");
   setBadge("projects", (data.projects || []).length);
   setBadge("catalog", data.catalog?.pending || 0, "is-warn");
+  setBadge("settings", data.hub?.issues || 0, data.hub?.level === "problem" ? "is-problem" : "is-warn");
   setBadge("tasks", (data.tasks || []).filter((t) => t.status !== "done").length);
   const landing = landingId(spec);
   if (!BUILTIN_PAGES[landing]) {
@@ -280,6 +284,61 @@ function adoptDashboard(dashboard) {
   return changed;
 }
 
+// LabMon's settings, while its page is open. Unsaved edits are kept; a clean draft follows the hub.
+async function loadSettings() {
+  if (state.route.view !== "settings") return;
+  const view = state.settings;
+  try {
+    const data = await api.settings();
+    const clean = !view.draft || !view.data || JSON.stringify(view.draft) === JSON.stringify(view.data.values);
+    view.data = data;
+    view.error = "";
+    if (clean) view.draft = cloneValues(data.values);
+  } catch (error) {
+    view.error = error.message;
+  }
+  if (state.route.view === "settings") renderSoon();
+}
+
+async function settingsAction(name) {
+  const view = state.settings;
+  if (!view.data) return;
+  if (name === "discard") {
+    view.draft = cloneValues(view.data.values);
+    render();
+  } else if (name === "save") {
+    view.saving = true;
+    render();
+    try {
+      const result = await api.saveSettings({ changes: view.draft, revision: view.data.revision });
+      toast(result.changed.length ? `Saved ${result.changed.length} change${result.changed.length === 1 ? "" : "s"}; the previous file is kept as ${result.backup}` : "Nothing changed");
+      view.draft = null;
+      await loadSettings();
+    } catch (error) {
+      toast(error.message, true);
+      if (error.status === 409) {
+        view.draft = null;
+        await loadSettings();
+      }
+    } finally {
+      view.saving = false;
+      render();
+    }
+  } else if (name === "test") {
+    view.testing = true;
+    render();
+    try {
+      view.testResult = await api.testNotification();
+      toast(view.testResult.allOk ? "Test notification sent" : "Some targets failed", !view.testResult.allOk);
+    } catch (error) {
+      toast(error.message, true);
+    } finally {
+      view.testing = false;
+      render();
+    }
+  }
+}
+
 // The widget catalog, once, for the layout editor.
 async function loadWidgetCatalog() {
   if (state.route.view !== "layout" || state.widgetCatalog) return;
@@ -318,6 +377,7 @@ async function refresh({ fromPoll = false } = {}) {
     loadHistory();
     loadCatalog();
     loadWidgetCatalog();
+    loadSettings();
   } catch (error) {
     state.error = error.message;
     if (state.data) renderConnection();
@@ -359,6 +419,17 @@ async function proposeLayout() {
   }
 }
 
+async function setProjectStatus(project, status) {
+  if (!project) return;
+  try {
+    await api.updateProject(project.id, { status, revision: project.revision });
+    toast(status === "archived" ? `${project.name} archived. Restore it from its page any time.` : `${project.name} restored`);
+  } catch (error) {
+    toast(error.message, true);
+  }
+  refresh();
+}
+
 async function copyFrom(selector) {
   const input = $(selector);
   if (!input) return;
@@ -397,6 +468,11 @@ document.addEventListener("click", (event) => {
     state.layout.widget = null;
     saveEditor(state.layout);
   }
+  const settingsButton = event.target.closest("[data-settings-action]");
+  if (settingsButton) {
+    settingsAction(settingsButton.dataset.settingsAction);
+    return;
+  }
   const copy = event.target.closest("[data-copy]");
   if (copy) {
     copyFrom(copy.dataset.copy);
@@ -408,6 +484,7 @@ document.addEventListener("click", (event) => {
     if (name === "refresh") refresh();
     if (name === "new-project") editor.open("project", null);
     if (name === "edit-project") editor.open("project", find("projects", id));
+    if (name === "archive-project" || name === "restore-project") setProjectStatus(find("projects", id), name === "archive-project" ? "archived" : "active");
     if (name === "new-task") editor.open("task", null, { projectId: project || currentProject() || undefined, status });
     if (name === "edit-task") editor.open("task", find("tasks", id));
     if (name === "new-note") editor.open("note", null, { projectId: project || currentProject() || undefined });
@@ -466,7 +543,13 @@ function onFilter(event) {
 
 const inLayout = (el) => state.route.view === "layout" && state.layout && state.widgetCatalog && (el.dataset.layoutField || el.dataset.opt);
 
+const inSettings = (el) => state.route.view === "settings" && state.settings.draft && (el.dataset.setting || el.dataset.rule);
+
 $("#view").addEventListener("input", (event) => {
+  if (inSettings(event.target)) {
+    settingsInput(event.target, state.settings.draft);
+    return;
+  }
   // Text typed into the layout editor updates the draft at once; the page redraws when the field is left.
   if (inLayout(event.target)) {
     layoutInput(event.target, state.layout, state.widgetCatalog, $("#view"));
@@ -475,6 +558,10 @@ $("#view").addEventListener("input", (event) => {
   if (event.target.tagName === "INPUT" && event.target.type !== "checkbox") onFilter(event);
 });
 $("#view").addEventListener("change", async (event) => {
+  if (inSettings(event.target)) {
+    if (settingsInput(event.target, state.settings.draft)) render();
+    return;
+  }
   if (inLayout(event.target)) {
     if (layoutInput(event.target, state.layout, state.widgetCatalog, $("#view"))) render();
     return;
@@ -614,6 +701,7 @@ window.addEventListener("hashchange", () => {
   loadHistory();
   loadCatalog();
   loadWidgetCatalog();
+  loadSettings();
 });
 
 document.addEventListener("visibilitychange", () => {

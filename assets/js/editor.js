@@ -5,7 +5,7 @@ import { esc, label, safeURL, isNum } from "./format.js";
 import { $, $$, NON_NODE_LABELS } from "./ui.js";
 import { TASK_STATUSES } from "./tasks.js";
 
-const PROJECT_STATUSES = ["active", "planned", "review", "blocked", "paused", "done"];
+const PROJECT_STATUSES = ["active", "planned", "review", "blocked", "paused", "done", "archived"];
 const PRIORITIES = ["low", "medium", "high", "urgent"];
 
 const field = (labelText, name, value = "", attrs = "") =>

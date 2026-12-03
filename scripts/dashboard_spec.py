@@ -12,7 +12,7 @@ Spec shape (schema 1)::
      "pages": [{"id": "home", "title": "Home", "widgets": [{"type": "summary"}, ...]}]}
 
 ``nav`` lists page ids in order: built-in pages (nodes, services, catalog,
-projects, tasks, activity, tailnet) or ids of ``pages`` defined in the spec. The first nav entry
+projects, tasks, activity, tailnet, settings) or ids of ``pages`` defined in the spec. The first nav entry
 is the landing page.
 """
 from __future__ import annotations
@@ -32,6 +32,7 @@ BUILTIN_PAGES = {
     "activity": "Changes, notes and alerts feed",
     "tailnet": "Every device on the tailnet: online state, last seen, key expiry, tags and exit nodes",
     "catalog": "Service catalog: what runs in the homelab, how to use it, its health, and cards waiting for approval",
+    "settings": "LabMon itself: its health, the settings that can be changed in the browser, and setup details",
 }
 METRICS = {
     "cpuPercent": "CPU use (%)",
@@ -44,7 +45,7 @@ METRICS = {
     "throttleEvents": "Thermal throttle events per poll (summed per hour for 7d and longer)",
 }
 RANGES = ("1h", "6h", "24h", "7d", "30d", "90d")
-PROJECT_STATUSES = ("planned", "active", "review", "blocked", "paused", "done")
+PROJECT_STATUSES = ("planned", "active", "review", "blocked", "paused", "done", "archived")
 TASK_STATUSES = ("todo", "in_progress", "review", "done")
 SERVICE_STATUSES = ("all", "problem", "ok", "idle")
 WIDTHS = ("full", "half")
@@ -118,7 +119,7 @@ COMMON_OPTIONS = {
 DEFAULT_SPEC = {
     "schema": SCHEMA,
     "title": "LabMon",
-    "nav": ["home", "nodes", "services", "catalog", "projects", "tasks", "activity", "tailnet"],
+    "nav": ["home", "nodes", "services", "catalog", "projects", "tasks", "activity", "tailnet", "settings"],
     "pages": [{
         "id": "home",
         "title": "Home",

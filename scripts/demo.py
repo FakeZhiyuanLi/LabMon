@@ -180,6 +180,35 @@ def demo_spec():
     return spec
 
 
+def age_history(app, now):
+    """Make some things old, so the Quiet and Sunset tags and the service ages have something to show."""
+    store, day = app.store, 86400
+    with store.connection(True) as db:
+        for name, days in (("Zigbee sensors", 120), ("Personal website", 40)):
+            stamp = iso(now - days * day)
+            for (ident, document) in db.execute("SELECT id, document FROM projects").fetchall():
+                project = json.loads(document)
+                if project["name"] != name:
+                    continue
+                db.execute("UPDATE projects SET document=? WHERE id=?", (json.dumps({**project, "createdAt": stamp, "updatedAt": stamp}), ident))
+                db.execute("UPDATE activity SET created_at=? WHERE project_id=?", (stamp, ident))
+                for (task_id, task_doc) in db.execute("SELECT id, document FROM tasks WHERE project_id=?", (ident,)).fetchall():
+                    db.execute("UPDATE tasks SET document=? WHERE id=?", (json.dumps({**json.loads(task_doc), "createdAt": stamp, "updatedAt": stamp}), task_id))
+    # What the hub "saw" before the demo started: services tracked for 35 days, a backup that last ran 100 days ago.
+    first = now - 35 * day
+    rows = []
+    for node_id, *_rest, services in NODES:
+        for label, state in services:
+            running = state == "active"
+            since = now - 2 * day if state == "failed" else first
+            last_running = since if state == "failed" else (now - 100 * day if label == "Restic backup" else (first if running else None))
+            rows.append(("service", node_id, label, state, now - 200 * day if label == "Restic backup" else first, since, last_running, now))
+    with store.connection(True) as db:
+        db.executemany("INSERT OR REPLACE INTO observed VALUES (?,?,?,?,?,?,?,?)", rows)
+    for kind, node_id, name, state, first_seen, since, running, seen in rows:
+        app.lifecycle.cache[(kind, node_id, name)] = {"state": state, "first": first_seen, "since": since, "running": running, "seen": seen}
+
+
 def seed(app, now):
     store = app.store
     for fields, tasks in PROJECTS:
@@ -206,6 +235,7 @@ def seed(app, now):
                 point = {"cpuPercent": round(min(97, max(1, cpu + wave(octet, at, 40000, cpu * 0.3))), 1), "memoryPercent": memory,
                          "diskPercent": round(growth, 1), "networkRxBytesPerSec": 2_000_000, "networkTxBytesPerSec": 500_000, "at": iso(at)}
                 db.execute("INSERT OR REPLACE INTO history_hourly VALUES (?,?,?)", (ident, at, json.dumps(point)))
+    age_history(app, now)
     proposal = app.dashboard.propose(demo_spec(), note="Demo layout", author=VIEWER)
     app.dashboard.apply(proposal["id"])
     # The service catalog: three approved cards and one waiting for approval.
@@ -219,6 +249,21 @@ def seed(app, now):
                                 author="claude-code", places=places, check_hosts=hosts)
 
 
+def write_demo_config(state, registry_doc, port):
+    """A real config file in the demo's folder, so the Settings page (and its saves) work."""
+    (state / "nodes.json").write_text(json.dumps(registry_doc))
+    key = state / "ssh" / "labmon_ed25519"
+    key.parent.mkdir(mode=0o700, exist_ok=True)
+    key.write_text("demo key: not a real private key\n")
+    key.with_suffix(".pub").write_text(DEMO_HOST_KEY + "\n")
+    config = state / "config.json"
+    config.write_text(json.dumps({"tailnet_domain": TAILNET, "hub_node": "hub", "bind": "127.0.0.1", "port": port, "state_dir": str(state),
+                                  "node_user": "labmon", "registry": "nodes.json", "poll_seconds": 5, "check_hosts": ["media", "vps"],
+                                  "access": {"users": {VIEWER: "write"}}, "ssh_key": str(key)}, indent=2))
+    config.chmod(0o600)
+    return config
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="labmon demo", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--bind", default="127.0.0.1", help="address to listen on (default 127.0.0.1)")
@@ -230,10 +275,12 @@ def main(argv=None):
         doc = registry()
         node_config = build_node_config(doc, TAILNET, 61208)
         devices = TailnetDevices("tailscale", lambda: {f"192.0.2.{n[2]}" for n in NODES}, runner=status_runner)
+        config = write_demo_config(Path(state), doc, args.port)
         server = make_server(args.bind, args.port, Path(state), fetcher=fetcher, node_config=node_config, hub_hostname=args.hostname,
                              hub_node="hub", poll_seconds=5, access=AccessPolicy(((VIEWER, "write"),)),
                              identify=lambda address: Identity(VIEWER, "Demo user", "laptop"),
-                             tailnet_domain=TAILNET, check_hosts=("media", "vps"), prober=prober, tailnet=devices, ssh_reader=ssh_reader)
+                             tailnet_domain=TAILNET, check_hosts=("media", "vps"), prober=prober, tailnet=devices, ssh_reader=ssh_reader,
+                             config_path=config)
         seed(server.app, time.time())
         host = args.hostname or args.bind
         print(f"LabMon demo on http://{host}:{server.server_address[1]}/  (made-up data; Ctrl-C to stop)", flush=True)

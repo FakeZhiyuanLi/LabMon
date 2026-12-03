@@ -2,7 +2,7 @@
 
 import { esc, ago } from "./format.js";
 import { serviceLevel, serviceText, nodeLevel, NODE_TEXT, serviceCounts } from "./health.js";
-import { dot, pill, empty, NO_NODES_HINT, environmentRow, sortEnvironments, envLevel } from "./ui.js";
+import { dot, pill, empty, NO_NODES_HINT, environmentRow, sortEnvironments, envLevel, lifeNote } from "./ui.js";
 
 export const defaultServiceFilters = () => ({ q: "", node: "all", status: "all" });
 
@@ -18,9 +18,10 @@ function keep(level, name, filters) {
 function serviceRow(s) {
   const level = serviceLevel(s);
   const detail = s.subState && s.subState !== "running" && s.subState !== "readiness" ? s.subState : "";
+  const life = lifeNote(s, level === "ok");
   return (
-    `<li class="svc-row level-${level}" title="${esc(s.state + (s.subState ? " / " + s.subState : ""))}">${dot(level)}` +
-    `<span class="svc-name">${esc(s.name)}</span>` +
+    `<li class="svc-row level-${level}" title="${esc(s.state + (s.subState ? " / " + s.subState : "") + (life.title ? ". " + life.title : ""))}">${dot(level)}` +
+    `<span class="svc-name">${esc(s.name)}${life.text ? `<small>${esc(life.text)}</small>` : ""}</span>` +
     `<span class="svc-state${level === "problem" ? " text-problem" : ""}">${esc(serviceText(s))}${detail ? `<small>${esc(detail)}</small>` : ""}</span></li>`
   );
 }

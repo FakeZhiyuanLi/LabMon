@@ -1,7 +1,7 @@
 // Projects: where each thing runs, how to open it, and what's next.
 
 import { projectCards } from "./catalog.js";
-import { esc, label, ago, shortDate, isOverdue, isNum } from "./format.js";
+import { esc, label, ago, shortDate, isOverdue, isNum, daysSince, dateTime } from "./format.js";
 import { dot, projectPill, linkButtons, placeChip, empty, sectionHead, NON_NODE_LABELS } from "./ui.js";
 import { serviceLevel, serviceText } from "./health.js";
 import { collapseRepeats, repeatBadge } from "./activity.js";
@@ -13,7 +13,19 @@ const GROUPS = [
   ["planned", "Planned"],
   ["paused", "Paused"],
   ["done", "Done"],
+  ["archived", "Archived"],
 ];
+
+// Quiet after lifecycle.quiet_days without activity; worth archiving (sunset) after lifecycle.sunset_days.
+export function quietness(p, rules) {
+  if (p.status === "archived" || p.status === "done") return null;
+  const days = daysSince(p.lastActivityAt);
+  if (days === null) return null;
+  if (days >= (rules?.sunset_days ?? 90)) return { level: "warn", text: "Sunset?", days: Math.floor(days) };
+  if (days >= (rules?.quiet_days ?? 30)) return { level: "neutral", text: "Quiet", days: Math.floor(days) };
+  return null;
+}
+const quietTag = (q) => (q ? ` <span class="tag ${q.level === "warn" ? "tag-warn" : "tag-muted"}" title="No activity for ${q.days} days">${esc(q.text)}</span>` : "");
 
 export const defaultProjectFilters = () => ({ q: "", node: "all", status: "all" });
 
@@ -29,6 +41,7 @@ function matches(p, f) {
 
 function extras(p, tasks) {
   const bits = [];
+  if (p.lastActivityAt) bits.push(`<span title="${esc(dateTime(p.lastActivityAt))}">Last activity ${esc(ago(p.lastActivityAt))}</span>`);
   const open = tasks.filter((t) => t.projectId === p.id && t.status !== "done").length;
   if (open) bits.push(`${open} open ${open === 1 ? "task" : "tasks"}`);
   if (p.priority === "high" || p.priority === "urgent") bits.push(`<span class="text-warn">${esc(label(p.priority))} priority</span>`);
@@ -40,8 +53,8 @@ function extras(p, tasks) {
 
 function row(p, data) {
   return (
-    `<article class="project-row">` +
-    `<div class="project-main"><div class="project-title"><a href="#projects/${encodeURIComponent(p.id)}">${esc(p.name)}</a>${placeChip(p.node, data.nodes || [])}</div>` +
+    `<article class="project-row${p.status === "archived" ? " is-archived" : ""}">` +
+    `<div class="project-main"><div class="project-title"><a href="#projects/${encodeURIComponent(p.id)}">${esc(p.name)}</a>${placeChip(p.node, data.nodes || [])}${quietTag(quietness(p, data.lifecycle))}</div>` +
     (p.description ? `<p class="clamp">${esc(p.description)}</p>` : "") +
     (p.nextAction ? `<p class="next"><span>Next</span>${esc(p.nextAction)}</p>` : "") +
     extras(p, data.tasks || []) +
@@ -56,6 +69,28 @@ function placeOptions(data, selected) {
   return (
     `<option value="all">All places</option>` +
     [...ids].map((id) => `<option value="${esc(id)}"${id === selected ? " selected" : ""}>${esc(name(id))}</option>`).join("")
+  );
+}
+
+// Things that have been quiet past the sunset threshold: projects (with an Archive button), containers and services.
+export function sunsetPanel(data) {
+  const life = data.lifecycle;
+  const list = life?.candidates || [];
+  if (!list.length) return "";
+  const rows = list
+    .slice(0, 12)
+    .map((c) => {
+      const href = c.kind === "project" ? `#projects/${encodeURIComponent(c.id)}` : `#nodes/${encodeURIComponent(c.node)}`;
+      const action = c.kind === "project" ? `<button type="button" class="btn small" data-action="archive-project" data-id="${esc(c.id)}">Archive</button>` : "";
+      return (
+        `<li class="svc-row level-idle">${dot("warn")}<span class="svc-name"><a class="strong-link" href="${href}">${esc(c.name)}</a><small>${esc(c.kind === "project" ? "Project" : c.kind === "environment" ? `Container on ${c.node}` : `Service on ${c.node}`)} · ${esc(c.reason)}</small></span>${action}</li>`
+      );
+    })
+    .join("");
+  return (
+    `<section class="panel sunset-panel"><div class="section-head"><div><h2>Sunset candidates <span class="count">${list.length}</span></h2>` +
+    `<p>Quiet for ${esc(life.sunset_days)} days or more. Archiving a project only changes its status; LabMon never stops anything on a node.</p></div>` +
+    `<a class="text-link" href="#settings/config">Thresholds</a></div><ul class="svc-rows">${rows}</ul></section>`
   );
 }
 
@@ -77,6 +112,7 @@ export function renderProjectList(data, filters) {
   return (
     `<header class="page-head"><div><h1>Projects</h1><p class="lede">${projects.length} projects · ${projects.filter((p) => p.status === "active").length} live</p></div>` +
     `<button class="btn primary" type="button" data-action="new-project">New project</button></header>` +
+    sunsetPanel(data) +
     toolbar +
     `<div id="project-results">${groups || empty("No projects match", "Try clearing the search or filters.", '<button class="btn" type="button" data-action="clear-project-filters">Clear filters</button>')}</div>`
   );
@@ -130,12 +166,18 @@ export function renderProjectDetail(data, id) {
     ["Owner", p.owner],
     ["Due", p.dueDate ? shortDate(p.dueDate) : ""],
     ["Progress", isNum(p.progress) ? Math.round(p.progress) + "%" : ""],
-    ["Updated", ago(p.updatedAt)],
+    ["Last activity", p.lastActivityAt ? `${ago(p.lastActivityAt)} (${dateTime(p.lastActivityAt)})` : ""],
+    ["Record updated", ago(p.updatedAt)],
   ].filter(([, v]) => v);
+  const q = quietness(p, data.lifecycle);
   return (
     `<a class="back" href="#projects">← Projects</a>` +
-    `<header class="page-head"><div><h1>${esc(p.name)} ${projectPill(p.status)}</h1><p class="meta">Runs on ${placeChip(p.node, data.nodes || [])}</p></div>` +
-    `<button class="btn" type="button" data-action="edit-project" data-id="${esc(p.id)}">Edit</button></header>` +
+    `<header class="page-head"><div><h1>${esc(p.name)} ${projectPill(p.status)}${quietTag(q)}</h1><p class="meta">Runs on ${placeChip(p.node, data.nodes || [])}</p></div>` +
+    `<div class="head-actions">${p.status === "archived"
+      ? `<button class="btn" type="button" data-action="restore-project" data-id="${esc(p.id)}">Restore</button>`
+      : `<button class="btn ghost" type="button" data-action="archive-project" data-id="${esc(p.id)}">Archive</button>`}` +
+    `<button class="btn" type="button" data-action="edit-project" data-id="${esc(p.id)}">Edit</button></div></header>` +
+    (q && q.level === "warn" ? `<div class="callout callout-warn">${dot("warn")}No activity for ${q.days} days. If it is finished or abandoned, archive it; it stays here under Archived and can be restored.</div>` : "") +
     ((p.links || []).length ? `<div class="detail-links">${linkButtons(p.links, { max: 12 })}</div>` : "") +
     (p.nextAction ? `<div class="callout callout-info"><strong>Next:</strong> ${esc(p.nextAction)}</div>` : "") +
     `<div class="split split-wide"><section class="panel">${sectionHead("About")}` +

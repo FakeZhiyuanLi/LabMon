@@ -28,10 +28,11 @@ from node_registry import RegistryError
 from public_mcp import make_public_server
 from tailnet_devices import TailnetDevices
 from tailnet_identity import UNKNOWN, AccessPolicy, TailnetIdentifier, role_at_least
+from hub_settings import SettingsError, SettingsService
 from tracker_backend import APIError, RegistryWatcher, TrackerApp, load_node_config
 
 ROOT = Path(__file__).resolve().parent.parent
-JS_MODULES = ("app", "api", "format", "health", "ui", "editor", "dashboard", "widgets", "nodes", "services", "projects", "tasks", "activity", "tailnet", "catalog", "prefs", "layout", "shortcuts", "icons", "jump")
+JS_MODULES = ("app", "api", "format", "health", "ui", "editor", "dashboard", "widgets", "nodes", "services", "projects", "tasks", "activity", "tailnet", "catalog", "prefs", "layout", "shortcuts", "icons", "jump", "settings")
 FILES = {"/index.html", "/assets/app.css", *(f"/assets/js/{name}.js" for name in JS_MODULES)}
 MAX_BODY = 262144  # a full dashboard spec from the layout editor can be larger than a project
 GZIP_MIN_BYTES = 1024  # smaller replies are not worth compressing
@@ -92,6 +93,8 @@ class OverviewHandler(SimpleHTTPRequestHandler):
             return self._json_head(denied.status, denied.payload())
         if route.startswith("/api/"):
             try:
+                if route == "/api/settings":  # what it shows depends on the caller's role
+                    return self._json_head(200, self.server.app.settings_call("view", role=self._role()))
                 status, body = self.server.app.route("GET", route, parse_qs(parsed.query))
                 if route == "/api/overview":
                     body = {**body, "viewer": self._viewer()}
@@ -277,10 +280,10 @@ class OverviewHandler(SimpleHTTPRequestHandler):
 def make_server(bind, port, state_dir, asset_root=ROOT, fetcher=None, start_collector=True, node_config=(), hub_hostname=None,
                 hub_node=None, poll_seconds=15, access=AccessPolicy(), identify=None, config_path=None, watcher=None,
                 tailnet_domain="", check_hosts=(), prober=None, history_days=90, alerts=None, tailnet=None, notifier=None,
-                ssh_reader=None, ssh_key=None):
+                ssh_reader=None, ssh_key=None, lifecycle=None):
     app = TrackerApp(state_dir, node_config=node_config, fetcher=fetcher, poll_seconds=poll_seconds, hub_node=hub_node, watcher=watcher,
                      tailnet_domain=tailnet_domain, extra_check_hosts=check_hosts, prober=prober, history_days=history_days,
-                     alerts=alerts, tailnet=tailnet, notifier=notifier, ssh_reader=ssh_reader, ssh_key=ssh_key)
+                     alerts=alerts, tailnet=tailnet, notifier=notifier, ssh_reader=ssh_reader, ssh_key=ssh_key, lifecycle=lifecycle)
     server = ThreadingHTTPServer((bind, port), OverviewHandler)
     server.app = app
     server.asset_root = Path(asset_root).resolve()
@@ -288,6 +291,11 @@ def make_server(bind, port, state_dir, asset_root=ROOT, fetcher=None, start_coll
     server.access = access
     server.identify = identify or (TailnetIdentifier(tailscale_binary()) if access.enabled else (lambda address: UNKNOWN))
     server.config_path = str(config_path) if config_path else None
+    if config_path:
+        try:
+            app.settings = SettingsService(app, config_path)
+        except SettingsError as error:  # the hub still runs; the Settings page says why it is unavailable
+            print(f"labmon: settings page off: {error.message}", file=sys.stderr, flush=True)
     if start_collector:
         app.collector.start()
     return server
@@ -316,7 +324,8 @@ def main(argv=None):
                          config_path=config_path(args.config),
                          watcher=RegistryWatcher(config.registry, config.tailnet_domain, config.collector_port),
                          tailnet_domain=config.tailnet_domain, check_hosts=config.check_hosts, history_days=config.history_days,
-                         alerts=config.alerts, tailnet=TailnetDevices(binary, monitored) if binary else None, ssh_key=config.ssh_key)
+                         alerts=config.alerts, tailnet=TailnetDevices(binary, monitored) if binary else None, ssh_key=config.ssh_key,
+                         lifecycle=config.lifecycle_rules)
     holder["app"] = server.app
     if not config.access.enabled:
         print("labmon: warning: no access policy, so anyone who can reach this port on your tailnet can change projects "

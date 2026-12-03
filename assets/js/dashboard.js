@@ -5,7 +5,7 @@ import { esc } from "./format.js";
 import { renderWidget } from "./widgets.js";
 import { icon, PAGE_ICONS } from "./icons.js";
 
-export const BUILTIN_PAGES = { nodes: "Nodes", services: "Services", projects: "Projects", tasks: "Tasks", activity: "Activity", tailnet: "Tailnet", catalog: "Catalog" };
+export const BUILTIN_PAGES = { nodes: "Nodes", services: "Services", projects: "Projects", tasks: "Tasks", activity: "Activity", tailnet: "Tailnet", catalog: "Catalog", settings: "Settings" };
 
 export const pageOf = (spec, id) => (spec?.pages || []).find((p) => p.id === id) || null;
 

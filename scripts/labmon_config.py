@@ -34,7 +34,7 @@ TAILSCALE_CANDIDATES = ("tailscale", "/Applications/Tailscale.app/Contents/MacOS
 KNOWN_KEYS = {
     "tailnet_domain", "hub_node", "bind", "port", "state_dir", "node_user",
     "registry", "collector_port", "poll_seconds", "access", "check_hosts", "public_mcp",
-    "history_days", "alerts", "ssh_key",
+    "history_days", "alerts", "ssh_key", "lifecycle",
 }
 MAX_CHECK_HOSTS = 50
 LOGIN = re.compile(r"^[^\s@]{1,128}@[^\s@]{1,125}$")
@@ -68,6 +68,12 @@ class LabMonConfig:
     history_days: int = 90
     alerts: AlertConfig = AlertConfig()
     ssh_key: Path = Path("~/.config/labmon/ssh/labmon_ed25519").expanduser()
+    # Days without activity before something is called quiet, and before it is worth archiving.
+    lifecycle: tuple = (("quiet_days", 30), ("sunset_days", 90))
+
+    @property
+    def lifecycle_rules(self) -> dict:
+        return dict(self.lifecycle)
 
     @property
     def hub_hostname(self) -> str:
@@ -168,6 +174,22 @@ def _path(value, field: str, base: Path) -> Path:
     return path if path.is_absolute() else (base / path)
 
 
+def _lifecycle(value) -> tuple:
+    """{"quiet_days": 30, "sunset_days": 90}: when projects, services and containers count as quiet, then worth archiving."""
+    rules = {"quiet_days": 30, "sunset_days": 90}
+    if value is None:
+        return tuple(rules.items())
+    if not isinstance(value, dict) or set(value) - set(rules):
+        raise ConfigError("lifecycle may contain quiet_days and sunset_days")
+    for key, number in value.items():
+        if type(number) is not int or not 1 <= number <= 3650:
+            raise ConfigError(f"lifecycle.{key} must be an integer from 1 to 3650")
+        rules[key] = number
+    if rules["quiet_days"] >= rules["sunset_days"]:
+        raise ConfigError("lifecycle.quiet_days must be less than lifecycle.sunset_days")
+    return tuple(rules.items())
+
+
 def parse_config(document, base: Path) -> LabMonConfig:
     """Validate a decoded config document; relative paths resolve against ``base``."""
     if not isinstance(document, dict):
@@ -207,6 +229,7 @@ def parse_config(document, base: Path) -> LabMonConfig:
         history_days=days,
         alerts=alerts,
         ssh_key=_path(document.get("ssh_key", "ssh/labmon_ed25519"), "ssh_key", base),
+        lifecycle=_lifecycle(document.get("lifecycle")),
     )
 
 

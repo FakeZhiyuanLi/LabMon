@@ -28,6 +28,13 @@ change goes live only when you approve it.
   expiry, tags, exit nodes, and which ones LabMon monitors.
 - **Projects and tasks.** A shared tracker for what runs where, linked to the
   services each project depends on, with notes and an activity feed.
+- **When things were last active.** Every project shows its last activity,
+  and every service and container how long it has been running or when it
+  last ran. Things quiet past a threshold you choose are listed as sunset
+  candidates, and a project can be archived in one click.
+- **Settings in the browser.** LabMon's own health, its alert rules, poll
+  interval and thresholds, and how it is set up, on one page. Each save keeps
+  a backup of the config file; access and secrets stay in the file on the hub.
 - **A service catalog for your agents.** When an agent builds a service, it
   publishes a card: endpoint, interface, requirements, limits and how to use
   it. You approve it, and the next agent finds it instead of asking you.

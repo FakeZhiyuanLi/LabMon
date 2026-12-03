@@ -37,6 +37,7 @@ Live state (read only):
   node ID                           one node in detail
   history NODE [--range R]          metric history (1h 6h 24h 7d 30d 90d)
   checks                            health checks with uptime
+  lifecycle                         last activity of projects, services and containers; sunset candidates
   alerts list | alerts test         alerts and rules | send a test notification
   tailnet                           every device on the tailnet
 
@@ -119,6 +120,7 @@ COMMANDS = {
     "node": (ops.node_detail, lambda a: (a.id,)),
     "history": (ops.node_history, lambda a: (a.node, a.range)),
     "checks": (ops.checks_status, lambda a: ()),
+    "lifecycle": (ops.lifecycle_status, lambda a: ()),
     "alerts list": (ops.alerts_list, lambda a: ()),
     "alerts test": (ops.alerts_test, lambda a: ()),
     "tailnet": (ops.tailnet_list, lambda a: ()),
@@ -141,7 +143,7 @@ def build_parser():
     parser.add_argument("--config", help="hub config (default: $LABMON_CONFIG or ~/.config/labmon/config.json)")
     parser.add_argument("--author", help="who is making the change, e.g. claude-code (default: $LABMON_AUTHOR or cli)")
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("describe", "projects", "tasks", "status", "checks", "tailnet", "export", "mcp-config"):
+    for name in ("describe", "projects", "tasks", "status", "checks", "lifecycle", "tailnet", "export", "mcp-config"):
         sub.add_parser(name)
     sub.add_parser("node").add_argument("id")
     history = sub.add_parser("history")

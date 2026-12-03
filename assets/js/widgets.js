@@ -10,7 +10,7 @@ import { collapseRepeats, repeatBadge } from "./activity.js";
 import { clusterTotals, totalsStrip, nodeTable } from "./nodes.js";
 import { deviceTable, keyState } from "./tailnet.js";
 
-const PROJECT_ORDER = { active: 0, review: 1, blocked: 2, planned: 3, paused: 4, done: 5 };
+const PROJECT_ORDER = { active: 0, review: 1, blocked: 2, planned: 3, paused: 4, done: 5, archived: 6 };
 const PRIORITY_ORDER = { urgent: 0, high: 1, medium: 2, low: 3 };
 const SERVICE_ORDER = { problem: 0, unknown: 1, ok: 2, idle: 3 };
 export const METRICS = {

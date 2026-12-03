@@ -347,6 +347,22 @@ def node_history(ctx, node_id, range_name="1h"):
     return ctx.store.history(node_id, range_name)
 
 
+def lifecycle_status(ctx):
+    """When each service, container and project was last active, and what is worth archiving."""
+    from lifecycle import Lifecycle, sunset_candidates
+    latest = ctx.store.latest()
+    nodes = Lifecycle(ctx.store).annotate([latest[n] for n in ctx.node_ids if n in latest])
+    rules = ctx.config.lifecycle_rules
+    projects = [{"id": p["id"], "name": p["name"], "status": p["status"], "node": p["node"], "lastActivityAt": p.get("lastActivityAt")}
+                for p in ctx.store.projects()]
+    items = [{"node": n["id"], "kind": kind, "name": item["name"], "state": item.get("state"), "stateSince": item.get("stateSince"),
+              "stateSinceExact": item.get("stateSinceExact"), "lastRunningAt": item.get("lastRunningAt"), "firstSeen": item.get("firstSeen")}
+             for n in nodes for kind, key in (("service", "services"), ("environment", "environments")) for item in n.get(key) or []]
+    return {**rules, "projects": projects, "items": items, "candidates": sunset_candidates(nodes, projects, rules, time.time()),
+            "note": "Times are what the hub observed: firstSeen is when LabMon started tracking, so an older stateSince is unknown "
+                    "when stateSinceExact is false. Archiving a project only changes its status; LabMon never stops a service."}
+
+
 def checks_status(ctx):
     uptime = ctx.store.check_uptime()
     return {"checks": [{"url": url, **result, "uptime": uptime.get(url, {})} for url, result in sorted(ctx.store.latest_checks().items())]}

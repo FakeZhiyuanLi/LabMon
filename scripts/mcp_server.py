@@ -105,6 +105,9 @@ TOOLS = [
           "resolution; 7d, 30d, 90d as hourly averages). Use it to explain trends, e.g. why a node is slow.",
           ops.node_history, {"node_id": {"type": "string"},
                              "range": {"type": "string", "enum": ["1h", "6h", "24h", "7d", "30d", "90d"]}}, ["node_id"]),
+    _tool("lifecycle_status", "Last activity and sunset candidates", "When each project last had activity, and when each "
+          "service and container last changed state or ran, with the quiet and sunset thresholds and the things worth archiving. "
+          "Use it to suggest what to archive; ask the user before changing any project's status.", ops.lifecycle_status),
     _tool("checks_status", "Health checks", "Latest result of each health check with uptime over 24 hours, 7 and 30 days "
           "and certificate days left.", ops.checks_status),
     _tool("alerts_list", "Alerts", "Alerts firing now, waiting to fire, and recently resolved, with the rules in effect.", ops.alerts_list),

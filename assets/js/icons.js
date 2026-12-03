@@ -20,7 +20,7 @@ const PATHS = {
   expand: '<rect x="4" y="4.5" width="16" height="15" rx="2"/><path d="M9.5 4.5v15M13.5 10l2 2-2 2"/>',
 };
 
-export const PAGE_ICONS = { home: "home", nodes: "nodes", services: "services", catalog: "catalog", projects: "projects", tasks: "tasks", activity: "activity", tailnet: "tailnet", layout: "layout" };
+export const PAGE_ICONS = { home: "home", nodes: "nodes", services: "services", catalog: "catalog", projects: "projects", tasks: "tasks", activity: "activity", tailnet: "tailnet", layout: "layout", settings: "settings" };
 
 export function icon(name, { size = 18, label = "" } = {}) {
   const body = PATHS[name] || PATHS.page;

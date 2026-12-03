@@ -7,5 +7,6 @@
   "node_user": "labmon",
   "registry": "nodes.json",
   "collector_port": 61208,
-  "poll_seconds": 15
+  "poll_seconds": 15,
+  "lifecycle": {"quiet_days": 30, "sunset_days": 90}
 }

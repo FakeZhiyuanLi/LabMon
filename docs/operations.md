@@ -56,6 +56,49 @@ labmon alerts test
 The config now holds secrets (topic URLs, bot tokens). Keep it at mode 0600.
 LabMon never logs targets or shows them in the dashboard.
 
+## Settings, health and setup
+
+The **Settings** page (or <kbd>g</kbd> <kbd>m</kbd>) has three tabs:
+
+- **Health:** LabMon checks itself: polls on schedule and how long they take,
+  how many nodes report, database size and free disk, the latest backup, whether
+  alerts have somewhere to go and the last delivery worked, the access policy,
+  the config file's permissions, and registry or SSH key problems.
+- **Configuration:** the poll interval, hourly history retention, the extra
+  health-check hosts, the quiet and sunset thresholds, and every alert rule.
+  People with the `write` role can change these. A save is checked by the same
+  code that reads the config at start, writes the file atomically (mode 0600)
+  after copying the old one to `config.json.bak-<time>` (the newest 10 are
+  kept), applies at once without a restart and is recorded in the activity
+  feed. A save based on an older file (another editor, or a change by hand) is
+  refused. **Send a test** sends a test notification (once every 30 seconds).
+- **Setup:** the commands to connect agents, the registered nodes and how each
+  is reached, and the common commands on the hub.
+
+The access policy, notification targets (they hold secrets), the bind address
+and port, the public endpoint, the SSH key and the paths are shown read-only.
+Change them in the config file on the hub, then `systemctl --user restart
+labmon-hub`; the Health tab says when the file was changed but not applied.
+
+## Last activity and sunsetting
+
+After every poll the hub records, for each service and container, when it
+first saw it, when its state last changed and when it last ran. A time marked
+"+" (for example "for 35d+") began when LabMon started tracking it, so the real
+start is earlier. Projects show their last activity: changes to the project,
+its tasks and its notes.
+
+```json
+"lifecycle": {"quiet_days": 30, "sunset_days": 90}
+```
+
+Projects quiet for `quiet_days` get a Quiet tag. Projects, containers and
+services quiet for `sunset_days` (no activity, or not running) are listed as
+sunset candidates on the Projects page, where a project can be archived. An
+archived project keeps its history and can be restored; LabMon never stops or
+deletes anything on a node. `labmon lifecycle` (MCP: `lifecycle_status`) gives
+the same view to agents.
+
 ## The service catalog
 
 Agents publish catalog cards as proposals. They appear on the Catalog page

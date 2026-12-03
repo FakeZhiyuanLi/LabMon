@@ -289,6 +289,7 @@ class Notifier:
         self.targets, self.sender = tuple(targets), sender
         self.queue = queue.Queue(maxsize=200)
         self.thread = None
+        self.last_delivery = None  # {"at", "ok", "error"} for LabMon's own health page; never the URL or token
 
     def notify(self, event):
         if not self.targets:
@@ -304,11 +305,14 @@ class Notifier:
     def _run(self):
         while True:
             event = self.queue.get()
+            failed = []
             for target in self.targets:
                 try:
                     self.sender(target, event)
                 except Exception as error:  # never log the URL or token
+                    failed.append(f"{target['type']}: {type(error).__name__}")
                     print(f"labmon: alert to {target['type']} failed: {type(error).__name__}", file=sys.stderr, flush=True)
+            self.last_delivery = {"at": time.time(), "ok": not failed, "error": "; ".join(failed)}
 
     def test(self, hub=""):
         """Send a test message to every target now; returns one result per target."""

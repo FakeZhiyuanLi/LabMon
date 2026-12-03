@@ -3,7 +3,7 @@
 import { esc, pct, bytes, rate, ago, uptime, num, isNum, dateTime, temp } from "./format.js";
 import { nodeLevel, NODE_TEXT, serviceLevel, serviceText, nodeIssues, serviceCounts, temperatureLevel } from "./health.js";
 import { prefs, NODE_COLUMNS } from "./prefs.js";
-import { dot, pill, meter, sparkline, empty, sectionHead, linkButtons, projectPill, NO_NODES_HINT, environmentRow, sortEnvironments, envLevel } from "./ui.js";
+import { dot, pill, meter, sparkline, empty, sectionHead, linkButtons, projectPill, NO_NODES_HINT, environmentRow, sortEnvironments, envLevel, lifeNote } from "./ui.js";
 
 export const RANGES = [["1h", "1 hour"], ["6h", "6 hours"], ["24h", "24 hours"], ["7d", "7 days"], ["30d", "30 days"], ["90d", "90 days"]];
 const SERVICE_ORDER = { problem: 0, unknown: 1, ok: 2, idle: 3 };
@@ -113,8 +113,9 @@ function services(node) {
     .map((s) => {
       const level = serviceLevel(s);
       const detail = s.subState && s.subState !== "running" && s.subState !== "readiness" ? s.subState : "";
+      const life = lifeNote(s, level === "ok");
       return (
-        `<li class="svc" title="${esc(s.state + (s.subState ? " / " + s.subState : ""))}">${dot(level)}<span class="svc-name">${esc(s.name)}</span>` +
+        `<li class="svc" title="${esc(s.state + (s.subState ? " / " + s.subState : "") + (life.title ? ". " + life.title : ""))}">${dot(level)}<span class="svc-name">${esc(s.name)}${life.text ? `<small>${esc(life.text)}</small>` : ""}</span>` +
         `<span class="svc-state${level === "problem" ? " text-problem" : ""}">${esc(level === "ok" && detail ? detail : serviceText(s))}</span></li>`
       );
     })

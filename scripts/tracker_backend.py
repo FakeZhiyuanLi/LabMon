@@ -26,6 +26,8 @@ import uuid
 try:
     from alerts import AlertConfig, AlertEngine, describe_targets
     from catalog_store import CatalogStore, summary as catalog_summary
+    from hub_settings import SettingsError, SettingsService
+    from lifecycle import Lifecycle, project_activity, sunset_candidates
     from dashboard_spec import SpecError, describe as describe_widgets
     from dashboard_store import DashboardError, DashboardStore
     from health_checks import CheckRunner, check_hosts, spec_checks
@@ -35,6 +37,8 @@ try:
 except ImportError:  # pragma: no cover - imported as scripts.tracker_backend
     from scripts.alerts import AlertConfig, AlertEngine, describe_targets
     from scripts.catalog_store import CatalogStore, summary as catalog_summary
+    from scripts.hub_settings import SettingsError, SettingsService
+    from scripts.lifecycle import Lifecycle, project_activity, sunset_candidates
     from scripts.dashboard_spec import SpecError, describe as describe_widgets
     from scripts.dashboard_store import DashboardError, DashboardStore
     from scripts.health_checks import CheckRunner, check_hosts, spec_checks
@@ -61,7 +65,7 @@ MAX_CHART_POINTS = 720
 HISTORY_KEYS = ("cpuPercent", "memoryPercent", "diskPercent", "networkRxBytesPerSec", "networkTxBytesPerSec",
                 "temperatureC", "cpuFreqPercent", "throttleEvents", "throttledSeconds")
 SUMMED_KEYS = {"throttleEvents", "throttledSeconds"}  # hourly rollups add these up instead of averaging
-PROJECT_STATUSES = {"planned", "active", "review", "blocked", "paused", "done"}
+PROJECT_STATUSES = {"planned", "active", "review", "blocked", "paused", "done", "archived"}
 TASK_STATUSES = {"todo", "in_progress", "review", "done"}
 PRIORITIES = {"low", "medium", "high", "urgent"}
 PLUGIN_NAMES = ("cpu", "mem", "fs", "network", "load", "uptime", "sensors", "amps")
@@ -132,6 +136,7 @@ class RegistryWatcher:
         self.path = Path(path).expanduser()
         self.tailnet_domain, self.collector_port = tailnet_domain, collector_port
         self.stamp = self._stamp()
+        self.last_error = None
 
     def _stamp(self):
         try:
@@ -147,8 +152,11 @@ class RegistryWatcher:
             return None
         self.stamp = stamp  # a bad file is reported once, not on every poll
         try:
-            return load_node_config(self.path, self.tailnet_domain, self.collector_port)
+            config = load_node_config(self.path, self.tailnet_domain, self.collector_port)
+            self.last_error = None
+            return config
         except Exception as error:  # keep collecting the last good registry
+            self.last_error = f"change ignored, file is invalid: {error}"
             print(f"labmon: registry change ignored, file is invalid: {error}", file=sys.stderr, flush=True)
             return None
 
@@ -361,6 +369,9 @@ class TrackerStore:
         with self.connection() as db:
             projects = [json.loads(row[0]) for row in db.execute("SELECT document FROM projects ORDER BY rowid")]
             tasks = [json.loads(row[0]) for row in db.execute("SELECT document FROM tasks")]
+        with self.connection() as db:
+            noted = dict(db.execute("SELECT project_id, MAX(created_at) FROM activity WHERE project_id IS NOT NULL GROUP BY project_id"))
+        last = project_activity(projects, tasks, noted)
         by_project = {}
         for task in tasks:
             by_project.setdefault(task["projectId"], []).append(task)
@@ -370,6 +381,7 @@ class TrackerStore:
             project["taskCount"] = len(matches)
             project["completedTaskCount"] = done
             project["taskProgress"] = round(done * 100 / len(matches)) if matches else None
+            project["lastActivityAt"] = last.get(project["id"])
         return projects
 
     def tasks(self):
@@ -790,6 +802,7 @@ class ClusterCollector:
         self.before_cycle = None  # called at the start of each poll, e.g. to reload the registry
         self.after_cycle = None  # called after each poll, e.g. to run health checks
         self.samples = {config["id"]: self._new_sample(config) for config in self.node_config}
+        self.last_cycle = None  # {"finishedAt", "seconds", "error"}, for LabMon's own health page
 
     @staticmethod
     def _new_sample(config):
@@ -852,14 +865,16 @@ class ClusterCollector:
     def _run(self):
         while not self.stop_event.is_set():
             started = time.monotonic()
+            error = None
             try:
                 if self.before_cycle:
                     self.before_cycle()
                 self.collect_once()
                 if self.after_cycle:
                     self.after_cycle()
-            except Exception:
-                pass  # A transient storage issue must not kill the HTTP service.
+            except Exception as failure:
+                error = type(failure).__name__  # A transient storage issue must not kill the HTTP service.
+            self.last_cycle = {"finishedAt": self.clock(), "seconds": round(time.monotonic() - started, 2), "error": error}
             self.stop_event.wait(max(1, self.poll_seconds - (time.monotonic() - started)))
 
     def start(self):
@@ -898,7 +913,7 @@ class ClusterCollector:
 class TrackerApp:
     def __init__(self, state_dir, node_config=(), fetcher=None, clock=time.time, poll_seconds=POLL_SECONDS, hub_node=None, watcher=None,
                  tailnet_domain="", extra_check_hosts=(), prober=None, history_days=DEFAULT_HISTORY_DAYS,
-                 alerts=None, tailnet=None, notifier=None, ssh_reader=None, ssh_key=None):
+                 alerts=None, tailnet=None, notifier=None, ssh_reader=None, ssh_key=None, lifecycle=None):
         self.clock = clock
         self.poll_seconds = poll_seconds
         self.node_config = tuple(node_config)
@@ -912,6 +927,9 @@ class TrackerApp:
         self.after_poll.append(self.run_alerts)
         self.dashboard = DashboardStore(self.store)
         self.catalog = CatalogStore(self.store)
+        self.lifecycle = Lifecycle(self.store, clock)
+        self.lifecycle_rules = dict(lifecycle or {"quiet_days": 30, "sunset_days": 90})
+        self.after_poll.append(self.record_lifecycle)
         self.default_fetcher = fetcher is None
         fetcher = fetcher or functools.partial(fetch_glances, node_config=self.node_config)
         self.ssh_reader = ssh_reader or SshReader(state_dir, ssh_key or DEFAULT_SSH_KEY)
@@ -923,6 +941,29 @@ class TrackerApp:
         self.tailnet_domain, self.extra_check_hosts = tailnet_domain, tuple(extra_check_hosts)
         self.checks = CheckRunner(self._check_hosts(), **({"prober": prober} if prober else {}), clock=clock)
         self.collector.after_cycle = self.run_checks
+        self.settings = None  # a SettingsService when the hub runs from a config file
+
+    def apply_settings(self, config):
+        """Use new editable settings at once (poll interval, history, check hosts, alert rules)."""
+        self.poll_seconds = self.collector.poll_seconds = config.poll_seconds
+        self.store.history_days = config.history_days
+        self.extra_check_hosts = tuple(config.check_hosts)
+        self.checks.allowed_hosts = self._check_hosts()
+        alerts = AlertConfig(config.alerts.enabled, dict(config.alerts.rules), config.alerts.repeat_hours, self.alert_config.targets)
+        self.alert_config = self.alerts.config = alerts
+        self.lifecycle_rules = config.lifecycle_rules
+
+    def record_activity(self, text):
+        with self.store.connection(True) as db:
+            self.store._activity(db, None, "settings", clean_text(text, 2000))
+
+    def settings_call(self, call, *args, **kwargs):
+        if self.settings is None:
+            raise APIError(404, "settings_unavailable", "This hub runs without a config file, so its settings cannot be shown")
+        try:
+            return getattr(self.settings, call)(*args, **kwargs)
+        except SettingsError as error:
+            raise APIError(error.status, error.code, error.message, error.current)
 
     def _check_hosts(self):
         return check_hosts(self.node_config, self.tailnet_domain, self.extra_check_hosts)
@@ -940,6 +981,16 @@ class TrackerApp:
             except Exception as error:  # one failing step must not stop collection
                 print(f"labmon: {getattr(step, '__name__', 'after-poll step')} failed: {type(error).__name__}", file=sys.stderr, flush=True)
         return results
+
+    def record_lifecycle(self):
+        return self.lifecycle.record(self.collector.snapshot(), self.clock())
+
+    def nodes_view(self):
+        """The snapshot with each service's and container's first-seen, state-since and last-running times."""
+        return self.lifecycle.annotate(self.collector.snapshot())
+
+    def lifecycle_view(self, nodes, projects):
+        return {**self.lifecycle_rules, "candidates": sunset_candidates(nodes, projects, self.lifecycle_rules, self.clock())}
 
     def run_alerts(self):
         devices = self.tailnet.devices() if self.tailnet else []
@@ -980,16 +1031,19 @@ class TrackerApp:
         self.checks.allowed_hosts = self._check_hosts()
 
     def overview(self):
-        nodes = self.collector.snapshot()
+        nodes = self.nodes_view()
+        projects = self.store.projects()
         return {
             "generatedAt": iso(self.clock()), "nodes": nodes,
             "links": [{"source": self.collector_source, "target": node["id"], "kind": "collector", "status": node["status"], "latencyMs": node["latencyMs"], "checkedAt": node["checkedAt"]} for node in nodes],
-            "projects": self.store.projects(), "tasks": self.store.tasks(), "activity": self.store.activity(),
+            "projects": projects, "tasks": self.store.tasks(), "activity": self.store.activity(),
+            "lifecycle": self.lifecycle_view(nodes, projects),
             "sources": [{"node": node["id"], "url": node["source"]["url"], "status": node["status"], "checkedAt": node["checkedAt"], "lastSuccess": node["lastSuccess"], "servicesCheckedAt": node.get("servicesCheckedAt")} for node in nodes],
             "pollSeconds": self.poll_seconds, "staleAfterSeconds": STALE_SECONDS,
             "dashboard": self.dashboard.current(),
             "checks": self.checks_view(),
             "catalog": self.catalog_view(full=False),
+            "hub": self.settings.summary() if self.settings else None,
             "alerts": self.alerts.store.listing(limit=10),
             "tailnet": self.tailnet.view(refresh=False) if self.tailnet else None,
         }
@@ -1056,6 +1110,10 @@ class TrackerApp:
                 return 201, {"note": self.store.add_note(body)}
             if path == "/api/dashboard/proposals":
                 return 201, self.propose_layout(body, author=author)
+            if path == "/api/settings/test-notification":
+                return 200, self.settings_call("test_notification")
+        if method == "PATCH" and path == "/api/settings":
+            return 200, self.settings_call("update", body, author=author)
         match = re.fullmatch(r"/api/(projects|tasks)/([a-zA-Z0-9_-]{1,80})", path)
         if match and method == "PATCH":
             kind = "project" if match[1] == "projects" else "task"

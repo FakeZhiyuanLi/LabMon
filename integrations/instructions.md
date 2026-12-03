@@ -58,3 +58,10 @@ one-line note. Never put a credential in a card; say where it is kept. The
 card waits for the user: give them the `approve` command from the result
 (`labmon catalog approve <id>`, run on the hub). When a service is shut down,
 call `service_retire`.
+
+## Last activity
+
+`lifecycle_status` (CLI: `labmon lifecycle`) lists when each project last had
+activity and when each service and container last changed state or ran, with
+the sunset candidates. Suggest archiving; change a project's status only when
+the user agrees. LabMon never stops anything on a node.
