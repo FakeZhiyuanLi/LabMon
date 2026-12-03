@@ -27,9 +27,11 @@ import time
 try:
     from alerts import BOOLEAN_RULES, DEFAULT_RULES, RULE_LIMITS, describe_targets
     from labmon_config import MAX_CHECK_HOSTS, ConfigError, parse_config
+    from labmon_version import version
 except ImportError:  # pragma: no cover - imported as scripts.hub_settings
     from scripts.alerts import BOOLEAN_RULES, DEFAULT_RULES, RULE_LIMITS, describe_targets
     from scripts.labmon_config import MAX_CHECK_HOSTS, ConfigError, parse_config
+    from scripts.labmon_version import version
 
 ROOT = Path(__file__).resolve().parent.parent
 KEEP_BACKUPS = 10
@@ -331,6 +333,7 @@ class SettingsService:
         return {
             "level": level, "checks": checks,
             "release": revision_file.read_text().strip() if revision_file.exists() else "development",
+            "version": version(),
             "startedAt": _iso(self.started_at), "uptimeSeconds": round(now - self.started_at),
             "python": platform.python_version(), "platform": f"{platform.system()} {platform.machine()}",
             "pollSeconds": poll, "lastPoll": {"at": _iso(cycle["finishedAt"]), "seconds": cycle["seconds"]} if cycle else None,

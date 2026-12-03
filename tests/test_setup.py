@@ -1,0 +1,116 @@
+"""labmon setup: the compatibility check agents run first, and the SSH probe."""
+import contextlib
+import io
+import json
+import subprocess
+import unittest
+from unittest.mock import patch
+
+import support  # noqa: F401  (import paths)
+
+import labmon
+import labmon_setup
+
+STATUS = {
+    "BackendState": "Running", "MagicDNSSuffix": "example-tailnet.ts.net",
+    "Self": {"HostName": "hub", "DNSName": "hub.example-tailnet.ts.net.", "OS": "linux", "TailscaleIPs": ["192.0.2.1"], "Online": True},
+    "Peer": {
+        "a": {"HostName": "nas", "DNSName": "nas.example-tailnet.ts.net.", "OS": "linux", "Online": True, "TailscaleIPs": ["192.0.2.2"]},
+        "b": {"HostName": "studio", "DNSName": "studio.example-tailnet.ts.net.", "OS": "macOS", "Online": False},
+        "c": {"HostName": "phone", "DNSName": "phone.example-tailnet.ts.net.", "OS": "iOS", "Online": True},
+        "d": {"HostName": "desktop", "DNSName": "desktop.example-tailnet.ts.net.", "OS": "windows", "Online": True},
+        "e": {"HostName": "jetkvm-1", "DNSName": "jetkvm-1.example-tailnet.ts.net.", "OS": "linux", "Online": True},
+    },
+}
+
+
+class DeviceTests(unittest.TestCase):
+    def test_devices_are_classified_with_reasons(self):
+        with patch.object(labmon_setup, "registered_nodes", return_value={"nas"}):
+            result = labmon_setup.check(status=STATUS, run_checks=False)
+        by_name = {d["name"]: d for d in result["devices"]}
+        self.assertEqual(result["devices"][0]["name"], "hub")  # this machine first
+        self.assertTrue(by_name["studio"]["supported"])
+        self.assertIn("offline", by_name["studio"]["note"])
+        self.assertFalse(by_name["phone"]["supported"])
+        self.assertIn("Windows", by_name["desktop"]["note"])
+        self.assertTrue(by_name["jetkvm-1"]["appliance"])
+        self.assertTrue(by_name["nas"]["monitored"])
+        question = next(q for q in result["questions"] if q["id"] == "nodes")
+        self.assertEqual(sorted(question["options"]), ["hub", "jetkvm-1", "studio"])  # not the monitored nas, not phone or desktop
+
+    def test_verdicts(self):
+        report = labmon_setup.Report()
+        report.add("a", "ok", "fine")
+        self.assertEqual(report.verdict(), "compatible")
+        report.add("b", "warn", "hmm")
+        self.assertEqual(report.verdict(), "compatible_with_warnings")
+        report.add("c", "blocker", "no")
+        self.assertEqual(report.verdict(), "incompatible")
+
+
+class HubCheckTests(unittest.TestCase):
+    def test_unsupported_system_and_missing_tailscale_block(self):
+        report = labmon_setup.Report()
+        with patch.object(labmon_setup.platform, "system", return_value="Windows"):
+            labmon_setup.check_system(report)
+        with patch.object(labmon_setup, "tailscale_binary", return_value=None):
+            self.assertIsNone(labmon_setup.check_tailscale(report))
+        blockers = [c["id"] for c in report.checks if c["level"] == "blocker"]
+        self.assertEqual(blockers, ["system", "tailscale"])
+        self.assertTrue(all(c.get("fix") for c in report.checks if c["level"] == "blocker"))
+
+    def test_logged_out_tailscale_and_tagged_hubs(self):
+        def fake(document):
+            return lambda argv, timeout=10: subprocess.CompletedProcess(argv, 0, json.dumps(document), "")
+        report = labmon_setup.Report()
+        with patch.object(labmon_setup, "tailscale_binary", return_value="/usr/bin/tailscale"), \
+             patch.object(labmon_setup, "run", fake({"BackendState": "NeedsLogin"})):
+            labmon_setup.check_tailscale(report)
+        self.assertEqual(report.verdict(), "incompatible")
+        report = labmon_setup.Report()
+        tagged = {**STATUS, "Self": {**STATUS["Self"], "Tags": ["tag:server"]}}
+        with patch.object(labmon_setup, "tailscale_binary", return_value="/usr/bin/tailscale"), patch.object(labmon_setup, "run", fake(tagged)):
+            labmon_setup.check_tailscale(report)
+        self.assertEqual(report.verdict(), "compatible_with_warnings")
+        self.assertEqual(report.questions[0]["id"], "owner-login")
+
+    def test_the_cli_runs_before_labmon_is_configured(self):
+        out = io.StringIO()
+        with patch.object(labmon_setup, "check", return_value={"verdict": "incompatible", "checks": [], "devices": [], "questions": [], "next": "Stop."}), \
+             contextlib.redirect_stdout(out):
+            code = labmon.main(["setup", "check", "--json"])
+        self.assertEqual((code, json.loads(out.getvalue())["verdict"]), (2, "incompatible"))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(labmon.main(["--version"]), 0)
+        self.assertRegex(out.getvalue(), r"^labmon \d+\.\d+\.\d+")
+
+
+class SshCheckTests(unittest.TestCase):
+    def runner(self, code, stdout="", stderr=""):
+        return lambda argv, **kw: subprocess.CompletedProcess(argv, code, stdout, stderr)
+
+    def test_a_compatible_machine(self):
+        info = {"system": "Linux", "release": "6.1", "machine": "aarch64", "python": "3.11.2", "proc": True, "busybox": False,
+                "init": "openrc", "containers": ["docker"], "free": 10 ** 10}
+        result = labmon_setup.ssh_check("pi@pi.lan", runner=self.runner(0, json.dumps(info) + "\n"))
+        self.assertEqual(result["verdict"], "compatible")
+        self.assertIn("ssh-add", result["next"])
+
+    def test_problems_are_explained(self):
+        cases = [(255, "Host key verification failed.", "host-key"), (255, "Permission denied (publickey).", "ssh"),
+                 (127, "bash: python3: command not found", "python"), (255, "ssh: connect to host x port 22: No route to host", "ssh")]
+        for code, stderr, ident in cases:
+            with self.subTest(ident=ident):
+                result = labmon_setup.ssh_check("u@host", runner=self.runner(code, "", stderr))
+                self.assertEqual((result["verdict"], result["checks"][0]["id"]), ("incompatible", ident))
+        self.assertEqual(labmon_setup.ssh_check("host-alias")["verdict"], "incompatible")  # needs user@host
+        old = {"system": "Linux", "release": "3.10", "machine": "x86_64", "python": "3.6.8", "proc": True, "busybox": True, "init": "sysv"}
+        self.assertEqual(labmon_setup.ssh_check("u@old", runner=self.runner(0, json.dumps(old)))["verdict"], "incompatible")
+        bsd = {"system": "FreeBSD", "python": "3.11.0", "proc": False}
+        self.assertEqual(labmon_setup.ssh_check("u@bsd", runner=self.runner(0, json.dumps(bsd)))["verdict"], "incompatible")
+
+
+if __name__ == "__main__":
+    unittest.main()

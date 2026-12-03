@@ -12,6 +12,8 @@ registry only after the operator types the node id to confirm.
   bundle  <id> --role TEXT [--runtime ...] [--ssh-target ...] [--ttl-hours N]
   deliver <id>            copy and unpack the bundle over existing SSH
   enroll  <id> [--yes]    pull manifest, verify, confirm, add to the registry
+  enroll  <id> --check    verify only and print the summary to approve (for agents: show it to the owner,
+                          then run "enroll <id> --yes" only after they approve)
 
 Nodes without Tailscale (any Linux machine you can SSH to):
 
@@ -344,7 +346,7 @@ def observe_node(pending, config):
     return manifest, peer, known, collector
 
 
-def enroll(node_id, *, config, assume_yes=False, reader=prompt_stderr, observe=None):
+def enroll(node_id, *, config, assume_yes=False, reader=prompt_stderr, observe=None, check_only=False):
     """``observe`` lets tests replace the network observations."""
     node_id = safe_node_id(node_id)
     pending = load_pending(config.state_dir, node_id)
@@ -353,6 +355,9 @@ def enroll(node_id, *, config, assume_yes=False, reader=prompt_stderr, observe=N
     checks, problems = verify(pending, manifest, peer=peer, known_prints=known, collector_ok=collector)
     if problems:
         return {"ok": False, "node": node_id, "blocked": "verification-failed", "problems": problems, "checks": checks}
+    if check_only:  # nothing is written; the owner reads this and decides
+        return {"ok": True, "node": node_id, "checked": True, "summary": format_summary(pending, manifest, checks).splitlines(),
+                "checks": checks, "next": f"Show this summary to the owner. Only if they approve, run: enroll {node_id} --yes"}
     if not confirm(node_id, format_summary(pending, manifest, checks), assume_yes=assume_yes, reader=reader):
         return {"ok": False, "node": node_id, "blocked": "not-approved", "checks": checks}
     candidate = registry_with_node(registry, registry_entry(pending, manifest))
@@ -412,7 +417,8 @@ def parser():
     d.add_argument("node")
     e = sub.add_parser("enroll", help="Verify the node's manifest and, after approval, register it")
     e.add_argument("node")
-    e.add_argument("--yes", action="store_true", help="Skip the typed confirmation")
+    e.add_argument("--yes", action="store_true", help="Skip the typed confirmation (only after the owner approved the summary)")
+    e.add_argument("--check", action="store_true", help="Verify and print the summary without registering anything")
     s = sub.add_parser("ssh-add", help="Add a node the hub reaches over SSH (no Tailscale needed)")
     s.add_argument("node")
     s.add_argument("--target", required=True, help="user@host; the host must already be in your ~/.ssh/known_hosts")
@@ -440,7 +446,7 @@ def main(argv=None):
         elif args.action == "ssh-remove":
             result = ssh_remove_command(args, config)
         else:
-            result = enroll(args.node, config=config, assume_yes=args.yes)
+            result = enroll(args.node, config=config, assume_yes=args.yes, check_only=args.check)
     except (EnrollError, RegistryError, ConfigError) as error:
         result = {"ok": False, "error": str(error)}
     print(json.dumps(result, indent=2))

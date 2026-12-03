@@ -1,0 +1,361 @@
+#!/usr/bin/env python3
+"""Can LabMon run here, and what can it monitor? The first thing an agent runs when setting up LabMon.
+
+    labmon setup check [--json]            this machine as the hub, and every device on its tailnet
+    labmon setup ssh-check USER@HOST [--port N] [--json]
+                                           a machine without Tailscale, over your own SSH access
+
+``check`` changes nothing. It reports a verdict (compatible, compatible with
+warnings, or incompatible), every check with a fix, each tailnet device with
+whether and how LabMon can monitor it, and the questions to ask the owner
+before installing. ``ssh-check`` connects once with your SSH settings
+(BatchMode, strict host-key checking: the host must already be in
+known_hosts) and runs a small read-only probe with Python. SETUP.md explains
+how an agent uses both. Standard library only, Python 3.9+.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import shutil
+import socket
+import subprocess
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from labmon_config import tailscale_binary  # noqa: E402
+
+MIN_PYTHON = (3, 9)
+PORT = 8187
+MIN_FREE_BYTES = 1024 ** 3
+SUPPORTED_SYSTEMS = {"linux": "Linux", "macos": "macOS"}
+DEVICE_NOTES = {
+    "windows": "Windows is not supported as a node yet. You can still watch its services with a health check (http or tcp) on the dashboard.",
+    "ios": "A phone or tablet, not a server. It appears on the Tailnet page, with its key expiry.",
+    "android": "A phone or tablet, not a server. It appears on the Tailnet page, with its key expiry.",
+    "tvos": "A TV box, not a server. It appears on the Tailnet page.",
+    "freebsd": "BSD is not supported yet. It appears on the Tailnet page.",
+    "openbsd": "BSD is not supported yet. It appears on the Tailnet page.",
+}
+TAILSCALE_DOWNLOAD = "https://tailscale.com/download"
+# Names that usually mean an appliance (a KVM, router, camera...): Linux inside, but no Python or Glances to install.
+APPLIANCE = re.compile(r"(kvm|router|gateway|unifi|udm|opnsense|pfsense|openwrt|nvr|camera|cam-|printer|switch|ap-)", re.I)
+
+
+def run(argv, timeout=10):
+    try:
+        return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
+class Report:
+    def __init__(self):
+        self.checks, self.questions = [], []
+
+    def add(self, ident, level, message, fix=""):
+        """level: ok, info, warn (works, but read this) or blocker (LabMon cannot be set up until it is fixed)."""
+        self.checks.append({"id": ident, "level": level, "message": message, **({"fix": fix} if fix else {})})
+
+    def ask(self, ident, question, why, options=None):
+        self.questions.append({"id": ident, "question": question, "why": why, **({"options": options} if options else {})})
+
+    def verdict(self):
+        levels = {c["level"] for c in self.checks}
+        return "incompatible" if "blocker" in levels else "compatible_with_warnings" if "warn" in levels else "compatible"
+
+
+# ---- the hub --------------------------------------------------------------------------------
+
+def check_system(report):
+    system = platform.system()
+    if system == "Linux":
+        release = platform.release()
+        if "microsoft" in release.lower():
+            report.add("system", "warn", "Linux under WSL on Windows.",
+                       "It works while Windows is on and WSL runs, with Tailscale installed inside WSL. A small always-on Linux "
+                       "machine or a Mac is a better hub.")
+        else:
+            report.add("system", "ok", f"Linux {release} ({platform.machine()}).")
+    elif system == "Darwin":
+        report.add("system", "ok", f"macOS {platform.mac_ver()[0]} ({platform.machine()}).")
+        report.add("macos-login", "info", "On macOS the hub runs while you are logged in (it is a LaunchAgent).",
+                   "Keep this Mac logged in, or choose an always-on Linux machine as the hub.")
+    else:
+        report.add("system", "blocker", f"{system} cannot run the LabMon hub; it needs Linux or macOS.",
+                   "Run the hub on a Linux machine (a Raspberry Pi is enough) or a Mac on the same tailnet.")
+    if sys.version_info[:2] < MIN_PYTHON:
+        report.add("python", "blocker", f"Python {platform.python_version()} is too old; LabMon needs 3.9 or newer.",
+                   "Install a newer python3 (the system package, Homebrew, or python.org) and run this again with it.")
+    else:
+        report.add("python", "ok", f"Python {platform.python_version()} at {sys.executable}.")
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        report.add("user", "warn", "Running as root.", "Install LabMon as your normal user; it needs no root.")
+
+
+def check_tailscale(report):
+    """Returns the parsed ``tailscale status --json`` or None."""
+    binary = tailscale_binary()
+    if not binary:
+        report.add("tailscale", "blocker", "Tailscale is not installed on this machine.",
+                   f"Install Tailscale ({TAILSCALE_DOWNLOAD}), log in, and run this again. LabMon serves the dashboard on the "
+                   "tailnet and uses Tailscale to know who is asking.")
+        return None
+    result = run([binary, "status", "--json"])
+    try:
+        status = json.loads(result.stdout) if result and result.stdout.strip() else None
+    except ValueError:
+        status = None
+    if not isinstance(status, dict):
+        report.add("tailscale", "blocker", "Tailscale is installed but did not answer.", "Start Tailscale (open the app or run "
+                   "`sudo systemctl start tailscaled`), log in, and run this again.")
+        return None
+    if status.get("BackendState") != "Running":
+        report.add("tailscale", "blocker", f"Tailscale is not connected (state: {status.get('BackendState')}).",
+                   "Run `tailscale up` (or open the Tailscale app) and log in, then run this again.")
+        return status
+    me = status.get("Self") or {}
+    report.add("tailscale", "ok", f"Tailscale is connected as {str(me.get('DNSName', '')).rstrip('.') or me.get('HostName')}.")
+    if not status.get("MagicDNSSuffix") or not str(me.get("DNSName") or "").rstrip("."):
+        report.add("magicdns", "warn", "MagicDNS looks off, so devices have no tailnet names.",
+                   "Turn on MagicDNS in the Tailscale admin console (DNS page). Otherwise the config must be written by hand "
+                   "and the dashboard opened by IP address.")
+    if me.get("Tags"):
+        report.add("tagged", "warn", "This machine is a tagged device, so the installer cannot tell whose it is.",
+                   "Name the owner's Tailscale login for the access policy (the question below).")
+        report.ask("owner-login", "Which Tailscale login (user@example.com) should be allowed to change LabMon?",
+                   "This hub is a tagged device, so the installer cannot fill in its owner.")
+    return status
+
+
+def check_service_manager(report):
+    system = platform.system()
+    if system == "Darwin":
+        report.add("service-manager", "ok", "launchd is available; the hub becomes a LaunchAgent.")
+        return
+    if system != "Linux":
+        return
+    systemctl = shutil.which("systemctl")
+    user_ok = systemctl and (run([systemctl, "--user", "show-environment"]) or subprocess.CompletedProcess([], 1)).returncode == 0
+    if user_ok:
+        report.add("service-manager", "ok", "systemd user services are available; the hub becomes a user service.")
+        loginctl = shutil.which("loginctl")
+        linger = run([loginctl, "show-user", os.environ.get("USER", ""), "--property=Linger"]) if loginctl else None
+        if linger and "Linger=no" in (linger.stdout or ""):
+            report.add("linger", "info", "Lingering is off, so the hub would stop when you log out.",
+                       'Run `loginctl enable-linger "$(id -un)"` (no sudo needed on most systems).')
+    else:
+        report.add("service-manager", "warn", "No systemd user session (common in containers and on Alpine or Void).",
+                   "The installer cannot create a service here. Run `python3 scripts/serve.py` under your own supervisor "
+                   "(OpenRC, runit, s6, tmux), or choose another machine as the hub.")
+
+
+def check_port_and_install(report, status):
+    config = Path("~/.config/labmon/config.json").expanduser()
+    if config.exists():
+        report.add("existing", "info", f"LabMon is already set up here ({config}).",
+                   "Treat this as an update: pull the new code and re-run deploy/install-hub.sh; it keeps the config.")
+    address = ((status or {}).get("Self") or {}).get("TailscaleIPs", ["127.0.0.1"])[0] if status else "127.0.0.1"
+    if ":" in address:
+        address = "127.0.0.1"
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            probe.bind((address, PORT))
+        report.add("port", "ok", f"Port {PORT} is free.")
+    except OSError:
+        level = "info" if config.exists() else "warn"
+        report.add("port", level, f"Port {PORT} is already in use on {address}.",
+                   "If it is LabMon, this is an update. Otherwise set another \"port\" in the config before starting the hub.")
+    state = Path("~/.local/state").expanduser()
+    target = state if state.exists() else Path.home()
+    free = shutil.disk_usage(target).free
+    if free < MIN_FREE_BYTES:
+        report.add("disk", "warn", f"Only {free // 1024 ** 2} MB free in {target}.", "LabMon keeps up to a few hundred MB of history; free some space.")
+    else:
+        report.add("disk", "ok", f"{free // 1024 ** 3} GB free for LabMon's data.")
+    for tool, why in (("ssh", "adding nodes"), ("ssh-keygen", "the hub's monitoring key for SSH nodes"), ("git", "updates")):
+        if not shutil.which(tool):
+            report.add(tool, "warn" if tool != "git" else "info", f"{tool} is not installed; it is needed for {why}.", f"Install {tool}.")
+
+
+# ---- what can be monitored ---------------------------------------------------------------------
+
+def registered_nodes():
+    """Names LabMon already monitors here (from an existing registry), if any."""
+    try:
+        document = json.loads(Path("~/.config/labmon/nodes.json").expanduser().read_text())
+    except (OSError, ValueError):
+        return set()
+    return {str(n.get(k)).lower() for n in document.get("nodes", []) if isinstance(n, dict) for k in ("id", "hostname") if n.get(k)}
+
+
+def classify(peer, is_self=False, monitored=frozenset()):
+    os_name = str(peer.get("OS") or "").strip()
+    key = os_name.lower()
+    name = str(peer.get("DNSName") or "").rstrip(".").split(".")[0] or str(peer.get("HostName") or "?")
+    device = {"name": name, "hostname": peer.get("HostName"), "os": os_name or "unknown", "online": bool(peer.get("Online")) or is_self,
+              "address": (peer.get("TailscaleIPs") or [None])[0], "tags": peer.get("Tags") or [], "self": is_self}
+    if key in ("linux", "macos"):
+        device.update(supported=True, how="tailscale",
+                      note=("This machine: also the hub. Enroll it as a node to see its own vitals." if is_self else
+                            f"{SUPPORTED_SYSTEMS[key]}: enroll it as a Tailscale node (Glances bound to its tailnet address)."))
+        if not device["online"]:
+            device["note"] += " It is offline now, so enrollment must wait until it is on."
+        if APPLIANCE.search(f"{name} {peer.get('HostName') or ''}"):
+            device.update(appliance=True)
+            device["note"] += " Its name suggests an appliance (KVM, router, camera...), which usually cannot run Python: ask before trying."
+    else:
+        device.update(supported=False, how=None, note=DEVICE_NOTES.get(key, f"{os_name or 'This system'} is not supported as a node."))
+    device["monitored"] = name.lower() in monitored or str(peer.get("HostName") or "").lower() in monitored
+    if device["monitored"]:
+        device["note"] = "Already monitored by LabMon here."
+    return device
+
+
+def devices(status):
+    if not status or status.get("BackendState") != "Running":
+        return []
+    monitored = registered_nodes()
+    found = [classify(status.get("Self") or {}, is_self=True, monitored=monitored)]
+    found += [classify(peer, monitored=monitored) for peer in (status.get("Peer") or {}).values()]
+    return sorted(found, key=lambda d: (not d["self"], not d["supported"], d["name"]))
+
+
+def check(status=None, run_checks=True):
+    report = Report()
+    if run_checks:
+        check_system(report)
+        status = check_tailscale(report)
+        check_service_manager(report)
+        check_port_and_install(report, status)
+    found = devices(status)
+    supported = [d for d in found if d["supported"] and not d["monitored"]]
+    if supported:
+        report.ask("nodes", "Which of these machines should LabMon monitor?", "Each one is enrolled with your approval; "
+                   "nothing is installed on a machine you do not pick.", [d["name"] for d in supported])
+    report.ask("ssh-nodes", "Are there machines without Tailscale (a VPS, a NAS, a Raspberry Pi on your LAN) to add over SSH?",
+               "They need Linux or macOS with Python 3.9+, and your SSH access once. `labmon setup ssh-check USER@HOST` checks one.")
+    report.ask("alerts", "Do you want alerts on your phone? LabMon can send them with ntfy, a webhook or Telegram.",
+               "Alerts appear on the dashboard either way. A target holds a secret (a topic URL or token); it goes only into the "
+               "config file on the hub.", ["ntfy", "webhook", "Telegram", "Not now"])
+    report.ask("viewers", "Should anyone besides you see or change the dashboard?", "By default only your Tailscale login can "
+               "change things. Others can be given read, propose or write access.")
+    return {"verdict": report.verdict(), "role": "hub", "checks": report.checks, "devices": found, "questions": report.questions,
+            "next": {"compatible": "Ask the questions, then run deploy/install-hub.sh (SETUP.md, step 3).",
+                     "compatible_with_warnings": "Tell the owner about each warning, ask the questions, then install (SETUP.md, step 3).",
+                     "incompatible": "Stop. Tell the owner what is blocking and the fix for each; install nothing."}[report.verdict()]}
+
+
+# ---- a machine over SSH ----------------------------------------------------------------------------
+
+PROBE = r'''
+import json, os, platform, shutil, sys
+info = {"system": platform.system(), "release": platform.release(), "machine": platform.machine(),
+        "python": platform.python_version(), "proc": os.path.exists("/proc/stat"), "user": os.environ.get("USER") or "",
+        "busybox": os.path.realpath(shutil.which("sh") or "/bin/sh").endswith("busybox"),
+        "init": "systemd" if os.path.isdir("/run/systemd/system") else "openrc" if shutil.which("rc-service") else
+                "runit" if shutil.which("sv") else "launchd" if platform.system() == "Darwin" else "unknown",
+        "containers": [t for t in ("docker", "podman", "incus") if shutil.which(t)],
+        "free": shutil.disk_usage(os.path.expanduser("~")).free}
+print(json.dumps(info))
+'''
+
+
+def evaluate_remote(info):
+    report = Report()
+    system = info.get("system")
+    if system not in ("Linux", "Darwin"):
+        report.add("system", "blocker", f"{system} is not supported as a node; LabMon reads Linux and macOS.")
+    elif system == "Linux" and not info.get("proc"):
+        report.add("system", "blocker", "This Linux has no /proc, which the reader needs.")
+    else:
+        report.add("system", "ok", f"{'macOS' if system == 'Darwin' else 'Linux'} {info.get('release')} ({info.get('machine')}).")
+    version = tuple(int(x) for x in re.findall(r"\d+", info.get("python") or "0")[:2]) or (0,)
+    if version < MIN_PYTHON:
+        report.add("python", "blocker", f"Python {info.get('python')} is too old; the reader needs 3.9+.", "Install python3 3.9 or newer there.")
+    else:
+        report.add("python", "ok", f"Python {info.get('python')}.")
+    if info.get("busybox"):
+        report.add("busybox", "info", "A BusyBox system: readings work; `who` and `last` may be missing, so logins may not show.")
+    report.add("services", "info", f"Services can come from {info.get('init')}" + (f"; containers from {', '.join(info['containers'])}" if info.get("containers") else "") + ".")
+    if system == "Darwin":
+        report.add("remote-login", "info", "macOS: Remote Login must stay on for the hub to read it.")
+    return report
+
+
+def ssh_check(target, port=22, runner=subprocess.run):
+    if not re.fullmatch(r"[A-Za-z0-9._-]{1,64}@[A-Za-z0-9.-]{1,253}", target or ""):
+        return {"verdict": "incompatible", "role": "ssh-node", "target": target, "checks": [
+            {"id": "target", "level": "blocker", "message": "Give the target as user@host (no SSH aliases)."}]}
+    argv = ["ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=8", "-p", str(port), target,
+            "python3 -"]
+    try:
+        result = runner(argv, input=PROBE, capture_output=True, text=True, timeout=30, check=False)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        result = subprocess.CompletedProcess(argv, 255, "", str(error))
+    report = Report()
+    if result.returncode != 0:
+        error = (result.stderr or "").strip().splitlines()[-1:] or [""]
+        if "Host key verification failed" in result.stderr or "No ED25519 host key" in result.stderr or "host key" in result.stderr.lower():
+            report.add("host-key", "blocker", f"{target}'s host key is not known yet.",
+                       f"Connect once yourself (`ssh -p {port} {target}`), compare the fingerprint with the machine, accept it, then run this again.")
+        elif "Permission denied" in result.stderr:
+            report.add("ssh", "blocker", f"Your SSH key is not accepted by {target}.", "Set up key-based SSH access for that user first.")
+        elif result.returncode == 127 or "python3: command not found" in result.stderr or "not found" in error[0]:
+            report.add("python", "blocker", f"{target} has no python3.", "Install python3 (3.9+) there; the reader needs it.")
+        else:
+            report.add("ssh", "blocker", f"Could not connect to {target}: {error[0][:200]}", "Check the address, the port and that SSH runs there.")
+        return {"verdict": "incompatible", "role": "ssh-node", "target": target, "checks": report.checks}
+    try:
+        info = json.loads(result.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        return {"verdict": "incompatible", "role": "ssh-node", "target": target, "checks": [
+            {"id": "probe", "level": "blocker", "message": "The machine answered, but not with the probe's result."}]}
+    report = evaluate_remote(info)
+    return {"verdict": report.verdict(), "role": "ssh-node", "target": target, "machine": info, "checks": report.checks,
+            "next": f"python3 scripts/node_enroll.py ssh-add <id> --target {target} --role \"...\"" if report.verdict() != "incompatible" else
+                    "Stop. Tell the owner what is blocking."}
+
+
+# ---- output ------------------------------------------------------------------------------------------
+
+SYMBOL = {"ok": "ok", "info": "note", "warn": "WARN", "blocker": "BLOCKER"}
+
+
+def text(result):
+    lines = [f"Verdict: {result['verdict'].replace('_', ' ')}"]
+    for c in result.get("checks", []):
+        lines.append(f"  [{SYMBOL[c['level']]:>7}] {c['message']}" + (f"\n            fix: {c['fix']}" if c.get("fix") else ""))
+    if result.get("devices"):
+        lines.append("Devices on the tailnet:")
+        for d in result["devices"]:
+            lines.append(f"  {'yes' if d['supported'] else 'no ':>3}  {d['name']:<20} {d['os']:<8} {'online ' if d['online'] else 'offline'}  {d['note']}")
+    if result.get("questions"):
+        lines.append("Ask the owner:")
+        lines += [f"  - {q['question']}" for q in result["questions"]]
+    if result.get("next"):
+        lines.append(f"Next: {result['next']}")
+    return "\n".join(lines)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="labmon setup", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest="command", required=True)
+    c = sub.add_parser("check", help="this machine as the hub, and every tailnet device")
+    c.add_argument("--json", action="store_true")
+    s = sub.add_parser("ssh-check", help="a machine without Tailscale, over your SSH access")
+    s.add_argument("target", help="user@host")
+    s.add_argument("--port", type=int, default=22)
+    s.add_argument("--json", action="store_true")
+    args = parser.parse_args(argv)
+    result = check() if args.command == "check" else ssh_check(args.target, args.port)
+    print(json.dumps(result, indent=2) if args.json else text(result))
+    return 2 if result["verdict"] == "incompatible" else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

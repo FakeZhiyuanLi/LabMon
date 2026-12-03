@@ -58,9 +58,37 @@ its data in SQLite. Each node runs [Glances](https://github.com/nicolargo/glance
 plus a small read-only service reader. You need no database server, no Node.js
 build and no cloud account.
 
-> **Status: early.** LabMon was taken out of a personal homelab setup. The
-> parts are tested, but the packaging is new. Expect rough edges and read the
-> [security model](#security-model) before you install it.
+> **Status: early (0.4).** LabMon was taken out of a personal homelab setup.
+> The parts are tested on Linux and macOS, but the packaging is new. Expect
+> rough edges, read the [security model](#security-model) before you install
+> it, and see [CHANGELOG.md](CHANGELOG.md) for what changed.
+
+### Set it up with your agent
+
+Clone the repository on the machine that should be the hub, open your coding
+agent (Claude Code, Codex, Gemini CLI, Cursor...) in that folder, and say
+**"Set up LabMon"**:
+
+```sh
+git clone https://github.com/FakeZhiyuanLi/LabMon.git ~/LabMon
+cd ~/LabMon
+claude          # or codex, gemini, ...  then: "Set up LabMon"
+```
+
+The agent follows [SETUP.md](SETUP.md). It first runs
+`labmon setup check`, which changes nothing and tells you whether this
+machine can be the hub and which of your devices can be monitored, or what is
+in the way (for example Windows, Python older than 3.9, or Tailscale not
+logged in). Then it asks you which machines to add, where alerts should go and
+who else may see the dashboard, installs the hub, adds each node only after
+you approve it, and checks that everything reports. It never uses `sudo` or
+handles your passwords: when a step needs root, it gives you the command.
+
+You can run the check yourself first:
+
+```sh
+python3 ~/LabMon/scripts/labmon.py setup check
+```
 
 ### Try it first
 

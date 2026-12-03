@@ -26,6 +26,7 @@ export default defineConfig({
 					items: [
 						{ label: 'What LabMon is', slug: 'start/introduction' },
 						{ label: 'Try the demo', slug: 'start/demo' },
+						{ label: 'Set it up with your agent', slug: 'start/with-an-agent' },
 						{ label: 'Install the hub', slug: 'start/install' },
 						{ label: 'Add nodes', slug: 'start/add-nodes' },
 						{ label: 'Choose which services appear', slug: 'start/services' },

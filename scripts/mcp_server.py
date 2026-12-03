@@ -18,9 +18,10 @@ import json
 import sys
 
 import labmon_ops as ops
+from labmon_version import version
 from tailnet_identity import role_at_least
 
-SERVER_INFO = {"name": "labmon", "version": "0.2.0"}
+SERVER_INFO = {"name": "labmon", "version": version()}
 # Newest first. Tools work the same in all of these.
 PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 STRUCTURED_SINCE = "2025-06-18"

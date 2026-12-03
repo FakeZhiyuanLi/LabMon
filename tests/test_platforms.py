@@ -78,7 +78,7 @@ class ServiceSourceTests(unittest.TestCase):
         self.assertEqual(rows[4][2], "permission denied")
 
     def test_suggestions_skip_the_base_system(self):
-        launchctl = "PID\tStatus\tLabel\n42\t0\tcom.example.web\n-\t0\tcom.apple.mdworker\n99\t0\tcom.zhiyuan.homelab.glances\n"
+        launchctl = "PID\tStatus\tLabel\n42\t0\tcom.example.web\n-\t0\tcom.apple.mdworker\n99\t0\tcom.example.homelab.glances\n"
         rc_status = " nginx            [  started  ]\n sshd             [  started  ]\n redis            [  stopped  ]\n"
         with patch.object(read_services, "find_command", side_effect=lambda name: "/bin/" + name if name in {"launchctl", "rc-status"} else None):
             found = read_services.suggest(runner_for({"launchctl list": (launchctl, 0), "--servicelist": (rc_status, 0)}))["services"]

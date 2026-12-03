@@ -59,7 +59,7 @@ function healthTab(s) {
     .map((c) => `<li class="svc-row level-${esc(c.level)}">${dot(c.level === "info" ? "neutral" : c.level)}<span class="svc-name">${esc(c.title)}${c.detail ? `<small>${esc(c.detail)}</small>` : ""}</span><span class="svc-state">${esc(LEVEL_TEXT[c.level] || c.level)}</span></li>`)
     .join("");
   return (
-    `<section class="hero hero-${esc(h.level)}">${dot(h.level)}<div><h1>${esc(title)}</h1><p>Release ${esc(h.release)} · running since ${esc(ago(h.startedAt))} · Python ${esc(h.python)} on ${esc(h.platform)}</p></div></section>` +
+    `<section class="hero hero-${esc(h.level)}">${dot(h.level)}<div><h1>${esc(title)}</h1><p>LabMon ${esc(h.version || "")} · release ${esc(h.release)} · running since ${esc(ago(h.startedAt))} · Python ${esc(h.python)} on ${esc(h.platform)}</p></div></section>` +
     (s.restartNeeded.length ? `<div class="callout callout-warn">${dot("warn")}The config file changed by hand (${esc(s.restartNeeded.join(", "))}). Restart LabMon on the hub to use it: <code>systemctl --user restart labmon-hub</code></div>` : "") +
     `<div class="stats">` +
     stat("Uptime", uptime(h.uptimeSeconds), `since ${new Date(h.startedAt).toLocaleString()}`) +

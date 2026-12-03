@@ -48,6 +48,10 @@ Owner:
 Try it:
   demo [--port 8190]                a hub with made-up nodes on 127.0.0.1, no setup needed
 
+Set it up (see SETUP.md; works before LabMon is installed):
+  setup check [--json]              can this machine be the hub, and what can it monitor?
+  setup ssh-check USER@HOST         can a machine without Tailscale be a node?
+
 Agents over MCP:
   mcp                               serve the same operations over stdio (MCP)
   mcp-config                        ready-to-paste settings for Claude Code, Codex and others
@@ -203,9 +207,16 @@ def build_parser():
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else list(argv)
+    if argv[:1] in (["--version"], ["version"]):
+        from labmon_version import describe
+        print(f"labmon {describe()}")
+        return 0
     if argv[:1] == ["demo"]:  # needs no config, so it skips the usual setup
         import demo
         return demo.main(argv[1:])
+    if argv[:1] == ["setup"]:  # runs before LabMon is installed: checks this machine and the tailnet
+        import labmon_setup
+        return labmon_setup.main(argv[1:])
     args = build_parser().parse_args(argv)
     if args.command == "mcp":
         from mcp_server import serve

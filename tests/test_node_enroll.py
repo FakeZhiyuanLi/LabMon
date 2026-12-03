@@ -170,6 +170,20 @@ class EnrollFlowTests(EnrollTestBase):
             node_enroll.load_pending(self.config.state_dir, "mac-dev")
 
 
+    def test_check_only_verifies_and_shows_the_summary_without_writing(self):
+        pending = self.make_bundle()
+        before = self.config.registry.read_text()
+
+        def reader(prompt):
+            raise AssertionError("must not prompt")
+        result = node_enroll.enroll("mac-dev", config=self.config, reader=reader, observe=self.observe(pending), check_only=True)
+        self.assertTrue(result["ok"] and result["checked"])
+        self.assertTrue(any("mac-dev" in line for line in result["summary"]))
+        self.assertIn("--yes", result["next"])
+        self.assertEqual(self.config.registry.read_text(), before)
+        node_enroll.load_pending(self.config.state_dir, "mac-dev")  # the nonce is not spent
+
+
 class PrepareNodeTests(EnrollTestBase):
     def extracted(self):
         pending = self.make_bundle()

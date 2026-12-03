@@ -39,7 +39,7 @@ SCOPED = {"systemd", "launchd"}  # "scope": "user" means the user's systemd mana
 FORMULA_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9@_.+-]{0,127}$")
 # Jobs and services every Mac or init system runs: not what a homelab owner wants on a dashboard.
 BASE_JOBS = re.compile(r"^(com\.apple\.|application\.|com\.openssh\.|org\.cups\.|com\.microsoft\.update|com\.google\.keystone|"
-                       r"com\.zhiyuan\.homelab\.glances$|homebrew\.mxcl\.glances$)")
+                       r".*\.glances$)")  # LabMon's own collector, whatever its label
 BASE_INIT = re.compile(r"^(agetty|bootmisc|cgroups|devfs|dmesg|fsck|hostname|hwclock|hwdrivers|killprocs|localmount|loopback|"
                        r"machine-id|modules|mount-ro|mtab|networking|procfs|root|savecache|seedrng|swap|sysctl|sysfs|syslog|termencoding|"
                        r"urandom|udev|udev-trigger|mdev|klogd|acpid|crond|ntpd|chronyd|sshd|dbus|elogind|getty|.*-getty)$")
