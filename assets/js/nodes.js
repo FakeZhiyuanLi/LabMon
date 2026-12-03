@@ -201,7 +201,7 @@ function nodeRow(n) {
     : `<td colspan="6" class="down-cell">No data since ${esc(n.lastSuccess ? ago(n.lastSuccess) : "it was added")}</td>`;
   return (
     `<tr class="node-row level-${level}" data-href="${href}">` +
-    `<th scope="row"><a href="${href}">${dot(level)}<span><strong>${esc(n.name || n.id)}</strong><small>${esc(n.role || "")}</small></span></a></th>` +
+    `<th scope="row"><a href="${href}">${dot(level)}<span><strong>${esc(n.name || n.id)}</strong><small>${n.transport === "ssh" ? "SSH · " : ""}${esc(n.role || "")}</small></span></a></th>` +
     `<td>${pill(level, NODE_TEXT[level])}</td>${cells}</tr>`
   );
 }
@@ -238,14 +238,14 @@ export function renderNodes(data, { nodeId, range, points }) {
   const level = nodeLevel(node);
   const issues = node.status === "online" ? nodeIssues(node) : [];
   const banner = node.status !== "online"
-    ? `<div class="callout callout-${level}">${dot(level)}${esc(node.status === "offline" ? "This node is unreachable." : "This node stopped reporting; values below may be old.")} Last data ${esc(ago(node.lastSuccess))}.</div>`
+    ? `<div class="callout callout-${level}">${dot(level)}${esc(node.error === "host_key_changed" ? "This node's SSH host key changed, so LabMon will not connect. If you changed the key yourself, update ssh_host_key in the registry; otherwise treat it as an attack." : node.status === "offline" ? "This node is unreachable." : "This node stopped reporting; values below may be old.")} Last data ${esc(ago(node.lastSuccess))}.</div>`
     : issues.length
       ? `<div class="callout callout-${level}">${dot(level)}${issues.map((i) => esc(i.text)).join(" · ")}</div>`
       : "";
   return (
     `<div class="nodes-layout">${rail(nodes, node.id)}<div class="node-detail">` +
     `<header class="page-head"><div><h1>${esc(node.name || node.id)} ${pill(level, NODE_TEXT[level])}</h1>` +
-    `<p class="lede">${esc(node.role || "")}</p><p class="meta">${metaLine(node)}</p></div></header>` +
+    `<p class="lede">${node.transport === "ssh" ? '<span class="tag" title="Read over SSH, not Tailscale">SSH</span>' : ""}${esc(node.role || "")}</p><p class="meta">${metaLine(node)}</p></div></header>` +
     banner +
     metrics(node, points, range) +
     `<div class="split">${services(node)}<div>${environments(node)}${projectsHere(node, data.projects || [])}</div></div>` +

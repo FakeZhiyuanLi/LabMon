@@ -140,12 +140,20 @@ rm -r ~/.local/share/labmon-agent ~/.config/labmon-agent ~/.local/state/labmon-a
 Retire the node in the registry first (`scripts/node_registry.py retire <id>
 --apply`) so the hub stops polling it.
 
+On an SSH node, from the hub:
+
+```sh
+python3 scripts/node_enroll.py ssh-remove --target admin@nas.lan   # the hub's key and the readers
+```
+
 ## When something is wrong
 
 | What you see | Look at |
 |---|---|
 | The hub does not start | `journalctl --user -u labmon-hub -n 50` (Linux) or `~/Library/Logs/labmon-hub.log` (macOS). Config errors name the key. |
 | A node is "not reporting" | `labmon node <id>` shows the last error: `timeout` or `unreachable` means the hub cannot reach the collector port (Tailscale ACLs, or the agent is stopped: `systemctl --user status labmon-agent` on the node). |
+| An SSH node is "not reporting" | `labmon node <id>`: `unreachable` means SSH failed (is the machine up, is the hub's key still in its `authorized_keys`?). Run `ssh -i ~/.config/labmon/ssh/labmon_ed25519 user@host` from the hub: it should print one JSON reading. |
+| "SSH host key changed" | The node presented a different host key than the registry records, and the hub stopped reading it. If you reinstalled the machine or rotated its keys, check the new fingerprint on the machine itself, then set `ssh_host_key` in the registry to the new key (`ssh-keyscan -t ed25519 host`, compared with the fingerprint). Otherwise treat it as an attack. |
 | A node's services say "Unknown" | The service list is older than 90 seconds. Run `python3 ~/.local/share/labmon-agent/read_services.py` on the node to see the reader's output. |
 | A health check says "Not allowed" | The host is neither a registered node nor in `check_hosts` in the hub config. |
 | No alerts arrive | `labmon alerts test` reports each target's result. |

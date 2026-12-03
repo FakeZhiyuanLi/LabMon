@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """A LabMon hub with made-up nodes, for trying LabMon in a minute: ``labmon demo``.
 
-Needs no tailnet, no config and no nodes. Five invented machines report
+Needs no tailnet, no config and no nodes. Five invented machines (one
+reached over SSH instead of Tailscale) report
 changing numbers; there are projects, tasks, health checks, alerts and a
 tailnet list to click through, plus 30 days of history so the long charts
 are full. Everything lives in a temporary folder that is deleted on exit,
@@ -53,9 +54,24 @@ PROJECTS = [
 ]
 
 
+SSH_NODES = {"vps"}  # reached over SSH instead of Tailscale, to show both kinds
+DEMO_HOST_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDemoHostKeyForMadeUpNodesOnlyNotARealKey000"
+
+
 def registry():
-    return {"schema": 1, "nodes": [{"id": n, "hostname": n, "role": role, "tailscale_ipv4": f"192.0.2.{octet}", "managed": True,
-                                    "monitoring": {"enabled": True}} for n, role, octet, *_ in NODES]}
+    nodes = []
+    for n, role, octet, *_ in NODES:
+        entry = {"id": n, "hostname": n, "role": role, "managed": True, "monitoring": {"enabled": True}}
+        if n in SSH_NODES:
+            entry.update(transport="ssh", ssh_target=f"deploy@{n}.example.com", ssh_host_key=DEMO_HOST_KEY)
+        else:
+            entry["tailscale_ipv4"] = f"192.0.2.{octet}"
+        nodes.append(entry)
+    return {"schema": 1, "nodes": nodes}
+
+
+def ssh_reader(config):
+    return reading(next(n for n in NODES if n[0] == config["id"]), time.time())
 
 
 def wave(seed, now, period, amplitude):
@@ -99,8 +115,8 @@ def prober(url, expect=None):
 def status_runner(argv, **kwargs):
     now = time.time()
     peers = {f"k{i}": {"HostName": n, "DNSName": f"{n}.{TAILNET}.", "OS": "linux", "Online": True, "UserID": 1,
-                       "TailscaleIPs": [f"192.0.2.{octet}"], "KeyExpiry": iso(now + (9 if n == "pi" else 120) * 86400),
-                       "ExitNodeOption": n == "vps"} for i, (n, _, octet, *_r) in enumerate(NODES)}
+                       "TailscaleIPs": [f"192.0.2.{octet}"], "KeyExpiry": iso(now + (9 if n == "pi" else 120) * 86400)}
+             for i, (n, _, octet, *_r) in enumerate(NODES) if n not in SSH_NODES}
     peers["phone"] = {"HostName": "phone", "DNSName": f"phone.{TAILNET}.", "OS": "iOS", "Online": False, "UserID": 1,
                       "LastSeen": iso(now - 7200), "TailscaleIPs": ["192.0.2.40"], "KeyExpiry": iso(now + 150 * 86400)}
     peers["laptop"] = {"HostName": "laptop", "DNSName": f"laptop.{TAILNET}.", "OS": "macOS", "Online": True, "UserID": 1,
@@ -167,7 +183,7 @@ def main(argv=None):
         server = make_server(args.bind, args.port, Path(state), fetcher=fetcher, node_config=node_config, hub_hostname=args.hostname,
                              hub_node="hub", poll_seconds=5, access=AccessPolicy(((VIEWER, "write"),)),
                              identify=lambda address: Identity(VIEWER, "Demo user", "laptop"),
-                             tailnet_domain=TAILNET, check_hosts=("media", "vps"), prober=prober, tailnet=devices)
+                             tailnet_domain=TAILNET, check_hosts=("media", "vps"), prober=prober, tailnet=devices, ssh_reader=ssh_reader)
         seed(server.app, time.time())
         host = args.hostname or args.bind
         print(f"LabMon demo on http://{host}:{server.server_address[1]}/  (made-up data; Ctrl-C to stop)", flush=True)

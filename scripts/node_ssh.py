@@ -1,0 +1,226 @@
+"""Add (or remove) a node that the hub reaches over SSH instead of Tailscale.
+
+``node_enroll.py ssh-add nas --target admin@nas.lan --role "Storage"``:
+
+1. Takes the node's SSH host key from your ``~/.ssh/known_hosts``. It never
+   trusts a key on first sight: connect once with ``ssh`` yourself and check
+   the fingerprint first.
+2. Uses your own SSH access (key or agent, no password prompts) to copy the
+   read-only readers into ``~/.local/share/labmon-agent``, to suggest a
+   service list (and a containers block if Incus, Podman or Docker is
+   there), and to add the hub's monitoring key to ``authorized_keys`` with
+   ``restrict`` and a forced command, so that key can only print readings.
+3. Reads the node once through that key with the host key pinned, shows the
+   result, and adds the node to the registry after you type its id.
+
+``ssh-remove <id>`` takes the hub's key and the readers off the node again.
+"""
+from __future__ import annotations
+
+import base64
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import time
+
+try:
+    from ssh_collector import HOST_KEY_RE, TARGET_RE, SshReader, ensure_key, known_hosts_name
+    from tracker_backend import sanitize_glances
+except ImportError:  # pragma: no cover - imported as scripts.node_ssh
+    from scripts.ssh_collector import HOST_KEY_RE, TARGET_RE, SshReader, ensure_key, known_hosts_name
+    from scripts.tracker_backend import sanitize_glances
+
+ROOT = Path(__file__).resolve().parents[1]
+READERS = ("read_node.py", "read_services.py", "read_environments.py")
+KEY_PREFERENCE = ("ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521", "ssh-rsa")
+
+# Runs on the node with the operator's own SSH access. Linux only, Python 3.9+, standard library.
+INSTALLER = r'''
+import base64, json, os, shlex, shutil, subprocess, sys, time
+from pathlib import Path
+payload = json.loads(base64.b64decode(PAYLOAD))
+home = Path.home()
+agent, config_dir, ssh = home / ".local/share/labmon-agent", home / ".config/labmon-agent", home / ".ssh"
+if payload["action"] == "remove":
+    keys = ssh / "authorized_keys"
+    blob = payload["pubkey"].split()[1]
+    removed = 0
+    if keys.exists():
+        lines = keys.read_text().splitlines()
+        kept = [l for l in lines if blob not in l.split()]
+        removed = len(lines) - len(kept)
+        keys.write_text("".join(l + "\n" for l in kept))
+    for name in payload["readers"]:
+        (agent / name).unlink(missing_ok=True)
+    shutil.rmtree(agent / "__pycache__", ignore_errors=True)
+    for folder in (agent, config_dir):
+        try:
+            folder.rmdir()  # only when empty: an edited services.json stays
+        except OSError:
+            pass
+    print(json.dumps({"ok": True, "keyLinesRemoved": removed, "servicesFileKept": (config_dir / "services.json").exists()}))
+    sys.exit(0)
+if not Path("/proc/stat").exists():
+    print(json.dumps({"ok": False, "error": "SSH nodes must run Linux (the reader uses /proc)"}))
+    sys.exit(0)
+os.umask(0o077)
+agent.mkdir(parents=True, exist_ok=True)
+config_dir.mkdir(parents=True, exist_ok=True)
+for name, data in payload["files"].items():
+    target = agent / name
+    target.write_bytes(base64.b64decode(data))
+    target.chmod(0o700)
+services = config_dir / "services.json"
+created = False
+if not services.exists():
+    found = subprocess.run([sys.executable, str(agent / "read_services.py"), "--suggest"], capture_output=True, text=True, timeout=60)
+    document = json.loads(found.stdout) if found.returncode == 0 and found.stdout.strip() else {"services": []}
+    sources = [s for s in ("incus", "podman", "docker") if shutil.which(s)]
+    if sources:
+        document["environments"] = {"sources": sources}
+    services.write_text(json.dumps(document, indent=2) + "\n")
+    created = True
+command = f"{shlex.quote(sys.executable)} -B {shlex.quote(str(agent / 'read_node.py'))} --config {shlex.quote(str(services))}"
+line = 'restrict,command="' + command.replace('"', '\\"') + '" ' + payload["pubkey"]
+ssh.mkdir(mode=0o700, exist_ok=True)
+keys = ssh / "authorized_keys"
+blob = payload["pubkey"].split()[1]
+existing = keys.read_text().splitlines() if keys.exists() else []
+kept = [l for l in existing if blob not in l.split()]
+keys.write_text("".join(l + "\n" for l in kept + [line]))
+keys.chmod(0o600)
+document = json.loads(services.read_text())
+print(json.dumps({"ok": True, "python": sys.version.split()[0], "system": " ".join(os.uname()[i] for i in (0, 2, 4)),
+                  "hostname": os.uname()[1], "servicesFile": str(services), "servicesCreated": created,
+                  "services": len(document.get("services", [])), "environmentSources": (document.get("environments") or {}).get("sources", [])}))
+'''
+
+
+class SshAddError(Exception):
+    pass
+
+
+def split_target(target, port=22):
+    match = TARGET_RE.fullmatch(target or "")
+    if not match:
+        raise SshAddError("--target must be user@host (an IP address or DNS name, not an SSH config alias)")
+    if not 1 <= port <= 65535:
+        raise SshAddError("--port must be a TCP port number")
+    return match[1], match[2]
+
+
+def known_host_key(host, port=22, runner=subprocess.run):
+    """The host key you already accepted for this host (strongest type first), from ~/.ssh/known_hosts."""
+    result = runner(["ssh-keygen", "-F", known_hosts_name(host, port)], capture_output=True, text=True, check=False)
+    found = []
+    for line in (result.stdout or "").splitlines():
+        parts = line.split()
+        if not parts or line.startswith("#"):
+            continue
+        for i in range(len(parts) - 1):
+            candidate = f"{parts[i]} {parts[i + 1]}"
+            if HOST_KEY_RE.fullmatch(candidate):
+                found.append(candidate)
+                break
+    if not found:
+        raise SshAddError(f"{known_hosts_name(host, port)} is not in your ~/.ssh/known_hosts. Connect once with "
+                          f"`ssh -p {port} <user>@{host}`, compare the host key fingerprint with the node's own "
+                          "(`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` there), then run this again.")
+    return sorted(found, key=lambda key: KEY_PREFERENCE.index(key.split()[0]))[0]
+
+
+def fingerprint(host_key, runner=subprocess.run):
+    with tempfile.NamedTemporaryFile("w", suffix=".pub") as handle:
+        handle.write(host_key + "\n")
+        handle.flush()
+        result = runner(["ssh-keygen", "-lf", handle.name], capture_output=True, text=True, check=False)
+    return (result.stdout or "").split()[1] if result.returncode == 0 and result.stdout else "unknown"
+
+
+def operator_ssh(target, port, script, runner=subprocess.run, timeout=120):
+    """Run a Python script on the node with the operator's own SSH access; the host must match known_hosts."""
+    argv = ["ssh", "-T", "-p", str(port), "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=10", target, "python3", "-"]
+    try:
+        result = runner(argv, input=script.encode(), capture_output=True, timeout=timeout, check=False)
+    except subprocess.TimeoutExpired as error:
+        raise SshAddError(f"SSH to {target} timed out") from error
+    if result.returncode != 0:
+        detail = (result.stderr or b"").decode("utf-8", "replace").strip().splitlines()[-1:] or [""]
+        raise SshAddError(f"SSH to {target} failed ({result.returncode}): {detail[0][:200]} "
+                          "(you need SSH access without a password prompt, e.g. a key or ssh-agent)")
+    try:
+        return json.loads((result.stdout or b"").decode().strip().splitlines()[-1])
+    except (ValueError, IndexError) as error:
+        raise SshAddError("The node's installer gave no result; is python3 (3.9+) installed there?") from error
+
+
+def installer_script(action, pubkey):
+    files = {} if action == "remove" else {name: base64.b64encode((ROOT / "agent" / name).read_bytes()).decode() for name in READERS}
+    payload = base64.b64encode(json.dumps({"action": action, "pubkey": pubkey, "files": files, "readers": READERS}).encode()).decode()
+    return f"PAYLOAD = {payload!r}\n" + INSTALLER
+
+
+def first_reading(config, node, host_key, reader_factory=SshReader):
+    """Read the node once through the hub's key, with only this host key trusted."""
+    with tempfile.TemporaryDirectory() as temp:
+        reader = reader_factory(temp, config.ssh_key)
+        candidate = {**node, "ssh_host_key": host_key}
+        reader.update([candidate])
+        raw = reader(candidate)
+    return sanitize_glances(raw, time.time())
+
+
+def summary(node_id, target, port, role, host_print, installed, reading):
+    metrics = reading["metrics"]
+    def pct(value):
+        return "-" if value is None else f"{value:.0f}%"
+    return "\n".join([
+        f"Add SSH node {node_id} ({role})",
+        f"  ssh:       {target}" + (f" port {port}" if port != 22 else ""),
+        f"  host key:  {host_print} (from your known_hosts; the hub will accept no other)",
+        f"  system:    {installed.get('system')} {installed.get('hostname')}, Python {installed.get('python')}",
+        f"  reading:   CPU {pct(metrics.get('cpuPercent'))}, memory {pct(metrics.get('memoryPercent'))}, disk {pct(metrics.get('diskPercent'))}",
+        f"  services:  {len(reading['services'])} listed in {installed.get('servicesFile')}"
+        + (" (suggested now; review it)" if installed.get("servicesCreated") else ""),
+        f"  containers and VMs: {len(reading['environments'])} from {', '.join(installed.get('environmentSources') or []) or 'none configured'}",
+        "  The hub's key on the node runs only the reader: restrict, forced command.",
+    ])
+
+
+def ssh_add(node_id, *, config, target, role, port=22, name=None, assume_yes=False, confirm=None, runner=subprocess.run,
+            reader_factory=SshReader, registry_ops=None):
+    """Install the reader, read once, confirm, then register. ``registry_ops`` = (read, with_node, write) for tests."""
+    _, host = split_target(target, port)
+    read_registry, registry_with_node, write_registry = registry_ops
+    registry = read_registry(config.registry)
+    if any(n["id"] == node_id for n in registry["nodes"]):
+        raise SshAddError(f"{node_id} is already in the registry")
+    host_key = known_host_key(host, port, runner)
+    pubkey = ensure_key(config.ssh_key, comment=f"labmon-hub@{config.hub_node}", runner=runner)
+    installed = operator_ssh(target, port, installer_script("install", pubkey), runner)
+    if not installed.get("ok"):
+        raise SshAddError(installed.get("error") or "Installing the reader failed")
+    node = {"id": node_id, "transport": "ssh", "ssh_target": target, "ssh_port": port}
+    reading = first_reading(config, node, host_key, reader_factory)
+    text = summary(node_id, target, port, role, fingerprint(host_key, runner), installed, reading)
+    if not (assume_yes or (confirm and confirm(node_id, text))):
+        return {"ok": False, "node": node_id, "blocked": "not-approved",
+                "note": "The reader and the hub's restricted key stay on the node; remove them with ssh-remove."}
+    entry = {"id": node_id, "hostname": node_id, "name": name or node_id, "role": role, "runtime": "host", "transport": "ssh",
+             "ssh_target": target, "ssh_host_key": host_key, "managed": True, "monitoring": {"enabled": True}}
+    if port != 22:
+        entry["ssh_port"] = port
+    write_registry(config.registry, registry_with_node(registry, entry))
+    return {"ok": True, "node": node_id, "transport": "ssh", "hostKey": fingerprint(host_key, runner), "summary": text.splitlines(),
+            "next": "The hub starts collecting from the node within one poll; no restart is needed."}
+
+
+def ssh_remove(target, *, config, port=22, runner=subprocess.run):
+    split_target(target, port)
+    pubkey_path = Path(str(config.ssh_key) + ".pub")
+    if not pubkey_path.exists():
+        raise SshAddError(f"{pubkey_path} not found; this hub has no SSH monitoring key")
+    result = operator_ssh(target, port, installer_script("remove", pubkey_path.read_text().strip()), runner)
+    return {"ok": bool(result.get("ok")), "target": target, **result,
+            "next": "Retire the node in the registry too: python3 scripts/node_registry.py retire <id> --apply"}

@@ -180,7 +180,10 @@ def conditions(rules, nodes, checks, devices, now):
         found[key] = {"severity": severity, "text": text, "hold": hold}
     for node in nodes:
         name, metrics = node.get("name") or node["id"], node.get("metrics") or {}
-        if rules["node_offline_minutes"] and node.get("status") in {"offline", "stale"}:
+        if node.get("error") == "host_key_changed":
+            # Never wait: a changed host key may be an attack, and the hub has stopped reading the node.
+            add(f"node:{node['id']}:hostkey", "problem", f"SSH host key of {name} changed; LabMon stopped reading it", 0)
+        elif rules["node_offline_minutes"] and node.get("status") in {"offline", "stale"}:
             add(f"node:{node['id']}:down", "problem", f"{name} is not reporting", rules["node_offline_minutes"] * 60)
         if node.get("status") != "online":
             continue

@@ -34,7 +34,7 @@ TAILSCALE_CANDIDATES = ("tailscale", "/Applications/Tailscale.app/Contents/MacOS
 KNOWN_KEYS = {
     "tailnet_domain", "hub_node", "bind", "port", "state_dir", "node_user",
     "registry", "collector_port", "poll_seconds", "access", "check_hosts", "public_mcp",
-    "history_days", "alerts",
+    "history_days", "alerts", "ssh_key",
 }
 MAX_CHECK_HOSTS = 50
 LOGIN = re.compile(r"^[^\s@]{1,128}@[^\s@]{1,125}$")
@@ -67,6 +67,7 @@ class LabMonConfig:
     public_mcp: Optional[PublicMcp] = None
     history_days: int = 90
     alerts: AlertConfig = AlertConfig()
+    ssh_key: Path = Path("~/.config/labmon/ssh/labmon_ed25519").expanduser()
 
     @property
     def hub_hostname(self) -> str:
@@ -205,6 +206,7 @@ def parse_config(document, base: Path) -> LabMonConfig:
         public_mcp=_public_mcp(document.get("public_mcp"), document.get("port", 8187)),
         history_days=days,
         alerts=alerts,
+        ssh_key=_path(document.get("ssh_key", "ssh/labmon_ed25519"), "ssh_key", base),
     )
 
 

@@ -98,7 +98,7 @@ def describe(ctx):
     current = ctx.dashboard.current()
     return {**describe_catalog(),
             "current_version": current["version"],
-            "nodes": [{"id": n["id"], "name": n["name"], "role": n["role"]} for n in ctx.nodes],
+            "nodes": [{"id": n["id"], "name": n["name"], "role": n["role"], "transport": n.get("transport", "tailscale")} for n in ctx.nodes],
             "projects": [{"id": p["id"], "name": p["name"], "status": p["status"], "node": p["node"]} for p in ctx.store.projects()],
             "preview_url_template": ctx.base_url() + "/index.html?proposal=<id>",
             "check_hosts": sorted(ctx.check_hosts),
@@ -240,7 +240,8 @@ def nodes_status(ctx):
         if age is None or age > FRESH_SECONDS:
             status = "offline" if node.get("error") else "stale"
         metrics = node.get("metrics") or {}
-        rows.append({"id": node["id"], "name": node.get("name"), "role": node.get("role"), "status": status, "error": node.get("error"),
+        rows.append({"id": node["id"], "name": node.get("name"), "role": node.get("role"), "transport": node.get("transport", "tailscale"),
+                     "status": status, "error": node.get("error"),
                      "secondsSinceLastSample": age,
                      "cpuPercent": metrics.get("cpuPercent"), "memoryPercent": metrics.get("memoryPercent"),
                      "diskPercent": metrics.get("diskPercent"), "load1": metrics.get("load1"), "cpuCores": metrics.get("cpuCores"),

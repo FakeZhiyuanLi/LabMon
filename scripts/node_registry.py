@@ -2,8 +2,10 @@
 """Validate, inspect and retire nodes in the LabMon node registry.
 
 The registry is the allow-list: the hub collects only nodes recorded here, and
-a Tailscale peer is never adopted just because it is visible. Commands are
-read-only unless ``--apply`` is given.
+a Tailscale peer is never adopted just because it is visible. A node is
+reached over Tailscale (the default) or, with ``"transport": "ssh"``, over
+SSH with a pinned host key (``ssh_target``, ``ssh_host_key``, optional
+``ssh_port``). Commands are read-only unless ``--apply`` is given.
 
   validate                 check the registry file
   check-tailscale          compare the registry with `tailscale status --json`
@@ -34,6 +36,9 @@ ID_RE = re.compile(r"^[a-z][a-z0-9-]{0,62}$")
 DNS_LABEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,62}$")
 SSH_TARGET_RE = re.compile(r"^(?:[a-z_][a-z0-9_-]{0,31}@)?[A-Za-z0-9_.-]{1,253}$")
 NODEKEY_RE = re.compile(r"^nodekey:[a-f0-9]{64}$")
+TRANSPORTS = ("tailscale", "ssh")
+SSH_USER_AT_HOST_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}@[A-Za-z0-9][A-Za-z0-9.-]{0,252}$")
+HOST_KEY_RE = re.compile(r"^(ssh-ed25519|ecdsa-sha2-nistp(?:256|384|521)|ssh-rsa) [A-Za-z0-9+/]{40,1000}={0,3}$")
 RUNTIMES = ("host", "macos", "docker", "incus", "podman")
 EMPTY_REGISTRY = {"schema": 1, "nodes": []}
 
@@ -124,7 +129,33 @@ def _validate_node(node: Any, prefix: str, seen: dict[str, set]) -> None:
     monitoring = node.get("monitoring", {"enabled": True})
     if not isinstance(monitoring, dict) or type(monitoring.get("enabled")) is not bool:
         raise RegistryError(f"{prefix}.monitoring.enabled must be boolean")
+    transport = node.get("transport", "tailscale")
+    if transport not in TRANSPORTS:
+        raise RegistryError(f"{prefix}.transport must be one of {', '.join(TRANSPORTS)}")
+    if transport == "ssh":
+        _validate_ssh(node, prefix, seen)
+        if node.get("tailscale_ipv4") is None and node.get("tailscale_public_key") is None:
+            return  # an SSH node needs no Tailscale identity
     _validate_identity(node, prefix, seen)
+
+
+def is_ssh(node: dict) -> bool:
+    return node.get("transport", "tailscale") == "ssh"
+
+
+def _validate_ssh(node: dict, prefix: str, seen: dict[str, set]) -> None:
+    """An SSH node: user@host, an optional port, and the host key the hub pins."""
+    target, port = node.get("ssh_target"), node.get("ssh_port", 22)
+    if not isinstance(target, str) or not SSH_USER_AT_HOST_RE.fullmatch(target):
+        raise RegistryError(f"{prefix}.ssh_target must be user@host for an SSH node (no SSH config aliases)")
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise RegistryError(f"{prefix}.ssh_port must be a TCP port number")
+    if (target, port) in seen["ssh"]:
+        raise RegistryError(f"{prefix}.ssh_target is already used by another node")
+    seen["ssh"].add((target, port))
+    key = node.get("ssh_host_key")
+    if not isinstance(key, str) or not HOST_KEY_RE.fullmatch(key):
+        raise RegistryError(f"{prefix}.ssh_host_key must be the node's SSH host public key, e.g. \"ssh-ed25519 AAAA...\"")
 
 
 def validate_registry(document: Any) -> None:
@@ -133,7 +164,7 @@ def validate_registry(document: Any) -> None:
     nodes = document.get("nodes")
     if not isinstance(nodes, list):
         raise RegistryError("registry nodes must be a list (it may be empty)")
-    seen: dict[str, set] = {"ids": set(), "hosts": set(), "ips": set(), "keys": set()}
+    seen: dict[str, set] = {"ids": set(), "hosts": set(), "ips": set(), "keys": set(), "ssh": set()}
     for index, node in enumerate(nodes):
         _validate_node(node, f"nodes[{index}]", seen)
 
@@ -187,6 +218,9 @@ def check_tailscale(document: dict, status: dict, tailnet_domain: str) -> dict[s
     peers = peer_map(status)
     results = []
     for node in document["nodes"]:
+        if is_ssh(node):
+            results.append({"id": node["id"], "state": "ssh", "ssh_target": node["ssh_target"]})
+            continue
         observed = peers.get(f"{node['hostname']}.{tailnet_domain}".lower())
         row = {"id": node["id"], "expected_ipv4": node.get("tailscale_ipv4")}
         if observed is None:

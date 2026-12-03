@@ -144,3 +144,20 @@ list. It appears as Installed or Not installed:
 {"type": "command", "command": "claude", "label": "Claude Code"}
 ``` Changes appear on the hub
 within about 15 seconds. You do not need to restart anything.
+
+## Nodes without Tailscale (SSH)
+
+On a machine that the hub reaches over SSH you do not run `prepare_node.py`.
+The hub's `node_enroll.py ssh-add` copies `read_node.py`,
+`read_services.py` and `read_environments.py` to
+`~/.local/share/labmon-agent` and adds one line to `~/.ssh/authorized_keys`:
+
+```
+restrict,command="/usr/bin/python3 -B /home/you/.local/share/labmon-agent/read_node.py --config /home/you/.config/labmon-agent/services.json" ssh-ed25519 AAAA... labmon-hub@hub
+```
+
+`restrict` turns off terminals and every kind of forwarding, and the forced
+command means that key runs the reader and nothing else, whatever the hub
+asks for. `read_node.py` reads `/proc` and `/sys` (Linux only) and runs the
+same service and container readers as Glances does on other nodes. To stop
+it, delete that line (or run `ssh-remove` on the hub).

@@ -31,7 +31,7 @@
     <p class="eyebrow">Open source · MIT · Python standard library</p>
     <h1>Your homelab at a glance.<br><span>Told when it needs you.</span></h1>
     <p class="lede">LabMon is a small, self-hosted dashboard for the machines on your
-      <a href="https://tailscale.com">Tailscale</a> tailnet: node health, services, health checks,
+      <a href="https://tailscale.com">Tailscale</a> tailnet, and any Linux machine you can SSH to: node health, services, health checks,
       every device on your tailnet, and the projects you run. It alerts your phone when something
       breaks, and your agent can look things up or change the dashboard, with your approval.</p>
     <div class="actions">
@@ -61,8 +61,8 @@
         <p>HTTP(S), TCP and TLS checks, with uptime over 24 hours, 7 and 30 days and certificate days left, limited to hosts you trust.</p>
       </article>
       <article class="card">
-        <h3>Services and containers</h3>
-        <p>systemd units, Docker containers and pm2 apps on each node, found for you at install, plus Incus, Podman and Docker environments.</p>
+        <h3>Tailscale or SSH</h3>
+        <p>Tailnet machines run Glances; any other Linux box joins over SSH with a read-only key and a pinned host key, containers and VMs included.</p>
       </article>
       <article class="card">
         <h3>Your whole tailnet</h3>
@@ -127,7 +127,7 @@ python3 LabMon/scripts/labmon.py demo
           <tr><th scope="row">Host metrics</th><td>Every 15 s</td><td>Yes</td><td>Every second</td><td>No</td></tr>
           <tr><th scope="row">Uptime and certificate checks</th><td>HTTP, TCP, TLS</td><td>No</td><td>Some</td><td>Many kinds</td></tr>
           <tr><th scope="row">Alerts to your phone</th><td>ntfy, webhook, Telegram</td><td>Yes</td><td>Yes</td><td>Many services</td></tr>
-          <tr><th scope="row">Built for Tailscale</th><td>Tailnet-only, Tailscale logins, device list</td><td>No</td><td>No</td><td>No</td></tr>
+          <tr><th scope="row">Built for Tailscale</th><td>Tailnet-only, Tailscale logins, device list; SSH for other machines</td><td>No</td><td>No</td><td>No</td></tr>
           <tr><th scope="row">Project and task tracker</th><td>Yes</td><td>No</td><td>No</td><td>No</td></tr>
           <tr><th scope="row">Read and changed by AI agents</th><td>Yes, with your approval</td><td>No</td><td>No</td><td>No</td></tr>
           <tr><th scope="row">Hub needs</th><td>Python 3.9, standard library</td><td>Go binary or Docker</td><td>An agent per node</td><td>Node.js or Docker</td></tr>
@@ -162,7 +162,7 @@ python3 LabMon/scripts/labmon.py demo
       </article>
       <article class="card">
         <h3>Nodes you approve</h3>
-        <p>New nodes join only after an identity check against Tailscale and your typed approval. Their agent's dependencies are pinned to exact versions.</p>
+        <p>New nodes join only after an identity check (Tailscale, or a host key you already trust) and your typed approval. SSH nodes give the hub a read-only key.</p>
       </article>
     </div>
   </section>

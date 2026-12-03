@@ -1,7 +1,8 @@
 # LabMon
 
 LabMon is a small, self-hosted dashboard for the machines on your
-[Tailscale](https://tailscale.com) tailnet. You **customize it by asking an
+[Tailscale](https://tailscale.com) tailnet, and for any Linux machine you can
+reach over SSH. You **customize it by asking an
 agent** (Claude Code today; other providers are planned) instead of editing
 config by hand. The agent proposes a layout, you open a preview link, and the
 change goes live only when you approve it.
@@ -113,6 +114,7 @@ stops so that you can edit it. Either way the config looks like this:
 | `access` | Gives Tailscale logins a role (`read`, `propose` or `write`) and turns on remote MCP at `/mcp`. The installer sets your own login to `write`. Without it, anyone on your tailnet can edit (the header then says "Open to your whole tailnet"). See [the agent guide](docs/agent-guide.md#remote-mcp-inside-your-tailnet). |
 | `alerts` | Optional. Alert rules and notification targets (ntfy, webhook, Telegram). Alerts are on with sensible defaults. See [docs/operations.md](docs/operations.md#alerts-and-notifications). |
 | `history_days` | How long hourly averages are kept for the 7-, 30- and 90-day charts (default `90`). |
+| `ssh_key` | The hub's key for SSH nodes (default `ssh/labmon_ed25519` next to the config; created by `ssh-add`). |
 
 If the installer stopped for you to edit the config, start the hub with the
 command it printed:
@@ -187,6 +189,44 @@ Other registry commands:
 python3 scripts/node_registry.py validate
 python3 scripts/node_registry.py check-tailscale     # registry vs. live tailnet
 python3 scripts/node_registry.py retire nas --apply  # stop monitoring, keep the record
+```
+
+### 2b. Or add a machine without Tailscale, over SSH
+
+Any Linux machine with Python 3.9+ that the hub can SSH to (a VPS, a NAS, a
+Raspberry Pi on your LAN) can be a node. No Glances, no open port and no
+Tailscale on it. First connect from the hub once yourself and check the host
+key fingerprint, so it is in your `~/.ssh/known_hosts`; LabMon never trusts a
+host key on first sight. Then, on the **hub**:
+
+```sh
+python3 scripts/node_enroll.py ssh-add nas --target admin@nas.lan --role "Storage and backups"
+```
+
+It uses your own SSH access once to:
+
+- copy three read-only readers to `~/.local/share/labmon-agent` on the node;
+- suggest a service list in `~/.config/labmon-agent/services.json`, with an
+  `environments` block when Incus, Podman or Docker is there, so the node's
+  containers and VMs show up too (rootless Podman included, because the
+  reader runs in a normal SSH login session);
+- add the hub's own monitoring key (`~/.config/labmon/ssh/labmon_ed25519`,
+  created on first use) to the node's `authorized_keys` with `restrict` and a
+  forced command, so that key can only print readings: no shell, no
+  forwarding, no other command.
+
+It then reads the node once through that key, shows the result and the host
+key fingerprint, and adds the node to the registry after you type its id.
+The hub pins the host key: if the node ever presents a different one, the hub
+stops reading it, marks it "SSH host key changed" and alerts at once.
+
+SSH nodes get the same cards, charts, alerts, services, containers and
+history as Tailscale nodes, marked "SSH". To take the hub's key and readers
+off a node again (an edited `services.json` is kept):
+
+```sh
+python3 scripts/node_enroll.py ssh-remove --target admin@nas.lan
+python3 scripts/node_registry.py retire nas --apply
 ```
 
 ### 3. Choose which services appear
@@ -401,7 +441,15 @@ The security of LabMon rests on these points. Read them before you install it.
    config file (keep it at mode 0600). They are never logged, shown in the
    dashboard or returned by the CLI or MCP tools, and notifications never
    follow redirects.
-10. **Enrollment is verified and approved by a person.** Bundles hold no
+10. **SSH nodes can only be read.** The hub's monitoring key sits in each SSH
+    node's `authorized_keys` with `restrict` and a forced command, so even a
+    stolen hub key can only fetch readings. The hub ignores your SSH config
+    and known_hosts when it reads: it connects with its own key only, to the
+    `user@host` in the registry, and accepts only the host key recorded
+    there (`StrictHostKeyChecking=yes`). A changed host key stops collection
+    and raises an alert. Adding a node needs your own SSH access and a host
+    key you already trust.
+11. **Enrollment is verified and approved by a person.** Bundles hold no
    secrets, expire after 24 hours by default, and carry a one-time nonce.
    Identity is checked against Tailscale and `known_hosts`, not against what
    the node reports. The registry, backups and receipts are written with mode

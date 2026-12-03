@@ -29,12 +29,14 @@ try:
     from health_checks import CheckRunner, check_hosts, spec_checks
     from node_inventory import AMP_NAME as ENVIRONMENTS_AMP, mark_stale, parse_environments, with_kind
     from node_registry import is_monitored, load_registry
+    from ssh_collector import DEFAULT_KEY as DEFAULT_SSH_KEY, HostKeyChanged, SshReader
 except ImportError:  # pragma: no cover - imported as scripts.tracker_backend
     from scripts.alerts import AlertConfig, AlertEngine, describe_targets
     from scripts.dashboard_store import DashboardError, DashboardStore
     from scripts.health_checks import CheckRunner, check_hosts, spec_checks
     from scripts.node_inventory import AMP_NAME as ENVIRONMENTS_AMP, mark_stale, parse_environments, with_kind
     from scripts.node_registry import is_monitored, load_registry
+    from scripts.ssh_collector import DEFAULT_KEY as DEFAULT_SSH_KEY, HostKeyChanged, SshReader
 
 
 POLL_SECONDS = 15
@@ -76,6 +78,21 @@ def build_node_config(document, tailnet_domain, collector_port):
     result = []
     for node in document["nodes"]:
         if not is_monitored(node):
+            continue
+        if node.get("transport") == "ssh":
+            port = node.get("ssh_port", 22)
+            result.append({
+                "id": node["id"],
+                "name": str(node.get("name") or node["hostname"]),
+                "role": str(node.get("role") or "Node"),
+                "runtime": str(node.get("runtime") or "host"),
+                "transport": "ssh",
+                "ssh_target": node["ssh_target"],
+                "ssh_port": port,
+                "ssh_host_key": node["ssh_host_key"],
+                "url": f"ssh://{node['ssh_target']}" + (f":{port}" if port != 22 else ""),
+                "power_scope": node.get("power_scope"),
+            })
             continue
         host = f"{node['hostname']}.{tailnet_domain}"
         address = node.get("tailscale_ipv4") or host
@@ -706,8 +723,9 @@ def sanitize_glances(raw, now):
 
 
 class ClusterCollector:
-    def __init__(self, store, fetcher, clock=time.time, poll_seconds=POLL_SECONDS, node_config=()):
+    def __init__(self, store, fetcher, clock=time.time, poll_seconds=POLL_SECONDS, node_config=(), ssh_reader=None):
         self.store, self.fetcher, self.clock, self.poll_seconds = store, fetcher, clock, poll_seconds
+        self.ssh_reader = ssh_reader  # reads "transport": "ssh" nodes
         self.node_config = tuple(node_config)
         self.lock = threading.Lock()
         self.stop_event = threading.Event()
@@ -718,7 +736,7 @@ class ClusterCollector:
 
     @staticmethod
     def _new_sample(config):
-        return {"id": config["id"], "name": config["name"], "role": config["role"], "status": "loading", "checkedAt": None, "lastSuccess": None, "latencyMs": None, "error": None, "metrics": dict.fromkeys(METRIC_KEYS), "services": [], "source": {"url": config["url"], "lastCheckedAt": None}, "servicesStale": True, "environments": [], "environmentsStale": True, "capacity": None}
+        return {"id": config["id"], "name": config["name"], "role": config["role"], "transport": config.get("transport", "tailscale"), "status": "loading", "checkedAt": None, "lastSuccess": None, "latencyMs": None, "error": None, "metrics": dict.fromkeys(METRIC_KEYS), "services": [], "source": {"url": config["url"], "lastCheckedAt": None}, "servicesStale": True, "environments": [], "environmentsStale": True, "capacity": None}
 
     def replace_nodes(self, node_config):
         """Switch to a new node list; nodes that stay keep their last sample."""
@@ -726,7 +744,8 @@ class ClusterCollector:
             self.node_config = tuple(node_config)
             old = self.samples
             self.samples = {
-                config["id"]: {**old[config["id"]], "name": config["name"], "role": config["role"]} if config["id"] in old else self._new_sample(config)
+                config["id"]: {**old[config["id"]], "name": config["name"], "role": config["role"], "transport": config.get("transport", "tailscale")}
+                if config["id"] in old else self._new_sample(config)
                 for config in self.node_config
             }
 
@@ -734,7 +753,13 @@ class ClusterCollector:
         started = time.monotonic()
         now = self.clock()
         try:
-            sanitized = sanitize_glances(self.fetcher(config.get("collector_url", config["url"])), now)
+            if config.get("transport") == "ssh":
+                if self.ssh_reader is None:
+                    raise OSError("No SSH reader configured")
+                raw = self.ssh_reader(config)
+            else:
+                raw = self.fetcher(config.get("collector_url", config["url"]))
+            sanitized = sanitize_glances(raw, now)
             sanitized["environments"] = with_kind(sanitized["environments"], config.get("runtime"))
             scope = config.get("power_scope") or config["name"] + " component power"
             sanitized["metrics"]["componentPowerLabel"] = sanitized["metrics"]["powerLabel"] = scope + " (not wall draw)"
@@ -744,7 +769,8 @@ class ClusterCollector:
             return config["id"], sample["metrics"], now
         except Exception as error:
             # Error types only: library messages may contain destinations/headers.
-            category = "timeout" if isinstance(error, TimeoutError) else "unreachable" if isinstance(error, OSError) else "invalid_response"
+            category = ("host_key_changed" if isinstance(error, HostKeyChanged) else "timeout" if isinstance(error, TimeoutError)
+                        else "unreachable" if isinstance(error, OSError) else "invalid_response")
             with self.lock:
                 old = self.samples[config["id"]]
                 self.samples[config["id"]] = {**old, "status": "stale" if old["lastSuccess"] else "offline", "checkedAt": iso(now), "error": category, "source": {"url": config["url"], "lastCheckedAt": iso(now)}}
@@ -808,7 +834,7 @@ class ClusterCollector:
 class TrackerApp:
     def __init__(self, state_dir, node_config=(), fetcher=None, clock=time.time, poll_seconds=POLL_SECONDS, hub_node=None, watcher=None,
                  tailnet_domain="", extra_check_hosts=(), prober=None, history_days=DEFAULT_HISTORY_DAYS,
-                 alerts=None, tailnet=None, notifier=None):
+                 alerts=None, tailnet=None, notifier=None, ssh_reader=None, ssh_key=None):
         self.clock = clock
         self.poll_seconds = poll_seconds
         self.node_config = tuple(node_config)
@@ -823,7 +849,10 @@ class TrackerApp:
         self.dashboard = DashboardStore(self.store)
         self.default_fetcher = fetcher is None
         fetcher = fetcher or functools.partial(fetch_glances, node_config=self.node_config)
-        self.collector = ClusterCollector(self.store, fetcher, clock, poll_seconds, node_config=self.node_config)
+        self.ssh_reader = ssh_reader or SshReader(state_dir, ssh_key or DEFAULT_SSH_KEY)
+        if hasattr(self.ssh_reader, "update"):
+            self.ssh_reader.update(self.node_config)
+        self.collector = ClusterCollector(self.store, fetcher, clock, poll_seconds, node_config=self.node_config, ssh_reader=self.ssh_reader)
         self.watcher = watcher
         self.collector.before_cycle = self.reload_nodes if watcher else None
         self.tailnet_domain, self.extra_check_hosts = tailnet_domain, tuple(extra_check_hosts)
@@ -869,6 +898,8 @@ class TrackerApp:
         self.store.node_ids, self.store.places = ids, ids | NON_NODE_PLACES
         if self.default_fetcher:  # the fetcher's allow-list follows the registry
             self.collector.fetcher = functools.partial(fetch_glances, node_config=self.node_config)
+        if hasattr(self.ssh_reader, "update"):
+            self.ssh_reader.update(self.node_config)  # pin the new registry's host keys before the next poll
         self.collector.replace_nodes(self.node_config)
         self.checks.allowed_hosts = self._check_hosts()
 

@@ -66,7 +66,7 @@ function nodeCard(node) {
   return (
     `<a class="node-card level-${level}" href="#nodes/${encodeURIComponent(node.id)}">` +
     `<div class="node-card-head"><strong>${esc(node.name || node.id)}</strong>${pill(level, NODE_TEXT[level])}</div>` +
-    `<p class="node-role">${esc(node.role || "")}</p>` +
+    `<p class="node-role">${node.transport === "ssh" ? '<span class="tag" title="Read over SSH, not Tailscale">SSH</span>' : ""}${esc(node.role || "")}</p>` +
     (reachable
       ? `<div class="node-meters">` +
         [["CPU", m.cpuPercent], ["Memory", m.memoryPercent], ["Disk", m.diskPercent]]

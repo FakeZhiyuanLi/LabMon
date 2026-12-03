@@ -12,6 +12,11 @@ registry only after the operator types the node id to confirm.
   bundle  <id> --role TEXT [--runtime ...] [--ssh-target ...] [--ttl-hours N]
   deliver <id>            copy and unpack the bundle over existing SSH
   enroll  <id> [--yes]    pull manifest, verify, confirm, add to the registry
+
+Nodes without Tailscale (any Linux machine you can SSH to):
+
+  ssh-add <id> --target user@host --role TEXT [--port N] [--name TEXT] [--yes]
+  ssh-remove --target user@host [--port N]   take the hub's key and readers off a node
 """
 from __future__ import annotations
 
@@ -359,6 +364,37 @@ def enroll(node_id, *, config, assume_yes=False, reader=prompt_stderr, observe=N
     return receipt
 
 
+def ssh_add_command(args, config):
+    try:
+        from node_ssh import SshAddError, ssh_add
+    except ImportError:  # pragma: no cover
+        from scripts.node_ssh import SshAddError, ssh_add
+
+    def write(path, document):
+        backup(path, config.state_dir)
+        safe_json(path, document)
+    try:
+        result = ssh_add(safe_node_id(args.node), config=config, target=args.target, role=args.role, port=args.port, name=args.name,
+                         assume_yes=args.yes, confirm=lambda node, text: confirm(node, text),
+                         registry_ops=(read_registry, registry_with_node, write))
+    except SshAddError as error:
+        return {"ok": False, "node": args.node, "error": str(error)}
+    if result.get("ok"):
+        result["receipt"] = write_receipt(config.state_dir, "ssh-add", args.node, {"version": 1, "at": utc_now(), **result})
+    return result
+
+
+def ssh_remove_command(args, config):
+    try:
+        from node_ssh import SshAddError, ssh_remove
+    except ImportError:  # pragma: no cover
+        from scripts.node_ssh import SshAddError, ssh_remove
+    try:
+        return ssh_remove(args.target, config=config, port=args.port)
+    except SshAddError as error:
+        return {"ok": False, "error": str(error)}
+
+
 def parser():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--config", help="LabMon config file (default: $LABMON_CONFIG or ~/.config/labmon/config.json)")
@@ -374,6 +410,16 @@ def parser():
     e = sub.add_parser("enroll", help="Verify the node's manifest and, after approval, register it")
     e.add_argument("node")
     e.add_argument("--yes", action="store_true", help="Skip the typed confirmation")
+    s = sub.add_parser("ssh-add", help="Add a node the hub reaches over SSH (no Tailscale needed)")
+    s.add_argument("node")
+    s.add_argument("--target", required=True, help="user@host; the host must already be in your ~/.ssh/known_hosts")
+    s.add_argument("--port", type=int, default=22)
+    s.add_argument("--role", required=True, help="What the node does, shown on the dashboard")
+    s.add_argument("--name", help="Display name (default: the node id)")
+    s.add_argument("--yes", action="store_true", help="Skip the typed confirmation")
+    r = sub.add_parser("ssh-remove", help="Remove the hub's key and the readers from an SSH node")
+    r.add_argument("--target", required=True)
+    r.add_argument("--port", type=int, default=22)
     return p
 
 
@@ -386,6 +432,10 @@ def main(argv=None):
                                            ssh_target=args.ssh_target, ttl_hours=args.ttl_hours)}
         elif args.action == "deliver":
             result = deliver(args.node, state_dir=config.state_dir)
+        elif args.action == "ssh-add":
+            result = ssh_add_command(args, config)
+        elif args.action == "ssh-remove":
+            result = ssh_remove_command(args, config)
         else:
             result = enroll(args.node, config=config, assume_yes=args.yes)
     except (EnrollError, RegistryError, ConfigError) as error:
