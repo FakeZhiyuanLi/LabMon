@@ -1,7 +1,8 @@
 // Nodes: pick a machine, see how it's doing and what runs on it.
 
-import { esc, pct, bytes, rate, ago, uptime, num, isNum, dateTime } from "./format.js";
-import { nodeLevel, NODE_TEXT, serviceLevel, serviceText, nodeIssues, serviceCounts } from "./health.js";
+import { esc, pct, bytes, rate, ago, uptime, num, isNum, dateTime, temp } from "./format.js";
+import { nodeLevel, NODE_TEXT, serviceLevel, serviceText, nodeIssues, serviceCounts, temperatureLevel } from "./health.js";
+import { prefs, NODE_COLUMNS } from "./prefs.js";
 import { dot, pill, meter, sparkline, empty, sectionHead, linkButtons, projectPill, NO_NODES_HINT, environmentRow, sortEnvironments, envLevel } from "./ui.js";
 
 export const RANGES = [["1h", "1 hour"], ["6h", "6 hours"], ["24h", "24 hours"], ["7d", "7 days"], ["30d", "30 days"], ["90d", "90 days"]];
@@ -34,7 +35,7 @@ function metaLine(node) {
   if (isNum(m.uptimeSeconds)) parts.push(`up ${uptime(m.uptimeSeconds)}`);
   if (isNum(m.cpuCores)) parts.push(`${m.cpuCores} cores`);
   if (isNum(m.load1)) parts.push(`load ${num(m.load1, 2)}`);
-  if (isNum(m.temperatureC)) parts.push(`${num(m.temperatureC)} °C`);
+  if (isNum(m.temperatureC)) parts.push(temp(m.temperatureC));
   if (isNum(m.powerWatts)) parts.push(`${num(m.powerWatts, 1)} W (components)`);
   return parts.map(esc).join(" · ");
 }
@@ -64,7 +65,7 @@ function metrics(node, points, range) {
 function thermalTiles(m, points) {
   let html = "";
   if (isNum(m.temperatureC)) {
-    html += tile("Temperature", `${num(m.temperatureC)} °C`, m.temperatureLabel || "CPU", sparkline(points, "temperatureC", { max: 110 }));
+    html += tile("Temperature", temp(m.temperatureC), m.temperatureLabel || "CPU", sparkline(points, "temperatureC", { max: 110 }));
   }
   const clock = isNum(m.cpuFreqMhz) && isNum(m.cpuMaxFreqMhz) ? `${num(m.cpuFreqMhz / 1000, 1)} of ${num(m.cpuMaxFreqMhz / 1000, 1)} GHz` : "";
   const total = points.reduce((sum, p) => sum + (isNum(p.throttleEvents) ? p.throttleEvents : 0), 0);
@@ -220,27 +221,77 @@ function usageCell(value, used, total) {
   return `<td class="usage"><div class="usage-top"><span class="num">${pct(value)}</span><small>${isNum(total) ? esc(bytes(used)) + " / " + esc(bytes(total)) : ""}</small></div>${meter(value)}</td>`;
 }
 
-function nodeRow(n) {
+const LEVEL_ORDER = { problem: 0, unknown: 1, warn: 2, ok: 3, idle: 4, muted: 5 };
+
+// The node table's columns: a cell for a reachable node and a value to sort by (null sorts last).
+const COLUMNS = {
+  status: {
+    cell: (n, level) => `<td>${pill(level, NODE_TEXT[level])}</td>`,
+    sort: (n) => LEVEL_ORDER[nodeLevel(n)] ?? 9,
+    always: true,
+  },
+  cpu: {
+    cell: (n, level, m) =>
+      `<td class="usage"><div class="usage-top"><span class="num">${pct(m.cpuPercent)}</span><small>${isNum(m.cpuCores) ? m.cpuCores + " cores" : ""}${isNum(m.load1) ? " · load " + num(m.load1, 2) : ""}</small></div>${meter(m.cpuPercent)}</td>`,
+    sort: (n) => n.metrics?.cpuPercent,
+  },
+  memory: { cell: (n, level, m) => usageCell(m.memoryPercent, m.memoryUsedBytes, m.memoryTotalBytes), sort: (n) => n.metrics?.memoryPercent },
+  disk: { cell: (n, level, m) => usageCell(m.diskPercent, m.diskUsedBytes, m.diskTotalBytes), sort: (n) => n.metrics?.diskPercent },
+  network: {
+    cell: (n, level, m) => `<td class="num nowrap">${esc(rate(m.networkRxBytesPerSec))}<small class="block">out ${esc(rate(m.networkTxBytesPerSec))}</small></td>`,
+    sort: (n) => n.metrics?.networkRxBytesPerSec,
+  },
+  temperature: {
+    cell: (n, level, m) =>
+      isNum(m.temperatureC)
+        ? `<td class="num nowrap temp-${temperatureLevel(m.temperatureC)}">${esc(temp(m.temperatureC))}${isNum(m.throttleEvents) && m.throttleEvents > 0 ? '<small class="block text-warn">throttling</small>' : ""}</td>`
+        : `<td class="num"><small title="This node reports no temperature">—</small></td>`,
+    sort: (n) => n.metrics?.temperatureC,
+  },
+  services: {
+    cell: (n) => {
+      const c = serviceCounts(n);
+      return `<td class="nowrap">${(n.services || []).length ? `${c.ok}<small> running</small>${c.problem ? ` <span class="text-problem">${c.problem} failed</span>` : ""}` : `<small title="This node has no service list">no list</small>`}</td>`;
+    },
+    // Failed services first, then the most running.
+    sort: (n) => ((n.services || []).length ? serviceCounts(n).problem * 1000 + serviceCounts(n).ok : null),
+  },
+  uptime: { cell: (n, level, m) => `<td class="num nowrap">${esc(uptime(m.uptimeSeconds))}</td>`, sort: (n) => n.metrics?.uptimeSeconds },
+};
+const HEADINGS = Object.fromEntries(NODE_COLUMNS);
+
+export function sortNodes(nodes, sort) {
+  if (!sort?.key) return nodes;
+  const value = sort.key === "name" ? (n) => (n.name || n.id).toLowerCase() : COLUMNS[sort.key]?.sort;
+  if (!value) return nodes;
+  const sign = sort.dir === "asc" ? 1 : -1;
+  return [...nodes].sort((a, b) => {
+    const x = value(a);
+    const y = value(b);
+    const xMissing = x === null || x === undefined;
+    const yMissing = y === null || y === undefined;
+    if (xMissing || yMissing) return xMissing === yMissing ? 0 : xMissing ? 1 : -1;
+    return (x < y ? -1 : x > y ? 1 : 0) * sign;
+  });
+}
+
+function nodeRow(n, columns) {
   const level = nodeLevel(n);
   const m = n.metrics || {};
   const href = `#nodes/${encodeURIComponent(n.id)}`;
-  const c = serviceCounts(n);
   const reachable = n.status === "online" || n.status === "stale";
-  const services = (n.services || []).length
-    ? `${c.ok}<small> running</small>${c.problem ? ` <span class="text-problem">${c.problem} failed</span>` : ""}`
-    : `<small>no list</small>`;
-  const cells = reachable
-    ? `<td class="usage"><div class="usage-top"><span class="num">${pct(m.cpuPercent)}</span><small>${isNum(m.cpuCores) ? m.cpuCores + " cores" : ""}${isNum(m.load1) ? " · load " + num(m.load1, 2) : ""}</small></div>${meter(m.cpuPercent)}</td>` +
-      usageCell(m.memoryPercent, m.memoryUsedBytes, m.memoryTotalBytes) +
-      usageCell(m.diskPercent, m.diskUsedBytes, m.diskTotalBytes) +
-      `<td class="num nowrap">${esc(rate(m.networkRxBytesPerSec))}<small class="block">out ${esc(rate(m.networkTxBytesPerSec))}</small></td>` +
-      `<td class="nowrap">${services}</td>` +
-      `<td class="num nowrap">${esc(uptime(m.uptimeSeconds))}${isNum(m.temperatureC) ? `<small class="block">${num(m.temperatureC)} °C</small>` : ""}</td>`
-    : `<td colspan="6" class="down-cell">No data since ${esc(n.lastSuccess ? ago(n.lastSuccess) : "it was added")}</td>`;
+  const metricColumns = columns.filter((c) => !COLUMNS[c].always);
+  const cells = columns.includes("status") ? COLUMNS.status.cell(n, level, m) : "";
+  const rest = reachable
+    ? metricColumns.map((c) => COLUMNS[c].cell(n, level, m)).join("")
+    : metricColumns.length
+      ? `<td colspan="${metricColumns.length}" class="down-cell">No data since ${esc(n.lastSuccess ? ago(n.lastSuccess) : "it was added")}</td>`
+      : "";
+  const role = n.role || "";
   return (
     `<tr class="node-row level-${level}" data-href="${href}">` +
-    `<th scope="row"><a href="${href}">${dot(level)}<span><strong>${esc(n.name || n.id)}</strong><small>${n.transport === "ssh" ? "SSH · " : ""}${esc(n.role || "")}</small></span></a></th>` +
-    `<td>${pill(level, NODE_TEXT[level])}</td>${cells}</tr>`
+    `<th scope="row"><a href="${href}" title="${esc((n.name || n.id) + (role ? " — " + role : ""))}">${dot(level)}<span><strong>${esc(n.name || n.id)}</strong><small>${n.transport === "ssh" ? "SSH · " : ""}${esc(role)}</small></span></a></th>` +
+    `${cells}${rest}</tr>`
   );
 }
 
@@ -258,12 +309,20 @@ function renderOverview(data) {
   );
 }
 
-export function nodeTable(nodes) {
+// Columns and sort order come from this browser's view settings; headers are buttons that sort.
+export function nodeTable(nodes, { columns = prefs().nodeColumns, sort = prefs().nodeSort } = {}) {
+  const heading = (key, text) => {
+    const active = sort.key === key;
+    const aria = active ? (sort.dir === "asc" ? "ascending" : "descending") : "none";
+    const arrow = active ? (sort.dir === "asc" ? "▲" : "▼") : "";
+    return `<th scope="col" aria-sort="${aria}"><button type="button" class="sort-btn" data-sort-nodes="${key}" title="Sort by ${esc(text.toLowerCase())}">${esc(text)}<span class="sort-arrow" aria-hidden="true">${arrow}</span></button></th>`;
+  };
   return (
     `<section class="panel panel-table"><div class="table-scroll"><table class="node-table"><thead><tr>` +
-    `<th scope="col">Node</th><th scope="col">Status</th><th scope="col">CPU</th><th scope="col">Memory</th><th scope="col">Disk</th>` +
-    `<th scope="col">Network in</th><th scope="col">Services</th><th scope="col">Uptime</th></tr></thead><tbody>` +
-    nodes.map(nodeRow).join("") +
+    heading("name", "Node") +
+    columns.map((c) => heading(c, HEADINGS[c])).join("") +
+    `</tr></thead><tbody>` +
+    sortNodes(nodes, sort).map((n) => nodeRow(n, columns)).join("") +
     `</tbody></table></div></section>`
   );
 }

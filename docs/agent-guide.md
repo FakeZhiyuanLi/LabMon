@@ -196,6 +196,15 @@ labmon task update <id> '{"status": "done"}'
 labmon note add <project-id> "Backup ran 42 min; disk at 62%"
 ```
 
+## People edit the layout too
+
+The dashboard has its own layout editor (**Customize → Edit layout…**). It
+sends the same kind of proposal you do, with the person's Tailscale login as
+the author, so a proposal you did not make may be waiting: list them with
+`dashboard_history` and `dashboard_show`, and never apply one the user did not
+approve. View settings (theme, units, columns, hidden sidebar pages) are kept
+in each browser and are not part of the spec.
+
 ## The service catalog
 
 The catalog says what runs in the homelab and how to use it, so that one

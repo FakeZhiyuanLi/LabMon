@@ -12,9 +12,13 @@ import { renderActivity, defaultActivityFilters } from "./activity.js";
 import { renderServices, defaultServiceFilters, failedServiceCount } from "./services.js";
 import { renderTailnet } from "./tailnet.js";
 import { renderCatalog, renderCatalogCard, defaultCatalogFilters } from "./catalog.js";
+import { loadPrefs, prefs, updatePrefs, resetPrefs, applyPrefs, settingsHTML, nextSort } from "./prefs.js";
+import { loadEditor, newEditor, clearEditor, saveEditor, renderLayoutEditor, layoutClick, layoutInput, localProblems } from "./layout.js";
+import { shortcutHandler, helpHTML } from "./shortcuts.js";
 import { createEditor } from "./editor.js";
 
-const POLL_SECONDS = 15;
+loadPrefs();
+applyPrefs();
 // Longer windows change slowly, so their history is fetched less often.
 const HISTORY_MAX_AGE_MS = { "1h": 30000, "6h": 60000, "24h": 120000, "7d": 600000, "30d": 1800000, "90d": 3600000 };
 
@@ -31,6 +35,10 @@ const state = {
   history: new Map(), // "node|range" -> { at, points }
   filters: { projects: defaultProjectFilters(), tasks: defaultTaskFilters(), activity: defaultActivityFilters(), services: defaultServiceFilters(), catalog: defaultCatalogFilters() },
   catalog: null, // the full catalog (cards with usage notes, open proposals), loaded on the Catalog page
+  layout: null, // the layout editor's draft (see layout.js)
+  widgetCatalog: null, // widget types and their options, for the layout editor
+  canPropose: true, // false for read-only viewers
+  pointerDown: false,
   pendingRender: false,
   lastHTML: "",
 };
@@ -69,16 +77,29 @@ function viewHTML() {
   if (route.view === "tasks") return renderTasks(data, filters.tasks);
   if (route.view === "activity") return renderActivity(data, filters.activity);
   if (route.view === "tailnet") return renderTailnet(data);
+  if (route.view === "layout") {
+    if (!state.canPropose) return `<div class="empty"><p class="empty-title">You can view this dashboard but not propose changes</p><p>Ask the owner for the propose role.</p></div>`;
+    if (state.preview) return `<div class="empty"><p class="empty-title">Close the proposal preview to edit the layout</p></div>`;
+    if (!state.layout) state.layout = loadEditor(state.dashboard);
+    return renderLayoutEditor(state.layout, data, state.widgetCatalog, { history: historyPoints });
+  }
   if (route.view === "catalog") {
     // Until the full catalog arrives, list the overview's cards (they carry no usage notes).
     const catalog = state.catalog || { services: data.catalog?.services || [], pending: data.catalog?.pending || 0 };
     return route.id ? renderCatalogCard(data, catalog, route.id) : renderCatalog(data, catalog, filters.catalog);
   }
   const page = pageOf(state.dashboard.spec, route.view);
-  return page ? renderPage(page, data, { history: historyPoints }) : "";
+  if (!page) return "";
+  const edit = state.canPropose && !state.preview ? `<p class="page-edit"><a class="text-link" href="#layout" data-edit-page="${esc(page.id)}">Edit this page</a></p>` : "";
+  return renderPage(page, data, { history: historyPoints }) + edit;
 }
 
 function render() {
+  // Re-drawing between a press and its release would swallow the click; draw right after it instead.
+  if (state.pointerDown) {
+    state.pendingRender = true;
+    return;
+  }
   const root = $("#view");
   const active = document.activeElement;
   const keep = active && root.contains(active) && active.id ? { id: active.id, start: active.selectionStart, end: active.selectionEnd } : null;
@@ -102,10 +123,11 @@ function render() {
 function renderNav() {
   const spec = state.dashboard?.spec;
   if (!spec) return;
-  const key = JSON.stringify([spec.title, spec.nav, (spec.pages || []).map((p) => [p.id, p.title])]);
+  const hidden = prefs().hiddenPages.filter((id) => id !== state.route.view);
+  const key = JSON.stringify([spec.title, spec.nav, (spec.pages || []).map((p) => [p.id, p.title]), hidden]);
   if (state.navKey === key) return;
   state.navKey = key;
-  $("#nav").innerHTML = navHTML(spec);
+  $("#nav").innerHTML = navHTML(spec, hidden);
   $("#brand-name").textContent = spec.title;
   $("#brand-mark").textContent = spec.title.trim().charAt(0).toUpperCase() || "L";
 }
@@ -146,6 +168,7 @@ function renderChrome() {
 function renderViewer(viewer) {
   const el = $("#viewer");
   const readOnly = Boolean(viewer?.identified) && viewer.role !== "write";
+  state.canPropose = !viewer?.identified || viewer.role === "write" || viewer.role === "propose";
   document.body.classList.toggle("is-readonly", readOnly);
   el.classList.toggle("is-open", Boolean(viewer) && !viewer.identified);
   if (viewer && !viewer.identified) {
@@ -166,6 +189,9 @@ function renderConnection() {
   if (state.error && state.data) {
     el.className = "connection is-down";
     el.textContent = `Reconnecting… last update ${ago(state.lastSuccess)}`;
+  } else if (state.lastSuccess && !prefs().refreshSeconds) {
+    el.className = "connection";
+    el.textContent = `Paused · updated ${ago(state.lastSuccess)}`;
   } else if (state.lastSuccess) {
     el.className = "connection is-live";
     el.textContent = `Live · updated ${ago(state.lastSuccess)}`;
@@ -193,6 +219,11 @@ function historyWanted() {
   if (state.route.view === "nodes") {
     const node = selectedNodeId(state.data, state.route.id);
     return node ? [[node, state.range]] : [];
+  }
+  if (state.route.view === "layout") {
+    const known = new Set((state.data.nodes || []).map((n) => n.id));
+    const page = state.layout && pageOf(state.layout.draft, state.layout.page);
+    return historyNeeds(page).filter(([node]) => known.has(node));
   }
   const known = new Set((state.data.nodes || []).map((n) => n.id));
   const wanted = historyNeeds(pageOf(state.dashboard?.spec, state.route.view)).filter(([node]) => known.has(node));
@@ -228,6 +259,17 @@ function adoptDashboard(dashboard) {
   return changed;
 }
 
+// The widget catalog, once, for the layout editor.
+async function loadWidgetCatalog() {
+  if (state.route.view !== "layout" || state.widgetCatalog) return;
+  try {
+    state.widgetCatalog = await api.widgetCatalog();
+    render();
+  } catch (error) {
+    toast(`Can't load the widget catalog: ${error.message}`, true);
+  }
+}
+
 // The full catalog is fetched only while its page is open.
 async function loadCatalog() {
   if (state.route.view !== "catalog") return;
@@ -254,6 +296,7 @@ async function refresh({ fromPoll = false } = {}) {
     else render();
     loadHistory();
     loadCatalog();
+    loadWidgetCatalog();
   } catch (error) {
     state.error = error.message;
     if (state.data) renderConnection();
@@ -271,7 +314,73 @@ const editor = createEditor({ getData: () => state.data, onSaved: () => refresh(
 const find = (kind, id) => (state.data?.[kind] || []).find((x) => x.id === id);
 const currentProject = () => (state.route.view === "projects" ? state.route.id : null);
 
+async function proposeLayout() {
+  const ed = state.layout;
+  const local = localProblems(ed.draft, state.widgetCatalog);
+  if (!ed.note.trim()) local.push({ path: "note", message: "write a short note: what changed and why" });
+  if (local.length) {
+    ed.problems = local;
+    render();
+    return;
+  }
+  ed.busy = true;
+  render();
+  try {
+    ed.result = await api.proposeLayout({ spec: ed.draft, note: ed.note.trim(), baseVersion: ed.base });
+    ed.problems = [];
+    toast("Proposal sent. Apply it on the hub to make it live.");
+  } catch (error) {
+    ed.problems = error.problems || [{ path: "", message: error.message }];
+  } finally {
+    ed.busy = false;
+    saveEditor(ed);
+    render();
+  }
+}
+
+async function copyFrom(selector) {
+  const input = $(selector);
+  if (!input) return;
+  input.focus();
+  input.select();
+  try {
+    await navigator.clipboard.writeText(input.value);
+  } catch {
+    document.execCommand?.("copy"); // plain http on a tailnet has no clipboard API
+  }
+  toast("Copied");
+}
+
 document.addEventListener("click", (event) => {
+  const sortButton = event.target.closest("[data-sort-nodes]");
+  if (sortButton) {
+    updatePrefs({ nodeSort: nextSort(prefs().nodeSort, sortButton.dataset.sortNodes) });
+    render();
+    return;
+  }
+  const layoutControl = event.target.closest("[data-layout]");
+  if (layoutControl && state.layout && state.widgetCatalog) {
+    const name = layoutControl.dataset.layout;
+    if (name === "propose") proposeLayout();
+    else if (name === "reset") {
+      clearEditor();
+      state.layout = newEditor(state.dashboard);
+      render();
+    } else if (layoutClick(layoutControl, state.layout, state.widgetCatalog, state.data, $("#view"))) render();
+    return;
+  }
+  const editPage = event.target.closest("[data-edit-page]");
+  if (editPage && state.dashboard) {
+    if (!state.layout) state.layout = loadEditor(state.dashboard);
+    state.layout.page = editPage.dataset.editPage;
+    state.layout.widget = null;
+    saveEditor(state.layout);
+  }
+  const copy = event.target.closest("[data-copy]");
+  if (copy) {
+    copyFrom(copy.dataset.copy);
+    return;
+  }
   const action = event.target.closest("[data-action]");
   if (action) {
     const { action: name, id, project, status } = action.dataset;
@@ -334,10 +443,21 @@ function onFilter(event) {
   render();
 }
 
+const inLayout = (el) => state.route.view === "layout" && state.layout && state.widgetCatalog && (el.dataset.layoutField || el.dataset.opt);
+
 $("#view").addEventListener("input", (event) => {
+  // Text typed into the layout editor updates the draft at once; the page redraws when the field is left.
+  if (inLayout(event.target)) {
+    layoutInput(event.target, state.layout, state.widgetCatalog, $("#view"));
+    return;
+  }
   if (event.target.tagName === "INPUT" && event.target.type !== "checkbox") onFilter(event);
 });
 $("#view").addEventListener("change", async (event) => {
+  if (inLayout(event.target)) {
+    if (layoutInput(event.target, state.layout, state.widgetCatalog, $("#view"))) render();
+    return;
+  }
   if (event.target.tagName === "SELECT" || event.target.type === "checkbox") onFilter(event);
   const taskId = event.target.dataset.moveTask;
   const task = taskId && find("tasks", taskId);
@@ -372,14 +492,91 @@ $("#view").addEventListener(
 );
 $("#refresh").addEventListener("click", () => refresh());
 
-document.addEventListener("keydown", (event) => {
-  if (event.key !== "/" || /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement?.tagName) || $("#editor").open) return;
-  const search = $("#view input[type=search]");
-  if (search) {
-    event.preventDefault();
-    search.focus();
-  }
+document.addEventListener("pointerdown", () => (state.pointerDown = true), true);
+const pointerUp = () => {
+  state.pointerDown = false;
+  setTimeout(() => state.pendingRender && renderSoon(), 0); // after the click has been handled
+};
+document.addEventListener("pointerup", pointerUp, true);
+document.addEventListener("pointercancel", pointerUp, true);
+$("#view").addEventListener("focusin", (event) => {
+  if (event.target.matches?.("[data-select-all]")) event.target.select();
 });
+
+// ---- view settings, sidebar and shortcuts --------------------------------------
+
+let pollTimer = null;
+function schedulePoll() {
+  clearInterval(pollTimer);
+  const seconds = prefs().refreshSeconds;
+  pollTimer = seconds ? setInterval(() => !document.hidden && refresh({ fromPoll: true }), seconds * 1000) : null;
+  renderConnection();
+}
+
+const navItems = () => (state.dashboard?.spec?.nav || []).map((id) => [id, pageTitle(state.dashboard.spec, id)]);
+
+function openSettings() {
+  $("#settings-body").innerHTML = settingsHTML(prefs(), navItems(), { canEditLayout: state.canPropose && !state.preview });
+  if (!$("#settings").open) $("#settings").showModal();
+}
+
+$("#settings-open").addEventListener("click", openSettings);
+$("#settings-reset").addEventListener("click", () => {
+  resetPrefs();
+  applyPrefs();
+  schedulePoll();
+  openSettings();
+  state.navKey = "";
+  render();
+});
+$("#settings-form").addEventListener("change", (event) => {
+  const form = event.currentTarget;
+  const t = event.target;
+  const checked = (name) => [...form.querySelectorAll(`input[name="${name}"]`)].filter((b) => b.checked).map((b) => b.value);
+  if (t.name === "theme" || t.name === "density" || t.name === "tempUnit") updatePrefs({ [t.name]: t.value });
+  else if (t.name === "refreshSeconds") {
+    updatePrefs({ refreshSeconds: Number(t.value) });
+    schedulePoll();
+  } else if (t.name === "nodeColumns") updatePrefs({ nodeColumns: checked("nodeColumns") });
+  else if (t.name === "navShown") {
+    const shown = new Set(checked("navShown"));
+    updatePrefs({ hiddenPages: navItems().map(([id]) => id).filter((id) => !shown.has(id)) });
+  }
+  applyPrefs();
+  state.navKey = "";
+  render();
+});
+$("#settings").addEventListener("click", (event) => {
+  if (event.target.closest("[data-close-settings]")) $("#settings").close();
+});
+
+function toggleSidebar() {
+  updatePrefs({ sidebarCollapsed: !prefs().sidebarCollapsed });
+  applyPrefs();
+}
+$("#sidebar-hide").addEventListener("click", toggleSidebar);
+$("#sidebar-show").addEventListener("click", toggleSidebar);
+
+function openHelp() {
+  $("#help-body").innerHTML = helpHTML();
+  $("#help").showModal();
+}
+$("#help-open").addEventListener("click", openHelp);
+
+document.addEventListener(
+  "keydown",
+  shortcutHandler(
+    {
+      go: (route) => (location.hash = route ? "#" + route : "#" + landingId(state.dashboard?.spec)),
+      refresh: () => refresh(),
+      customize: openSettings,
+      toggleSidebar,
+      help: openHelp,
+      search: () => $("#view input[type=search]")?.focus(),
+    },
+    { anyDialogOpen: () => [...document.querySelectorAll("dialog")].some((d) => d.open) },
+  ),
+);
 
 window.addEventListener("hashchange", () => {
   state.route = parseRoute();
@@ -387,6 +584,7 @@ window.addEventListener("hashchange", () => {
   window.scrollTo(0, 0);
   loadHistory();
   loadCatalog();
+  loadWidgetCatalog();
 });
 
 document.addEventListener("visibilitychange", () => {
@@ -411,5 +609,5 @@ async function start() {
 }
 
 start();
-setInterval(() => !document.hidden && refresh({ fromPoll: true }), POLL_SECONDS * 1000);
+schedulePoll();
 setInterval(renderConnection, 5000);

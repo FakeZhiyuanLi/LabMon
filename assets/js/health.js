@@ -1,12 +1,17 @@
 // Turns raw observations into a judgement the user can act on.
 // Levels: "ok" | "idle" | "warn" | "problem" | "unknown".
 
-import { isNum, isOverdue, hostOf } from "./format.js";
+import { isNum, isOverdue, hostOf, temp } from "./format.js";
 
 const DISK_WARN = 80;
 const DISK_PROBLEM = 90;
 const MEMORY_WARN = 90;
 const TEMPERATURE_WARN = 90;
+const TEMPERATURE_WARM = 80;
+
+// Hot enough to flag (the hub's default alert is 90 °C), or worth a glance.
+export const temperatureLevel = (celsius) =>
+  !isNum(celsius) ? "neutral" : celsius >= TEMPERATURE_WARN ? "problem" : celsius >= TEMPERATURE_WARM ? "warn" : "ok";
 
 // systemd units: "inactive/dead" is a finished oneshot or a deliberately
 // disabled unit, which is normal; "failed" or a missing unit needs a look.
@@ -39,7 +44,7 @@ export function nodeIssues(node) {
     });
   }
   if (isNum(m.temperatureC) && m.temperatureC >= TEMPERATURE_WARN) {
-    issues.push({ level: "warn", text: `CPU at ${Math.round(m.temperatureC)} °C` });
+    issues.push({ level: "warn", text: `CPU at ${temp(m.temperatureC)}` });
   }
   if ((isNum(m.throttleEvents) && m.throttleEvents > 0) || (isNum(m.cpuSpeedLimitPercent) && m.cpuSpeedLimitPercent < 100)) {
     issues.push({ level: "warn", text: "Thermal throttling" });

@@ -4,10 +4,11 @@
 const TIMEOUT_MS = 12000;
 
 export class ApiError extends Error {
-  constructor(message, status, current) {
+  constructor(message, status, current, problems) {
     super(message);
     this.status = status;
     this.current = current;
+    this.problems = problems; // a refused layout: [{path, message}]
   }
 }
 
@@ -31,7 +32,7 @@ async function request(path, { method = "GET", body } = {}) {
     }
     if (!response.ok) {
       const message = data.message || data.error?.message || `Request failed (${response.status})`;
-      throw new ApiError(message, response.status, data.current);
+      throw new ApiError(message, response.status, data.current, data.problems);
     }
     return data;
   } catch (error) {
@@ -47,6 +48,8 @@ export const api = {
   overview: () => request("/api/overview"),
   dashboard: (proposal) => request("/api/dashboard" + (proposal ? `?proposal=${encodeURIComponent(proposal)}` : "")),
   catalog: () => request("/api/catalog"),
+  widgetCatalog: () => request("/api/dashboard/catalog"),
+  proposeLayout: (body) => request("/api/dashboard/proposals", { method: "POST", body }),
   history: (node, range) => request(`/api/history?node=${encodeURIComponent(node)}&range=${encodeURIComponent(range)}`),
   createProject: (body) => request("/api/projects", { method: "POST", body }),
   updateProject: (id, body) => request(`/api/projects/${encodeURIComponent(id)}`, { method: "PATCH", body }),

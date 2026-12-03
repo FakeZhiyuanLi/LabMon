@@ -12,14 +12,16 @@ export const landingId = (spec) => spec?.nav?.[0] || "nodes";
 
 // Any built-in page or spec page is routable, even when it is not in the nav.
 export function resolveRoute(spec, raw) {
-  if (BUILTIN_PAGES[raw] || pageOf(spec, raw)) return raw;
+  if (BUILTIN_PAGES[raw] || pageOf(spec, raw) || raw === "layout") return raw;
   return landingId(spec);
 }
 
-export const pageTitle = (spec, id) => BUILTIN_PAGES[id] || pageOf(spec, id)?.title || "Dashboard";
+export const pageTitle = (spec, id) => (id === "layout" ? "Edit layout" : BUILTIN_PAGES[id] || pageOf(spec, id)?.title || "Dashboard");
 
-export function navHTML(spec) {
+// `hidden`: pages this browser chose not to show (a view setting); they stay reachable by link.
+export function navHTML(spec, hidden = []) {
   return (spec?.nav || [])
+    .filter((id) => !hidden.includes(id))
     .map(
       (id) =>
         `<a href="#${esc(id)}" data-nav="${esc(id)}"><span>${esc(pageTitle(spec, id))}</span>` +

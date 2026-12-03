@@ -26,6 +26,7 @@ import uuid
 try:
     from alerts import AlertConfig, AlertEngine, describe_targets
     from catalog_store import CatalogStore, summary as catalog_summary
+    from dashboard_spec import SpecError, describe as describe_widgets
     from dashboard_store import DashboardError, DashboardStore
     from health_checks import CheckRunner, check_hosts, spec_checks
     from node_inventory import AMP_NAME as ENVIRONMENTS_AMP, mark_stale, parse_environments, with_kind
@@ -34,6 +35,7 @@ try:
 except ImportError:  # pragma: no cover - imported as scripts.tracker_backend
     from scripts.alerts import AlertConfig, AlertEngine, describe_targets
     from scripts.catalog_store import CatalogStore, summary as catalog_summary
+    from scripts.dashboard_spec import SpecError, describe as describe_widgets
     from scripts.dashboard_store import DashboardError, DashboardStore
     from scripts.health_checks import CheckRunner, check_hosts, spec_checks
     from scripts.node_inventory import AMP_NAME as ENVIRONMENTS_AMP, mark_stale, parse_environments, with_kind
@@ -184,14 +186,16 @@ def clean_text(value, limit=200):
 
 
 class APIError(Exception):
-    def __init__(self, status, code, message, current=None):
+    def __init__(self, status, code, message, current=None, problems=None):
         super().__init__(message)
-        self.status, self.code, self.message, self.current = status, code, message, current
+        self.status, self.code, self.message, self.current, self.problems = status, code, message, current, problems
 
     def payload(self):
         value = {"error": {"code": self.code, "message": self.message}, "message": self.message}
         if self.current is not None:
             value["current"] = self.current
+        if self.problems:
+            value["problems"] = self.problems
         return value
 
 
@@ -991,7 +995,7 @@ class TrackerApp:
         }
 
     def dashboard_view(self, query):
-        """The applied layout, or a proposal for preview. Layout is never written over HTTP."""
+        """The applied layout, or a proposal for preview. HTTP can propose a layout but never apply one."""
         ident = query.get("proposal", [""])[0]
         try:
             if not ident:
@@ -1000,6 +1004,24 @@ class TrackerApp:
             return {**proposal, "preview": True, "version": proposal["baseVersion"]}
         except DashboardError as error:
             raise APIError(error.status, error.code, error.message)
+
+    def propose_layout(self, body, author=None):
+        """A layout proposal from the browser's layout editor. Applying it stays a step on the hub."""
+        if not isinstance(body, dict) or set(body) - {"spec", "note", "baseVersion"}:
+            raise APIError(400, "invalid_field", "Send spec, note and baseVersion")
+        current = self.dashboard.current()["version"]
+        if body.get("baseVersion") != current:
+            raise APIError(409, "stale_proposal", f"The layout changed on the hub (now version {current}). Start over from the live layout.")
+        try:
+            result = self.dashboard.propose(body.get("spec"), note=body.get("note") or "", author=author or "browser",
+                                            known_nodes=self.store.node_ids, known_items=[p["id"] for p in self.store.projects()],
+                                            check_hosts=self._check_hosts())
+        except SpecError as error:
+            raise APIError(400, "invalid_spec", "The layout has problems", problems=error.problems)
+        except DashboardError as error:
+            raise APIError(error.status, error.code, error.message)
+        return {**result, "preview": f"/index.html?proposal={result['id']}", "apply": f"labmon dashboard apply {result['id']}",
+                "warnings": [{"path": w["path"], "message": w["message"]} for w in result["warnings"]]}
 
     def route(self, method, path, query, body=None, author=None):
         if method == "GET":
@@ -1013,6 +1035,8 @@ class TrackerApp:
                 return 200, {"activity": self.store.activity()}
             if path == "/api/dashboard":
                 return 200, self.dashboard_view(query)
+            if path == "/api/dashboard/catalog":
+                return 200, {**describe_widgets(), "checkHosts": sorted(self._check_hosts())}
             if path == "/api/history":
                 return 200, self.store.history(query.get("node", [""])[0], query.get("range", ["1h"])[0])
             if path == "/api/alerts":
@@ -1030,6 +1054,8 @@ class TrackerApp:
                 return 201, {"task": self.store.create_task(body)}
             if path == "/api/notes":
                 return 201, {"note": self.store.add_note(body)}
+            if path == "/api/dashboard/proposals":
+                return 201, self.propose_layout(body, author=author)
         match = re.fullmatch(r"/api/(projects|tasks)/([a-zA-Z0-9_-]{1,80})", path)
         if match and method == "PATCH":
             kind = "project" if match[1] == "projects" else "task"

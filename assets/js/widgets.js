@@ -3,7 +3,7 @@
 // The catalog and its options are defined (and validated) by
 // scripts/dashboard_spec.py; keep the two in step.
 
-import { esc, pct, rate, ago, label, shortDate, isOverdue, isNum, num, safeURL, hostOf } from "./format.js";
+import { esc, pct, rate, ago, label, shortDate, isOverdue, isNum, num, safeURL, hostOf, temp } from "./format.js";
 import { attentionItems, nodeLevel, NODE_TEXT, serviceCounts, serviceLevel, serviceText } from "./health.js";
 import { dot, pill, meter, sparkline, empty, sectionHead, linkButtons, placeChip, projectPill, NO_NODES_HINT, environmentRow, sortEnvironments, envLevel } from "./ui.js";
 import { collapseRepeats, repeatBadge } from "./activity.js";
@@ -19,7 +19,7 @@ export const METRICS = {
   diskPercent: { text: "Disk", percent: true },
   networkRxBytesPerSec: { text: "Network in", percent: false },
   networkTxBytesPerSec: { text: "Network out", percent: false },
-  temperatureC: { text: "Temperature", unit: "°C", max: 110 },
+  temperatureC: { text: "Temperature", format: (v) => temp(v), max: 110 },
   cpuFreqPercent: { text: "CPU clock", percent: true },
   throttleEvents: { text: "Throttle events", unit: "events" },
 };
@@ -105,7 +105,7 @@ function metricChart(data, w, ctx) {
   const range = w.range || "1h";
   if (!node) return panel(w.title || metric.text, `<p class="muted-note">Node "${esc(w.node)}" is not registered.</p>`);
   const value = (node.metrics || {})[w.metric];
-  const shown = metric.percent ? pct(value, 1) : metric.unit ? (isNum(value) ? `${num(value)} ${metric.unit}` : "—") : rate(value);
+  const shown = metric.format ? metric.format(value) : metric.percent ? pct(value, 1) : metric.unit ? (isNum(value) ? `${num(value)} ${metric.unit}` : "—") : rate(value);
   const points = ctx.history(node.id, range);
   return (
     `<section class="panel metric-widget"><div class="tile-head"><span>${esc(w.title || `${node.name || node.id} · ${metric.text}`)}</span>` +

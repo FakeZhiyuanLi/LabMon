@@ -309,6 +309,27 @@ DeepSeek or other models is in [docs/providers.md](docs/providers.md).
 A ready-made Claude Code skill is in
 [integrations/claude-code/skills/labmon](integrations/claude-code/skills/labmon/SKILL.md).
 
+#### Or edit the layout in the browser
+
+**Customize** (the ⚙ button, or <kbd>,</kbd>) has **Edit layout…**, and every
+page of your own has an **Edit this page** link. The editor lets you reorder
+the sidebar, add and rename pages, and add, move, remove and set up widgets
+with forms built from the same widget catalog agents use. A preview below
+shows the page with live data. **Send as proposal** stores it like an
+agent's proposal and gives you the `labmon dashboard apply ID` command to run
+on the hub; nothing changes until you do. A draft based on an older layout is
+refused, so two editors cannot overwrite each other.
+
+#### Make the view your own
+
+Settings that only change how this browser shows things are in **Customize**
+and are stored in the browser, not on the hub: light, dark or system theme,
+compact density, °C or °F, the refresh rate (or paused), which columns the
+node table shows, and which pages appear in the sidebar. Click a node-table
+heading to sort by it. Press <kbd>?</kbd> for keyboard shortcuts: <kbd>g</kbd>
+then a letter opens a page (<kbd>g</kbd> <kbd>n</kbd> for Nodes), <kbd>/</kbd>
+searches, <kbd>r</kbd> refreshes and <kbd>[</kbd> hides the sidebar.
+
 Open dashboards switch to the new layout within one poll. The agent can also
 add projects, tasks and notes (`labmon project add ...`). The full workflow,
 the spec format and notes for each provider are in
@@ -406,7 +427,9 @@ The security of LabMon rests on these points. Read them before you install it.
    and a forced `cat` of that manifest, so the key opens no shell. You can
    remove that line from `~/.ssh/authorized_keys` once the node is enrolled.
 6. **Only the hub applies layout changes.** Agents and people with the
-   `propose` or `write` role can submit proposals over HTTP (`/mcp`), but no
+   `propose` or `write` role can submit proposals over HTTP (`/mcp`, or the
+   dashboard's layout editor, which posts to `/api/dashboard/proposals` with
+   the same Origin checks as every other change), but no
    role can apply, roll back or reset the layout over HTTP: those tools are
    offered only by `labmon` on the hub, or by `labmon mcp` over stdio there
    (for example through `ssh hub labmon mcp`). The server enforces this, so a

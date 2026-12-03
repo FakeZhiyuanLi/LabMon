@@ -1,4 +1,4 @@
-// Pure formatting helpers. No DOM access, no state.
+// Pure formatting helpers. No DOM access; the only state is the temperature unit.
 
 export const esc = (value) =>
   String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -11,6 +11,14 @@ export function num(n, digits = 0) {
 }
 
 export const pct = (n, digits = 0) => (isNum(n) ? num(n, digits) + "%" : "—");
+
+// Temperatures arrive in °C; the viewer may prefer °F (a view setting).
+let tempUnit = "c";
+export const setTempUnit = (unit) => {
+  tempUnit = unit === "f" ? "f" : "c";
+};
+export const temp = (celsius, digits = 0) =>
+  isNum(celsius) ? (tempUnit === "f" ? num((celsius * 9) / 5 + 32, digits) + " °F" : num(celsius, digits) + " °C") : "—";
 
 export function bytes(value, digits = 1) {
   if (!isNum(value)) return "—";

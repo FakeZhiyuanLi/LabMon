@@ -12,14 +12,22 @@
 <a class="skip-link" href="#view">Skip to content</a>
 <div class="shell">
   <aside class="sidebar">
-    <a class="brand" href="#"><span id="brand-mark" class="brand-mark" aria-hidden="true">L</span><span id="brand-name">LabMon</span></a>
+    <div class="sidebar-head">
+      <a class="brand" href="#"><span id="brand-mark" class="brand-mark" aria-hidden="true">L</span><span id="brand-name">LabMon</span></a>
+      <button id="sidebar-hide" class="icon-btn" type="button" title="Hide the sidebar ([)" aria-label="Hide the sidebar">«</button>
+    </div>
     <nav id="nav" class="nav" aria-label="Main"><!-- built from the dashboard spec --></nav>
     <div class="sidebar-foot">
       <span id="viewer" class="viewer" hidden></span>
       <span id="connection" class="connection" role="status" aria-live="polite">Connecting…</span>
-      <button id="refresh" class="icon-btn" type="button" title="Refresh now" aria-label="Refresh now">↻</button>
+      <span class="foot-buttons">
+        <button id="help-open" class="icon-btn" type="button" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">?</button>
+        <button id="settings-open" class="icon-btn" type="button" title="Customize (,)" aria-label="Customize this view">⚙</button>
+        <button id="refresh" class="icon-btn" type="button" title="Refresh now (r)" aria-label="Refresh now">↻</button>
+      </span>
     </div>
   </aside>
+  <button id="sidebar-show" class="icon-btn sidebar-show" type="button" title="Show the sidebar ([)" aria-label="Show the sidebar">☰</button>
   <main id="view" class="main" tabindex="-1"></main>
 </div>
 
@@ -34,6 +42,19 @@
       <button id="editor-cancel" class="btn" type="button">Cancel</button>
       <button id="editor-save" class="btn primary" type="submit">Save</button>
     </footer>
+  </form>
+</dialog>
+<dialog id="settings" aria-labelledby="settings-title">
+  <form id="settings-form" method="dialog">
+    <header class="dialog-head"><h2 id="settings-title">Customize</h2><button class="icon-btn" type="submit" aria-label="Close">×</button></header>
+    <div id="settings-body" class="dialog-body"></div>
+    <footer class="dialog-foot"><button id="settings-reset" class="btn ghost" type="button">Reset to defaults</button><span class="spacer"></span><button class="btn primary" type="submit">Done</button></footer>
+  </form>
+</dialog>
+<dialog id="help" aria-labelledby="help-title">
+  <form method="dialog">
+    <header class="dialog-head"><h2 id="help-title">Keyboard shortcuts</h2><button class="icon-btn" type="submit" aria-label="Close">×</button></header>
+    <div id="help-body" class="dialog-body"></div>
   </form>
 </dialog>
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
