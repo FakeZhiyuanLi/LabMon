@@ -14,7 +14,11 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
-        python: ["3.9", "3.13"]
+        python: ["3.13"]
+        include:
+          # GitHub has no Python 3.9 for the newest Ubuntu runner; macOS still has it.
+          - os: macos-latest
+            python: "3.9"
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -30,3 +34,17 @@ jobs:
         run: node --test tests/js/*.test.mjs
       - name: Setup check runs
         run: python scripts/labmon.py setup check --json > /dev/null || test $? -eq 2
+
+  # The oldest supported Python on Linux, from the official image instead of the runner.
+  linux-python-3-9:
+    runs-on: ubuntu-latest
+    container: python:3.9-bookworm
+    steps:
+      - uses: actions/checkout@v4
+      # LabMon runs as a normal user, and some tests check file permissions that root would ignore.
+      - name: Add a normal user
+        run: useradd --create-home tester && chown -R tester "$GITHUB_WORKSPACE"
+      - name: Python tests
+        run: su tester -c "cd '$GITHUB_WORKSPACE' && python -m unittest discover -s tests"
+      - name: Setup check runs
+        run: su tester -c "cd '$GITHUB_WORKSPACE' && { python scripts/labmon.py setup check --json > /dev/null || test \$? -eq 2; }"
