@@ -28,6 +28,10 @@ change goes live only when you approve it.
   expiry, tags, exit nodes, and which ones LabMon monitors.
 - **Projects and tasks.** A shared tracker for what runs where, linked to the
   services each project depends on, with notes and an activity feed.
+- **A service catalog for your agents.** When an agent builds a service, it
+  publishes a card: endpoint, interface, requirements, limits and how to use
+  it. You approve it, and the next agent finds it instead of asking you.
+  Each card shows whether the service is up.
 - **Agents that can look things up.** Ask *"why is the NAS slow?"* and your
   agent reads live metrics, history, checks and alerts through read-only MCP
   tools.
@@ -285,7 +289,11 @@ claude mcp add --scope user labmon -- ssh hub labmon mcp
 
 Besides changing the layout, agents can diagnose: `nodes_status`,
 `node_detail`, `node_history`, `checks_status`, `alerts_list` and
-`tailnet_devices` only read.
+`tailnet_devices` only read. They can also search the service catalog
+(`services_catalog`, `service_get`) and publish a card for a service they
+built (`service_publish`); you approve it on the hub with
+`labmon catalog approve <id>`. See
+[the service catalog](docs/agent-guide.md#the-service-catalog).
 
 With an `access` policy in the config, the hub also serves these tools over
 HTTP inside your tailnet. Agents on any of your devices can then connect

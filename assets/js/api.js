@@ -46,6 +46,7 @@ async function request(path, { method = "GET", body } = {}) {
 export const api = {
   overview: () => request("/api/overview"),
   dashboard: (proposal) => request("/api/dashboard" + (proposal ? `?proposal=${encodeURIComponent(proposal)}` : "")),
+  catalog: () => request("/api/catalog"),
   history: (node, range) => request(`/api/history?node=${encodeURIComponent(node)}&range=${encodeURIComponent(range)}`),
   createProject: (body) => request("/api/projects", { method: "POST", body }),
   updateProject: (id, body) => request(`/api/projects/${encodeURIComponent(id)}`, { method: "PATCH", body }),

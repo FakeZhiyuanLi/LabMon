@@ -20,6 +20,7 @@ import tempfile
 import time
 
 from alerts import AlertStore, Notifier, describe_targets
+from catalog_store import KINDS, TRUST_NOTE, CatalogError, CatalogStore, summary as card_summary
 from dashboard_spec import SpecError, describe as describe_catalog, validate
 from health_checks import check_hosts as allowed_check_hosts
 from dashboard_store import DashboardError, DashboardStore
@@ -51,6 +52,7 @@ class Context:
         self.nodes = load_node_config(self.config.registry, self.config.tailnet_domain, self.config.collector_port)
         self.store = TrackerStore(self.config.state_dir, node_ids=[n["id"] for n in self.nodes], history_days=self.config.history_days)
         self.dashboard = DashboardStore(self.store)
+        self.catalog = CatalogStore(self.store)
         self.author = author or os.environ.get("LABMON_AUTHOR") or "cli"
 
     @property
@@ -86,6 +88,9 @@ def run(fn, *args, **kwargs):
         return False, {"ok": False, "error": "invalid_spec", "problems": error.problems}
     except (DashboardError, APIError) as error:
         return False, {"ok": False, "error": error.code, "message": error.message}
+    except CatalogError as error:
+        envelope = {"ok": False, "error": error.code, "message": error.message}
+        return False, ({**envelope, "problems": error.problems} if error.problems else envelope)
     except OAuthError as error:
         return False, {"ok": False, "error": error.error, "message": error.description}
     except (OpError, ConfigError, RegistryError) as error:
@@ -102,6 +107,7 @@ def describe(ctx):
             "projects": [{"id": p["id"], "name": p["name"], "status": p["status"], "node": p["node"]} for p in ctx.store.projects()],
             "preview_url_template": ctx.base_url() + "/index.html?proposal=<id>",
             "check_hosts": sorted(ctx.check_hosts),
+            "catalog": {"services": [s["id"] for s in ctx.catalog.services()], "kinds": list(KINDS)},
             "workflow": list(WORKFLOW)}
 
 
@@ -196,6 +202,78 @@ def task_delete(ctx, task_id):
 
 def note_add(ctx, project_id, text):
     return {"note": ctx.store.add_note({"projectId": project_id, "text": text})}
+
+
+# ---- service catalog ---------------------------------------------------------
+
+CARD_HELP = ("A card: id (lowercase-hyphen slug), name, summary (one line), kind (" + ", ".join(KINDS) + "), node "
+             "(a registered node id, external or unassigned), endpoint and interface (http(s) URLs, e.g. the MCP endpoint and "
+             "an OpenAPI or schema URL), connect (one line, e.g. the `claude mcp add ...` command), health (an http(s), tcp:// or "
+             "tls:// URL on a registered node that LabMon checks), requirements and limits (lists of short lines), usage "
+             "(Markdown, like a SKILL.md: when to use it, how, examples), owner, project (a project id), tags. Never put a "
+             "credential in a card: say where it is kept instead.")
+
+
+def _health(ctx):
+    uptime = ctx.store.check_uptime()
+    return {url: {**result, "uptime": uptime.get(url, {})} for url, result in ctx.store.latest_checks().items()}
+
+
+def _with_health(entry, checks):
+    url = entry.get("health")
+    return {**entry, "healthResult": checks.get(url) if url else None}
+
+
+def _matches(entry, query, kind, node, tag):
+    if kind and entry.get("kind") != kind or node and entry.get("node") != node or tag and tag not in entry.get("tags", []):
+        return False
+    if not query:
+        return True
+    text = " ".join(str(entry.get(k, "")) for k in ("id", "name", "summary", "usage", "owner")) + " " + " ".join(entry.get("tags", []))
+    return all(word in text.lower() for word in query.lower().split())
+
+
+def catalog_list(ctx, query="", kind="", node="", tag=""):
+    checks = _health(ctx)
+    found = [_with_health(card_summary(e), checks) for e in ctx.catalog.services() if _matches(e, query or "", kind, node, tag)]
+    return {"services": found, "pending": len(ctx.catalog.proposals()), "about": TRUST_NOTE,
+            "next": "Call service_get with an id for the usage notes."}
+
+
+def catalog_get(ctx, service_id):
+    entry = ctx.catalog.service(service_id)
+    if entry.get("status") != "active":
+        raise CatalogError("not_found", f"{service_id} was retired on {entry.get('updatedAt', '?')[:10]}", 404)
+    return {"service": _with_health(entry, _health(ctx)), "about": TRUST_NOTE}
+
+
+def catalog_publish(ctx, card, note=""):
+    result = ctx.catalog.propose_publish(card, note=note, author=ctx.author, places=ctx.node_ids, check_hosts=ctx.check_hosts,
+                                         project_ids=ctx.project_ids())
+    return {**result, "review": f"{ctx.base_url()}/index.html#catalog", "approve": f"labmon catalog approve {result['id']}",
+            "next": "Give the user the review link and the approve command. The card is not live until they approve it."}
+
+
+def catalog_retire(ctx, service_id, note):
+    result = ctx.catalog.propose_retire(service_id, note=note, author=ctx.author)
+    return {**result, "review": f"{ctx.base_url()}/index.html#catalog", "approve": f"labmon catalog approve {result['id']}"}
+
+
+def catalog_proposals(ctx):
+    return {"proposals": ctx.catalog.proposals()}
+
+
+def catalog_show(ctx, proposal_id):
+    return ctx.catalog.proposal(proposal_id)
+
+
+def catalog_approve(ctx, proposal_id):
+    return ctx.catalog.approve(proposal_id, approver=ctx.author, places=ctx.node_ids, check_hosts=ctx.check_hosts,
+                               project_ids=ctx.project_ids())
+
+
+def catalog_discard(ctx, proposal_id):
+    return ctx.catalog.discard(proposal_id)
 
 
 # ---- public endpoint for chat apps (owner only; never offered as MCP tools) ----
@@ -297,12 +375,13 @@ def alerts_test(ctx):
 
 
 def export(ctx):
-    """Projects, tasks, notes and layout history as one JSON document (no metrics, no secrets)."""
+    """Projects, tasks, notes, layout history and the catalog as one JSON document (no metrics, no secrets)."""
     with ctx.store.connection() as db:
         versions = [{"version": r[0], "createdAt": r[1], "author": r[2], "note": r[3], "source": r[4], "spec": json.loads(r[5])}
                     for r in db.execute("SELECT id, created_at, author, note, source, document FROM dashboard_versions ORDER BY id")]
     return {"exportedAt": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "projects": ctx.store.projects(),
-            "tasks": ctx.store.tasks(), "activity": ctx.store.activity(limit=500), "dashboardVersions": versions}
+            "tasks": ctx.store.tasks(), "activity": ctx.store.activity(limit=500), "dashboardVersions": versions,
+            "catalog": ctx.catalog.services(include_retired=True)}
 
 
 def backup(ctx, output=None):
@@ -348,4 +427,6 @@ def mcp_config(ctx):
                           "Why is <node> slow? Check its CPU, memory and history for the last 6 hours.",
                           "Add a 7-day disk chart for <node> to the home page and give me the preview link.",
                           "Which alerts fired this week, and are any still open?",
+                          "Is there a service in the homelab for <job>? How do I use it?",
+                          "Publish a catalog card for the service you just built.",
                           "Create a project for <idea> on <node> with three starter tasks."]}

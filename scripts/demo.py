@@ -3,8 +3,8 @@
 
 Needs no tailnet, no config and no nodes. Five invented machines (one
 reached over SSH instead of Tailscale) report
-changing numbers; there are projects, tasks, health checks, alerts and a
-tailnet list to click through, plus 30 days of history so the long charts
+changing numbers; there are projects, tasks, health checks, alerts, a
+service catalog and a tailnet list to click through, plus 30 days of history so the long charts
 are full. Everything lives in a temporary folder that is deleted on exit,
 and nothing is contacted over the network. By default it listens on
 127.0.0.1 only.
@@ -52,6 +52,34 @@ PROJECTS = [
      [("Renew the domain", "todo", "high")]),
     ({"name": "Zigbee sensors", "node": "pi", "status": "planned", "description": "Temperature sensors in every room."}, []),
 ]
+
+
+CATALOG = [
+    ({"id": "local-llm", "name": "Local LLM API", "summary": "Ollama on the GPU box: chat and embeddings for small models.",
+      "kind": "http-api", "node": "gpu", "endpoint": "http://gpu:11434/api", "interface": "https://github.com/ollama/ollama/blob/main/docs/api.md",
+      "health": "http://gpu:11434/", "owner": "Demo user", "tags": ["llm", "embeddings"],
+      "requirements": ["On the tailnet", "Pull a model before first use: ollama pull <model>"],
+      "limits": ["One request at a time; long prompts block other users", "No auth: never expose it beyond the tailnet"],
+      "usage": "# Local LLM API\n\nUse it for drafts, summaries and embeddings that should not leave the house.\n\n"
+               "```sh\ncurl http://gpu:11434/api/generate -d '{\"model\": \"llama3.2\", \"prompt\": \"Hello\"}'\n```\n\n"
+               "- Embeddings: POST /api/embed with {\"model\": \"nomic-embed-text\", \"input\": \"...\"}\n"
+               "- List models: GET /api/tags\n"}, "Local LLM experiments", "claude-code"),
+    ({"id": "media-library", "name": "Media library MCP", "summary": "Search the Jellyfin library and queue downloads from an agent.",
+      "kind": "mcp", "node": "media", "endpoint": "http://media:8765/mcp", "health": "http://media:8765/healthz",
+      "connect": "claude mcp add --transport http media http://media:8765/mcp", "tags": ["media"],
+      "requirements": ["On the tailnet"], "limits": ["Read-only for the library; downloads need the user's OK"],
+      "usage": "Tools: search_library(query), recently_added(days), queue_download(title).\n\n"
+               "Ask before queue_download: it uses the home connection."}, "Media server", "codex"),
+    ({"id": "restic-snapshots", "name": "Backup snapshots", "summary": "List and restore Restic snapshots of the photo library.",
+      "kind": "cli", "node": "nas", "connect": "ssh nas restic-snapshots --help", "tags": ["backup"],
+      "requirements": ["SSH access to nas"], "limits": ["Restores go to /srv/restore only"],
+      "usage": "restic-snapshots list            # newest first\nrestic-snapshots restore ID PATH # into /srv/restore/ID\n"},
+     "Family photo backup", "claude-code"),
+]
+PENDING_CARD = {"id": "site-deploy", "name": "Website deploy", "summary": "Build and publish the personal website from its repository.",
+                "kind": "cli", "node": "vps", "connect": "ssh deploy@vps.example.com site-deploy", "tags": ["website"],
+                "requirements": ["The deploy SSH key"], "limits": ["Production: run only when asked"],
+                "usage": "site-deploy           # build main and switch the live release\nsite-deploy rollback  # the previous release\n"}
 
 
 SSH_NODES = {"vps"}  # reached over SSH instead of Tailscale, to show both kinds
@@ -180,6 +208,15 @@ def seed(app, now):
                 db.execute("INSERT OR REPLACE INTO history_hourly VALUES (?,?,?)", (ident, at, json.dumps(point)))
     proposal = app.dashboard.propose(demo_spec(), note="Demo layout", author=VIEWER)
     app.dashboard.apply(proposal["id"])
+    # The service catalog: three approved cards and one waiting for approval.
+    projects = {p["name"]: p["id"] for p in store.projects()}
+    places, hosts = [n[0] for n in NODES], app._check_hosts()
+    for card, project, author in CATALOG:
+        published = app.catalog.propose_publish({**card, "project": projects[project]}, note="Built it", author=author,
+                                                places=places, check_hosts=hosts)
+        app.catalog.approve(published["id"], approver=VIEWER)
+    app.catalog.propose_publish({**PENDING_CARD, "project": projects["Personal website"]}, note="New deploy command",
+                                author="claude-code", places=places, check_hosts=hosts)
 
 
 def main(argv=None):

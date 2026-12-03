@@ -1,5 +1,6 @@
 // Projects: where each thing runs, how to open it, and what's next.
 
+import { projectCards } from "./catalog.js";
 import { esc, label, ago, shortDate, isOverdue, isNum } from "./format.js";
 import { dot, projectPill, linkButtons, placeChip, empty, sectionHead, NON_NODE_LABELS } from "./ui.js";
 import { serviceLevel, serviceText } from "./health.js";
@@ -141,6 +142,7 @@ export function renderProjectDetail(data, id) {
     (p.description ? `<p class="prose">${esc(p.description)}</p>` : empty("No description", "", `<button class="btn small" type="button" data-action="edit-project" data-id="${esc(p.id)}">Add one</button>`)) +
     `<dl class="facts">${facts.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>` +
     linkedServices(p, data.nodes || []) +
+    projectCards(data.catalog, p.id) +
     `</section>` +
     `<div>${taskList(p, data.tasks || [])}${history(p, data.activity || [])}</div></div>`
   );

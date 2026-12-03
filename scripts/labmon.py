@@ -23,6 +23,15 @@ Tracker data:
   task add JSON    | task update ID JSON | task delete ID
   note add PROJECT_ID TEXT
 
+Service catalog (cards say what runs where and how to use it):
+  catalog list [--query Q] [--kind K] [--node N] [--tag T]
+  catalog show SERVICE              one card in full, with its health
+  catalog publish FILE|- --note     propose a card (new, or a new version)
+  catalog retire SERVICE --note     propose removing a card
+  catalog pending                   proposals waiting for approval
+  catalog proposal ID               one proposal with its card
+  catalog approve ID | discard ID   publish/retire as proposed | drop a proposal
+
 Live state (read only):
   status                            every node: reachable, metrics, failed services
   node ID                           one node in detail
@@ -98,6 +107,14 @@ COMMANDS = {
     "task update": (ops.task_update, lambda a: (a.id, read_json(a.json))),
     "task delete": (ops.task_delete, lambda a: (a.id,)),
     "note add": (ops.note_add, lambda a: (a.project, a.text)),
+    "catalog list": (ops.catalog_list, lambda a: (a.query, a.kind, a.node, a.tag)),
+    "catalog show": (ops.catalog_get, lambda a: (a.service,)),
+    "catalog publish": (ops.catalog_publish, lambda a: (read_json(a.card), a.note)),
+    "catalog retire": (ops.catalog_retire, lambda a: (a.service, a.note)),
+    "catalog pending": (ops.catalog_proposals, lambda a: ()),
+    "catalog proposal": (ops.catalog_show, lambda a: (a.id,)),
+    "catalog approve": (ops.catalog_approve, lambda a: (a.id,)),
+    "catalog discard": (ops.catalog_discard, lambda a: (a.id,)),
     "status": (ops.nodes_status, lambda a: ()),
     "node": (ops.node_detail, lambda a: (a.id,)),
     "history": (ops.node_history, lambda a: (a.node, a.range)),
@@ -157,6 +174,20 @@ def build_parser():
                 p.add_argument("id")
             if action != "delete":
                 p.add_argument("json", help="file path, '-' for stdin, or inline JSON")
+    catalog = _group(sub, "catalog", "the service catalog")
+    listing = catalog.add_parser("list")
+    for flag in ("query", "kind", "node", "tag"):
+        listing.add_argument("--" + flag, default="")
+    catalog.add_parser("show").add_argument("service")
+    publish = catalog.add_parser("publish")
+    publish.add_argument("card", help="file path, '-' for stdin, or inline JSON")
+    publish.add_argument("--note", default="", help="one line: what changed and why")
+    retire = catalog.add_parser("retire")
+    retire.add_argument("service")
+    retire.add_argument("--note", required=True, help="one line: why")
+    catalog.add_parser("pending")
+    for name in ("proposal", "approve", "discard"):
+        catalog.add_parser(name).add_argument("id", help="proposal id")
     connect = _group(sub, "connect", "chat apps on the public MCP endpoint")
     connect.add_parser("list")
     for name in ("approve", "deny"):

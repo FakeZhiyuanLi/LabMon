@@ -307,6 +307,29 @@ select { padding: 7px 10px; border: 1px solid var(--line-strong); border-radius:
 .project-links { flex: none; max-width: 45%; display: flex; justify-content: flex-end; }
 .project-links .link-row { justify-content: flex-end; }
 .detail-links { margin-bottom: 16px; }
+/* Catalog */
+.catalog-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 16px; align-items: start; }
+.catalog-card { display: block; margin-bottom: 0; color: inherit; text-decoration: none; }
+.catalog-card:hover { border-color: var(--text-3); }
+.catalog-card-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.catalog-name { font-weight: 600; font-size: 15px; }
+.catalog-summary { display: block; margin: 6px 0; color: var(--text-2); overflow-wrap: anywhere; }
+.catalog-meta { display: flex; align-items: center; gap: 6px; margin: 8px 0 0; font-size: 13px; color: var(--text-2); }
+.catalog-place { margin-left: auto; }
+.catalog-tags { margin: 8px 0 0; display: flex; flex-wrap: wrap; gap: 4px; }
+.catalog-code { font: 12px var(--mono); background: var(--surface-2); padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere; }
+.catalog-facts { grid-template-columns: 110px minmax(0, 1fr); }
+.catalog-facts dd { overflow-wrap: anywhere; }
+.catalog-list { margin: 4px 0 0; padding-left: 18px; color: var(--text-2); font-size: 13px; }
+.catalog-usage { margin: 0; padding: 12px 14px; background: var(--surface-2); border-radius: 8px; font: 13px/1.55 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 70vh; overflow: auto; }
+.catalog-lede { margin: -6px 0 16px; }
+.catalog-pending { margin-bottom: 20px; }
+.catalog-proposals { list-style: none; margin: 0; padding: 0; }
+.catalog-proposal { padding: 10px 0; border-top: 1px solid var(--line); }
+.catalog-proposal:first-child { border-top: 0; }
+.catalog-proposal-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.catalog-proposal-card summary { cursor: pointer; color: var(--info); font-size: 13px; }
+
 .prose { white-space: pre-line; color: var(--text-2); overflow-wrap: anywhere; }
 .facts { display: grid; grid-template-columns: 100px 1fr; gap: 4px 12px; margin: 14px 0 0; font-size: 13px; }
 .facts dt { color: var(--text-3); }
@@ -426,3 +449,4 @@ fieldset.field .btn { align-self: flex-start; margin-top: 6px; }
 .service-pick { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 4px 12px; max-height: 220px; overflow: auto; }
 .service-pick label { display: flex; gap: 6px; align-items: center; font-size: 13px; }
 .sub-head { margin: 16px 0 6px; font-size: 13px; color: var(--text-2); }
+.catalog-proposal-head .muted { color: var(--text-3); font-size: 13px; }

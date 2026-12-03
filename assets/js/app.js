@@ -11,6 +11,7 @@ import { renderTasks, defaultTaskFilters } from "./tasks.js";
 import { renderActivity, defaultActivityFilters } from "./activity.js";
 import { renderServices, defaultServiceFilters, failedServiceCount } from "./services.js";
 import { renderTailnet } from "./tailnet.js";
+import { renderCatalog, renderCatalogCard, defaultCatalogFilters } from "./catalog.js";
 import { createEditor } from "./editor.js";
 
 const POLL_SECONDS = 15;
@@ -28,7 +29,8 @@ const state = {
   navKey: "",
   range: "1h",
   history: new Map(), // "node|range" -> { at, points }
-  filters: { projects: defaultProjectFilters(), tasks: defaultTaskFilters(), activity: defaultActivityFilters(), services: defaultServiceFilters() },
+  filters: { projects: defaultProjectFilters(), tasks: defaultTaskFilters(), activity: defaultActivityFilters(), services: defaultServiceFilters(), catalog: defaultCatalogFilters() },
+  catalog: null, // the full catalog (cards with usage notes, open proposals), loaded on the Catalog page
   pendingRender: false,
   lastHTML: "",
 };
@@ -67,6 +69,11 @@ function viewHTML() {
   if (route.view === "tasks") return renderTasks(data, filters.tasks);
   if (route.view === "activity") return renderActivity(data, filters.activity);
   if (route.view === "tailnet") return renderTailnet(data);
+  if (route.view === "catalog") {
+    // Until the full catalog arrives, list the overview's cards (they carry no usage notes).
+    const catalog = state.catalog || { services: data.catalog?.services || [], pending: data.catalog?.pending || 0 };
+    return route.id ? renderCatalogCard(data, catalog, route.id) : renderCatalog(data, catalog, filters.catalog);
+  }
   const page = pageOf(state.dashboard.spec, route.view);
   return page ? renderPage(page, data, { history: historyPoints }) : "";
 }
@@ -126,6 +133,7 @@ function renderChrome() {
   setBadge("nodes", (data.nodes || []).length);
   setBadge("services", failedServiceCount(data), "is-problem");
   setBadge("projects", (data.projects || []).length);
+  setBadge("catalog", data.catalog?.pending || 0, "is-warn");
   setBadge("tasks", (data.tasks || []).filter((t) => t.status !== "done").length);
   const landing = landingId(spec);
   if (!BUILTIN_PAGES[landing]) {
@@ -220,6 +228,17 @@ function adoptDashboard(dashboard) {
   return changed;
 }
 
+// The full catalog is fetched only while its page is open.
+async function loadCatalog() {
+  if (state.route.view !== "catalog") return;
+  try {
+    state.catalog = await api.catalog();
+    if (state.route.view === "catalog") renderSoon();
+  } catch {
+    // The overview's card list still shows.
+  }
+}
+
 async function refresh({ fromPoll = false } = {}) {
   if (state.refreshing) return;
   state.refreshing = true;
@@ -234,6 +253,7 @@ async function refresh({ fromPoll = false } = {}) {
     if (fromPoll && !layoutChanged) renderSoon();
     else render();
     loadHistory();
+    loadCatalog();
   } catch (error) {
     state.error = error.message;
     if (state.data) renderConnection();
@@ -302,6 +322,8 @@ const FILTER_INPUTS = {
   "activity-notes": ["activity", "notesOnly"],
   "service-search": ["services", "q"],
   "service-node": ["services", "node"],
+  "catalog-search": ["catalog", "q"],
+  "catalog-kind": ["catalog", "kind"],
 };
 
 function onFilter(event) {
@@ -336,6 +358,18 @@ $("#view").addEventListener("focusout", () => {
   }, 0);
 });
 $("#editor").addEventListener("close", () => state.pendingRender && render());
+// "toggle" does not bubble, so listen while it is captured.
+$("#view").addEventListener(
+  "toggle",
+  (event) => {
+    const id = event.target.dataset?.proposal;
+    if (!id) return;
+    const open = state.filters.catalog.open;
+    if (event.target.open) open.add(id);
+    else open.delete(id);
+  },
+  true,
+);
 $("#refresh").addEventListener("click", () => refresh());
 
 document.addEventListener("keydown", (event) => {
@@ -352,6 +386,7 @@ window.addEventListener("hashchange", () => {
   render();
   window.scrollTo(0, 0);
   loadHistory();
+  loadCatalog();
 });
 
 document.addEventListener("visibilitychange", () => {

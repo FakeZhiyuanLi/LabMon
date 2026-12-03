@@ -25,6 +25,7 @@ import uuid
 
 try:
     from alerts import AlertConfig, AlertEngine, describe_targets
+    from catalog_store import CatalogStore, summary as catalog_summary
     from dashboard_store import DashboardError, DashboardStore
     from health_checks import CheckRunner, check_hosts, spec_checks
     from node_inventory import AMP_NAME as ENVIRONMENTS_AMP, mark_stale, parse_environments, with_kind
@@ -32,6 +33,7 @@ try:
     from ssh_collector import DEFAULT_KEY as DEFAULT_SSH_KEY, HostKeyChanged, SshReader
 except ImportError:  # pragma: no cover - imported as scripts.tracker_backend
     from scripts.alerts import AlertConfig, AlertEngine, describe_targets
+    from scripts.catalog_store import CatalogStore, summary as catalog_summary
     from scripts.dashboard_store import DashboardError, DashboardStore
     from scripts.health_checks import CheckRunner, check_hosts, spec_checks
     from scripts.node_inventory import AMP_NAME as ENVIRONMENTS_AMP, mark_stale, parse_environments, with_kind
@@ -905,6 +907,7 @@ class TrackerApp:
         self.alerts = AlertEngine(self.alert_config, self.store, notifier, hub=self.collector_source)
         self.after_poll.append(self.run_alerts)
         self.dashboard = DashboardStore(self.store)
+        self.catalog = CatalogStore(self.store)
         self.default_fetcher = fetcher is None
         fetcher = fetcher or functools.partial(fetch_glances, node_config=self.node_config)
         self.ssh_reader = ssh_reader or SshReader(state_dir, ssh_key or DEFAULT_SSH_KEY)
@@ -922,7 +925,8 @@ class TrackerApp:
 
     def run_checks(self):
         """Probe the live layout's check targets, then run the other after-poll steps (called after each poll)."""
-        results = self.checks.run(spec_checks(self.dashboard.current()["spec"]))
+        # The layout's checks, plus the health URL of every service in the catalog.
+        results = self.checks.run({**self.catalog.health_checks(), **spec_checks(self.dashboard.current()["spec"])})
         now = self.clock()
         self.store.record_checks(results, now)
         self.uptime = self.store.check_uptime(now)
@@ -942,6 +946,16 @@ class TrackerApp:
 
     def checks_view(self):
         return {url: {**result, "uptime": self.uptime.get(url, {})} for url, result in self.checks.results().items()}
+
+    def catalog_view(self, full=True):
+        """Catalog cards with their latest health check, and the proposals waiting for the owner."""
+        checks = self.checks_view()
+        services = [{**(entry if full else catalog_summary(entry)), "healthResult": checks.get(entry.get("health")) if entry.get("health") else None}
+                    for entry in self.catalog.services()]
+        proposals = self.catalog.proposals()
+        if full:
+            return {"services": services, "proposals": proposals}
+        return {"services": services, "pending": len(proposals)}
 
     def reload_nodes(self):
         """Apply a changed registry (called by the collector before each poll)."""
@@ -971,6 +985,7 @@ class TrackerApp:
             "pollSeconds": self.poll_seconds, "staleAfterSeconds": STALE_SECONDS,
             "dashboard": self.dashboard.current(),
             "checks": self.checks_view(),
+            "catalog": self.catalog_view(full=False),
             "alerts": self.alerts.store.listing(limit=10),
             "tailnet": self.tailnet.view(refresh=False) if self.tailnet else None,
         }
@@ -1002,6 +1017,8 @@ class TrackerApp:
                 return 200, self.store.history(query.get("node", [""])[0], query.get("range", ["1h"])[0])
             if path == "/api/alerts":
                 return 200, self.alerts_view()
+            if path == "/api/catalog":
+                return 200, self.catalog_view()
             if path == "/api/tailnet":
                 if not self.tailnet:
                     raise APIError(404, "tailnet_unavailable", "The tailscale command was not found on the hub")

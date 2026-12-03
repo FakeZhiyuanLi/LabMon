@@ -11,8 +11,8 @@ Spec shape (schema 1)::
      "nav": ["home", "nodes", "services", "projects", "tasks", "activity"],
      "pages": [{"id": "home", "title": "Home", "widgets": [{"type": "summary"}, ...]}]}
 
-``nav`` lists page ids in order: built-in pages (nodes, services, projects,
-tasks, activity) or ids of ``pages`` defined in the spec. The first nav entry
+``nav`` lists page ids in order: built-in pages (nodes, services, catalog,
+projects, tasks, activity, tailnet) or ids of ``pages`` defined in the spec. The first nav entry
 is the landing page.
 """
 from __future__ import annotations
@@ -31,6 +31,7 @@ BUILTIN_PAGES = {
     "tasks": "Task board across projects",
     "activity": "Changes, notes and alerts feed",
     "tailnet": "Every device on the tailnet: online state, last seen, key expiry, tags and exit nodes",
+    "catalog": "Service catalog: what runs in the homelab, how to use it, its health, and cards waiting for approval",
 }
 METRICS = {
     "cpuPercent": "CPU use (%)",
@@ -117,7 +118,7 @@ COMMON_OPTIONS = {
 DEFAULT_SPEC = {
     "schema": SCHEMA,
     "title": "LabMon",
-    "nav": ["home", "nodes", "services", "projects", "tasks", "activity", "tailnet"],
+    "nav": ["home", "nodes", "services", "catalog", "projects", "tasks", "activity", "tailnet"],
     "pages": [{
         "id": "home",
         "title": "Home",

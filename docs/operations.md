@@ -56,6 +56,25 @@ labmon alerts test
 The config now holds secrets (topic URLs, bot tokens). Keep it at mode 0600.
 LabMon never logs targets or shows them in the dashboard.
 
+## The service catalog
+
+Agents publish catalog cards as proposals. They appear on the Catalog page
+under "Waiting for your approval", with the proposed card and a diff when it
+replaces an older version. Decide on the hub:
+
+```sh
+labmon catalog pending              # open proposals
+labmon catalog proposal ID          # one proposal with its card
+labmon catalog approve ID           # publish (or retire) as proposed
+labmon catalog discard ID           # drop it
+```
+
+No MCP role can approve, so an agent cannot list its own card. Cards with a
+`health` URL are checked after each poll (at most 30), and a down check
+raises the usual `check_down_minutes` alert. Cards are readable by anyone
+with the read role; the hub refuses text that looks like a credential.
+Approved and retired cards are in `labmon export` and in backups.
+
 ## Upgrade
 
 Each release is a folder; `current` points at the one that runs, so you can go
