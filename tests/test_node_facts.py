@@ -30,6 +30,8 @@ class ParseTests(unittest.TestCase):
         self.assertEqual((facts["metrics"]["throttleCount"], facts["metrics"]["throttleMs"], facts["metrics"]["cpuFreqPercent"]), (120, 4500, 50.0))
         self.assertEqual(facts["sessions"], [{"user": "alice", "from": "192.0.2.9", "since": "2026-12-03 04:10", "terminal": "pts/0"}])
         self.assertEqual((facts["logins"][0]["user"], facts["failedLogins24h"]), ("bob", 3))
+        nobody = parse_facts(raw_with_facts(["sessions|0"]), NOW)
+        self.assertEqual(nobody["sessions"], [])  # shared, and nobody is logged in
         quiet = parse_facts(raw_with_facts(["throttle||none|", "freq|1800|4600"]), NOW)
         self.assertEqual((quiet["sessions"], quiet["logins"], quiet["metrics"]["throttleCount"]), (None, None, None))  # not shared
         stale = parse_facts(raw_with_facts(["freq|1|2"], now=NOW - 3600), NOW)

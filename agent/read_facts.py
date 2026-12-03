@@ -8,7 +8,8 @@ Glances runs this as its ``[amp_facts]`` command (SSH nodes run it inside
     throttle|<cumulative throttle events>|<source>|<cumulative throttled milliseconds>
     freq|<current MHz>|<maximum MHz>
     speedlimit|<percent>                         (macOS: the CPU speed limit)
-    session|<user>|<from>|<since>|<terminal>      (only with "sessions": true)
+    sessions|<count>                              (only with "sessions": true)
+    session|<user>|<from>|<since>|<terminal>      (one per session)
     login|<user>|<from>|<when>                    (only with "logins": true; last 10)
     failed|<failed SSH logins in 24 hours>        (only with "failed_logins": true)
 
@@ -161,7 +162,9 @@ def collect(config_path, runner=None, cpu_root=Path("/sys/devices/system/cpu")):
         if limit is not None:
             lines.append(f"speedlimit|{limit}")
     if opts.get("sessions"):
-        lines += [f"session|{clean(u, 64)}|{clean(o)}|{clean(s, 40)}|{clean(t, 32)}" for u, o, s, t in sessions(runner)]
+        found = sessions(runner)
+        lines.append(f"sessions|{len(found)}")  # says "shared, nobody logged in" when the list is empty
+        lines += [f"session|{clean(u, 64)}|{clean(o)}|{clean(s, 40)}|{clean(t, 32)}" for u, o, s, t in found]
     if opts.get("logins"):
         lines += [f"login|{clean(u, 64)}|{clean(o)}|{clean(w, 60)}" for u, o, w in logins(runner)]
     if opts.get("failed_logins"):
