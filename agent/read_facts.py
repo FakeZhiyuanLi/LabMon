@@ -131,6 +131,11 @@ def failed_logins(runner=subprocess.run):
     journalctl = find_command("journalctl")
     if not journalctl:
         return None
+    # Without read access the system journal looks empty, which would read as "no failed logins":
+    # a readable system journal always has at least one entry, so check that first.
+    probe = run([journalctl, "--system", "-n", "1", "-q", "--no-pager", "-o", "cat"], runner)
+    if probe is None or not probe.stdout.strip():
+        return None
     result = run([journalctl, "-q", "--no-pager", "-o", "cat", "--since", "-24h", "-u", "sshd", "-u", "ssh",
                   "-g", "Failed password|Invalid user|authentication failure|Failed publickey"], runner)
     if result is None or result.returncode not in (0, 1):

@@ -106,6 +106,8 @@ class ReaderTests(unittest.TestCase):
             self.assertEqual(read_facts.sessions(self.runner), [("alice", "192.0.2.9", "2026-12-03 04:10", "pts/0"), ("bob", "local", "2026-10-06 22:16", "tty2")])
             self.assertEqual(read_facts.logins(self.runner), [("carol", "192.0.2.7", "Sat Nov 21 20:14 - 22:27 (02:13)"), ("dave", "local", "Tue Oct 6 22:16 still logged in")])
             self.assertEqual(read_facts.failed_logins(self.runner), 2)
+            unreadable = lambda argv, **kw: types.SimpleNamespace(returncode=0, stdout="")  # not in adm/systemd-journal
+            self.assertIsNone(read_facts.failed_logins(unreadable))
 
     def test_throttle_and_clocks_from_sysfs_and_opt_in_lists(self):
         with tempfile.TemporaryDirectory() as temp:
