@@ -1,11 +1,11 @@
 {
-  "name": "guide",
+  "name": "labmon-guide",
   "type": "module",
   "version": "0.0.1",
   "scripts": {
-    "dev": "astro dev",
-    "start": "astro dev",
-    "build": "astro build",
+    "sync": "node scripts/sync-docs.mjs",
+    "dev": "npm run sync && astro dev",
+    "build": "npm run sync && astro build && node scripts/csp-meta.mjs",
     "preview": "astro preview",
     "astro": "astro"
   },
@@ -13,5 +13,9 @@
     "@astrojs/starlight": "^0.43.2",
     "astro": "^7.3.6",
     "sharp": "^0.35.3"
+  },
+  "private": true,
+  "engines": {
+    "node": ">=18.20.8"
   }
 }

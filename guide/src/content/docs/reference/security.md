@@ -1,0 +1,139 @@
+---
+title: Security model
+description: How LabMon decides who can see and change things, and what it can and cannot do on your nodes. Read this before you install it.
+---
+
+The security of LabMon rests on these points. Read them before you install it.
+
+## Tailscale is the only authentication
+
+LabMon has no passwords or user accounts of its own.
+
+- **Without an access policy**, anyone who can reach the hub's port on your
+  tailnet can read every page and can create or edit projects, tasks and
+  notes. The header then says **Open to your whole tailnet** and the hub warns
+  in its log.
+- **With a policy**, the hub asks its own `tailscaled` (`tailscale whois`) who
+  each caller is, and gives them only the role that the policy names (`read`,
+  `propose` or `write`). Nothing the client sends can change who it is. The
+  installer writes a policy that gives only your own login `write`.
+
+Either way, use [Tailscale ACLs or grants](https://tailscale.com/kb/1018/acls)
+to limit who can reach `hub:8187` and the nodes' collector port.
+
+## The dashboard binds only to the Tailscale IP
+
+With `"bind": "tailscale"` the hub reads its address from `tailscale ip -4` at
+startup. It refuses to start if it cannot find one, and it never falls back to
+another interface. Wildcard bind addresses are rejected in the config. The
+node collectors are bound the same way.
+
+Traffic is plain HTTP inside the tailnet; WireGuard encrypts it between
+devices. LabMon does not terminate TLS itself.
+
+## Write requests need a matching Origin
+
+- Every request must carry a `Host` header that is the hub's own name or
+  address (a defence against DNS rebinding).
+- Every `POST`, `PATCH` and `DELETE` must also carry an `Origin` that exactly
+  matches that host and port. A `Sec-Fetch-Site` header other than
+  `same-origin` or `none` is rejected.
+- Writes accept only `application/json`, with a size limit.
+
+These checks stop other websites from driving the API from your browser. They
+are **not** authentication. Every response also forbids framing, so another
+site cannot trick you into clicking inside the dashboard.
+
+## Nodes are read-only and opt-in
+
+A node exposes only the Glances endpoints that LabMon requests (no web UI, no
+process list, no history) and the service states that you list in
+`services.json`. The hub never runs commands on nodes. It uses SSH only during
+enrollment, to read the manifest, and the node agent installs the hub's key
+with `restrict` and a forced `cat` of that manifest, so the key opens no
+shell. You can remove that key once the node is enrolled.
+
+Glances responses are reduced to a fixed set of fields before they are stored
+or served. Process lists and command output are never forwarded.
+
+## SSH nodes can only be read
+
+The hub's monitoring key sits in each SSH node's `authorized_keys` with
+`restrict` and a forced command, so even a stolen hub key can only fetch
+readings. The hub ignores your SSH config and `known_hosts` when it reads: it
+connects with its own key only, to the `user@host` in the registry, and
+accepts only the host key recorded there. A changed host key stops collection
+and raises an alert. Adding a node needs your own SSH access and a host key
+you already trust.
+
+## Only the hub applies layout changes
+
+Agents and people with the `propose` or `write` role can submit layout
+proposals over HTTP, but **no role can apply, roll back or reset the layout
+over HTTP**. Those operations are offered only by `labmon` on the hub, or by
+`labmon mcp` over stdio there (for example through `ssh hub labmon mcp`). The
+server enforces this, so a remote agent cannot skip your approval even if it
+is told to.
+
+- The `write` role can still edit projects, tasks and notes directly. Every
+  change is in the activity feed with who made it, and a changed project link
+  is listed in full.
+- At most 50 proposals can be open at once.
+- The spec is plain data checked against a fixed widget catalog: it cannot
+  contain HTML or scripts, links must be http(s), and all text is escaped when
+  shown.
+- A proposal based on an older version is refused rather than overwriting
+  newer work.
+- Catalog cards follow the same rule: agents propose, only you approve on the
+  hub, and the hub refuses text that looks like a credential.
+
+## The public endpoint for chat apps is off by default
+
+It is never the dashboard. It is a separate listener on `127.0.0.1` that
+serves only OAuth and `/mcp`, and it reaches the internet only if you turn on
+Tailscale Funnel for its port. Its OAuth 2.1 flow:
+
+- Apps register themselves and must use PKCE (S256).
+- Each request completes only after you run `labmon connect approve <code>`
+  on the hub. Approval is not an MCP tool, so no agent can approve its own
+  access.
+- Access tokens last an hour and refresh tokens rotate. Codes, tokens and
+  client secrets are stored hashed, and an authorization code is spent on
+  first use, even when the exchange fails.
+- Connected apps get at most the `propose` role: read and propose, never apply
+  or edit.
+- Anyone can register an app, so the endpoint limits the damage: errors are
+  shown on its own page (no open redirect), apps never approved are forgotten
+  after an hour, registration is rate-limited, each app may have two requests
+  waiting, and the approval page shows the address an app returns to, since
+  its name is self-chosen.
+- The listener drops a client that stalls for 10 seconds and serves at most 32
+  connections at once.
+
+## Health checks and the device list stay inside what you trust
+
+Checks (HTTP, TCP and TLS) run only for the applied layout and for approved
+catalog cards, and only against registered nodes and hosts in `check_hosts`.
+Only the status, timing and certificate dates are kept; bodies are never
+read. The Tailnet page comes from the hub's own `tailscale status`; LabMon
+needs no Tailscale API key and changes nothing.
+
+## Alert targets are secrets
+
+Topic URLs and bot tokens live only in the config file (keep it at mode
+`0600`). They are never logged, shown in the dashboard or returned by the CLI
+or MCP tools, and notifications never follow redirects. Backups include them,
+so store backups privately.
+
+## Enrollment is verified and approved by a person
+
+Bundles hold no secrets, expire after 24 hours by default, and carry a
+one-time nonce. Identity is checked against Tailscale and `known_hosts`, not
+against what the node reports. The registry, backups and receipts are written
+with mode `0600`. Glances and every one of its dependencies are pinned to
+exact versions.
+
+## Reporting a problem
+
+Report security issues privately to the maintainer before you disclose them
+publicly.

@@ -2,23 +2,63 @@
 import { defineConfig } from 'astro/config';
 import starlight from '@astrojs/starlight';
 
-// https://astro.build/config
+// The LabMon user guide, published at https://docs.labmon.betanine.dev/.
+// Pages are in src/content/docs. Some are copied from ../docs by
+// scripts/sync-docs.mjs before every build; edit those in ../docs, not here.
 export default defineConfig({
+	site: 'https://docs.labmon.betanine.dev',
+	trailingSlash: 'always',
 	integrations: [
 		starlight({
-			title: 'My Docs',
-			social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/withastro/starlight' }],
+			title: "LabMon",
+			description:
+				'How to install, use and run LabMon, a small self-hosted dashboard and alerts for your Tailscale homelab.',
+			logo: { src: './src/assets/logo.svg', replacesTitle: false },
+			favicon: '/favicon.svg',
+			customCss: ['./src/styles/labmon.css'],
+			social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/FakeZhiyuanLi/LabMon' }],
+			editLink: { baseUrl: 'https://github.com/FakeZhiyuanLi/LabMon/edit/main/guide/' },
+			lastUpdated: false,
+			credits: false,
 			sidebar: [
 				{
-					label: 'Guides',
+					label: 'Start here',
 					items: [
-						// Each item here is one entry in the navigation menu.
-						{ label: 'Example Guide', slug: 'guides/example' },
+						{ label: 'What LabMon is', slug: 'start/introduction' },
+						{ label: 'Try the demo', slug: 'start/demo' },
+						{ label: 'Install the hub', slug: 'start/install' },
+						{ label: 'Add nodes', slug: 'start/add-nodes' },
+						{ label: 'Choose which services appear', slug: 'start/services' },
 					],
 				},
 				{
+					label: 'Use the dashboard',
+					items: [
+						{ label: 'Find your way around', slug: 'dashboard/tour' },
+						{ label: 'Edit the layout', slug: 'dashboard/layout' },
+						{ label: 'Projects and tasks', slug: 'dashboard/projects' },
+					],
+				},
+				{
+					label: 'Work with agents',
+					items: [
+						{ label: 'Driving LabMon with an agent', slug: 'agents/agent-guide' },
+						{ label: 'Connecting your agent', slug: 'agents/providers' },
+					],
+				},
+				{
+					label: 'Run it',
+					items: [{ label: 'Running LabMon', slug: 'operations/running' }],
+				},
+				{
 					label: 'Reference',
-					items: [{ autogenerate: { directory: 'reference' } }],
+					items: [
+						{ label: 'Hub configuration', slug: 'reference/configuration' },
+						{ label: 'Widgets and pages', slug: 'reference/widgets' },
+						{ label: 'Commands', slug: 'reference/commands' },
+						{ label: 'Security model', slug: 'reference/security' },
+						{ label: 'Architecture', slug: 'reference/architecture' },
+					],
 				},
 			],
 		}),

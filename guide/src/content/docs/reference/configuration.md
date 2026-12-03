@@ -1,0 +1,68 @@
+---
+title: Hub configuration
+description: Every key in the hub's config.json.
+---
+
+The hub reads `~/.config/labmon/config.json` (or the file in
+`$LABMON_CONFIG`). The installer writes it for you; see
+[Install the hub](/start/install/). Keep it at mode `0600`: once you add
+notification targets it holds secrets.
+
+```json
+{
+  "tailnet_domain": "example-tailnet.ts.net",
+  "hub_node": "hub",
+  "bind": "tailscale",
+  "port": 8187,
+  "state_dir": "~/.local/state/labmon",
+  "node_user": "labmon",
+  "registry": "nodes.json"
+}
+```
+
+## Keys
+
+| Key | Meaning |
+|---|---|
+| `tailnet_domain` | Your MagicDNS suffix (see the DNS page of the Tailscale admin console). |
+| `hub_node` | The hub's Tailscale machine name. `http://<hub_node>.<tailnet_domain>:<port>/` becomes an accepted origin. |
+| `bind` | `"tailscale"` (default) binds to this machine's Tailscale IPv4 address only. A specific IP address is also accepted, for example `127.0.0.1` for local testing. Wildcard addresses (`0.0.0.0`, `::`) are refused. |
+| `port` | The dashboard port. |
+| `state_dir` | Where the SQLite tracker and enrollment receipts are kept. |
+| `node_user` | The default SSH user on nodes, used as `node_user@<node>.<tailnet_domain>`. |
+| `registry` | The node registry. A relative path is resolved against the config file's folder. |
+| `collector_port` | The Glances port on nodes (default `61208`). |
+| `poll_seconds` | The collection interval (default `15`). |
+| `check_hosts` | Optional. Extra hosts that health checks may probe, besides registered nodes (for example `["nas.lan"]`). |
+| `history_days` | How long hourly averages are kept for the 7-, 30- and 90-day charts (default `90`). |
+| `access` | Gives Tailscale logins a role (`read`, `propose` or `write`) and turns on remote MCP at `/mcp`. The installer sets your own login to `write`. Without it, anyone on your tailnet can edit (the header then says "Open to your whole tailnet"). See [Remote MCP inside your tailnet](/agents/agent-guide/#remote-mcp-inside-your-tailnet). |
+| `alerts` | Optional. Alert rules and notification targets (ntfy, webhook, Telegram). Alerts are on with sensible defaults. See [Alerts and notifications](/operations/running/#alerts-and-notifications). |
+| `lifecycle` | Optional. `{"quiet_days": 30, "sunset_days": 90}`: when projects get a Quiet tag and when things become sunset candidates. See [Last activity and sunsetting](/operations/running/#last-activity-and-sunsetting). |
+| `public_mcp` | Optional, off by default. `{"base_url": "https://hub.<tailnet>.ts.net", "port": 8188}` starts a separate listener for chat apps (OAuth, read and propose only). See [Chat apps](/agents/providers/#chat-apps-chatgpt-claudeai-grok-and-others). |
+| `ssh_key` | The hub's key for SSH nodes (default `ssh/labmon_ed25519` next to the config; created by `ssh-add`). |
+
+## What you can change in the browser
+
+People with the `write` role can change the poll interval, history retention,
+`check_hosts`, the `lifecycle` thresholds and every alert rule on the
+**Settings** page. Each save is checked, written atomically, applied without a
+restart, recorded in the activity feed, and keeps a backup of the old file as
+`config.json.bak-<time>` (the newest 10 are kept).
+
+Access, notification targets, the bind address and port, the public endpoint,
+the SSH key and the paths are shown read-only. Change them in the file, then
+restart the hub:
+
+```sh
+systemctl --user restart labmon-hub                        # Linux
+launchctl kickstart -k gui/$(id -u)/local.labmon.hub       # macOS
+```
+
+## Other files
+
+| File | What it is |
+|---|---|
+| `~/.config/labmon/nodes.json` | The node registry (mode `0600`). Written by the enrollment scripts; the hub reloads it within one poll. |
+| `~/.config/labmon/ssh/labmon_ed25519` | The hub's read-only key for SSH nodes. |
+| `~/.local/state/labmon/tracker.sqlite3` | Projects, tasks, activity, metric history, layouts and the catalog. Never edit it directly. |
+| `~/.config/labmon-agent/services.json` (on each node) | The services, environments and facts that node reports. See [Choose which services appear](/start/services/). |

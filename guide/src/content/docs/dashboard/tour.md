@@ -1,0 +1,76 @@
+---
+title: Find your way around
+description: The dashboard's pages, search, keyboard shortcuts and view settings.
+---
+
+Open `http://<hub>.<tailnet>:8187/` from any device on your tailnet. The top
+bar has search and **Customize**; the sidebar on the left lists the pages.
+
+## The pages
+
+| Page | Shortcut | What it shows |
+|---|---|---|
+| **Home** | <kbd>g</kbd> <kbd>h</kbd> | The overall status, cluster totals, what needs attention, firing alerts, charts and node cards. Its widgets are yours to change. |
+| **Nodes** | <kbd>g</kbd> <kbd>n</kbd> | Every node with live metrics. Click a heading to sort; open a node for its history, services and containers. |
+| **Services** | <kbd>g</kbd> <kbd>s</kbd> | Every listed service on every node, with filters. Each shows how long it has been running or when it last ran. |
+| **Catalog** | <kbd>g</kbd> <kbd>c</kbd> | What runs in the homelab and how to use it, with each service's health, and cards waiting for your approval. |
+| **Projects** | <kbd>g</kbd> <kbd>p</kbd> | The project tracker, with last activity and sunset candidates. See [Projects and tasks](/dashboard/projects/). |
+| **Tasks** | <kbd>g</kbd> <kbd>t</kbd> | A task board across projects. |
+| **Activity** | <kbd>g</kbd> <kbd>a</kbd> | Changes, notes and alerts, with who made each change. |
+| **Tailnet** | | Every device on your tailnet: online, last seen, key expiry, tags and exit nodes. |
+| **Settings** | <kbd>g</kbd> <kbd>m</kbd> | LabMon's own health, the settings you can change in the browser, and setup details. See [Settings, health and setup](/operations/running/#settings-health-and-setup). |
+
+Your layout can add pages of its own and reorder or hide these; hidden pages
+stay reachable by link. See [Edit the layout](/dashboard/layout/).
+
+## Search
+
+The search box in the top bar (<kbd>⌘K</kbd>, or <kbd>Ctrl</kbd>+<kbd>K</kbd>
+on Windows and Linux) jumps to any page, node, service, container, project,
+task or catalog card. <kbd>/</kbd> searches the current page.
+
+## Keyboard shortcuts
+
+Press <kbd>?</kbd> in the dashboard for this list.
+
+| Keys | Action |
+|---|---|
+| <kbd>g</kbd> then a letter | Open a page (see the table above); <kbd>g</kbd> <kbd>l</kbd> opens the layout editor |
+| <kbd>/</kbd> | Search this page (or everything) |
+| <kbd>⌘K</kbd> / <kbd>Ctrl</kbd>+<kbd>K</kbd> | Search everything |
+| <kbd>r</kbd> | Refresh now |
+| <kbd>,</kbd> | Customize this view |
+| <kbd>[</kbd> | Collapse or expand the sidebar |
+| <kbd>?</kbd> | Show the shortcuts |
+| <kbd>Esc</kbd> | Close a dialog |
+
+Shortcuts do nothing while you type in a field.
+
+## Make the view your own
+
+**Customize** (the ⚙ button, or <kbd>,</kbd>) holds settings that only change
+how *this browser* shows things. They are stored in the browser, not on the
+hub, so each device can differ:
+
+- light, dark or system theme;
+- compact density;
+- °C or °F;
+- the refresh rate, or paused;
+- which columns the node table shows;
+- which pages appear in the sidebar.
+
+Hover over any chart to read its value at that time.
+
+## Reading node health
+
+- A node is **not reporting** when the hub cannot reach it. After 5 minutes
+  (by default) this raises an alert.
+- **Throttling** is counted on Intel CPUs, read from the speed limit on macOS,
+  and inferred from heat, load and clocks on other CPUs (for example AMD).
+- History is kept for a day at every poll and for 90 days as hourly averages.
+  Charts of 7 days and longer use the hourly averages.
+
+## Next
+
+- [Edit the layout](/dashboard/layout/) in the browser.
+- [Connect your agent](/agents/providers/) and let it change the layout for you.

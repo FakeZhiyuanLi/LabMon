@@ -1,40 +1,45 @@
 ---
-title: Welcome to Starlight
-description: Get started building your docs site with Starlight.
-template: splash # Remove or comment out this line to display the site sidebar on this page.
+title: LabMon Guide
+description: How to install, use and run LabMon, a small self-hosted dashboard and alerts for your Tailscale homelab.
+template: splash
 hero:
-  tagline: Congrats on setting up a new Starlight project!
+  tagline: How to install LabMon, find your way around the dashboard, connect your agent, and keep it running.
   image:
-    file: ../../assets/houston.webp
+    file: ../../assets/screenshot.jpg
+    alt: The LabMon home page with made-up nodes
   actions:
-    - text: Example Guide
-      link: /guides/example/
+    - text: Get started
+      link: /start/introduction/
       icon: right-arrow
-    - text: Read the Starlight docs
-      link: https://starlight.astro.build
-      icon: external
+    - text: Try the demo
+      link: /start/demo/
       variant: minimal
 ---
 
-import { Card, CardGrid } from '@astrojs/starlight/components';
+import { Card, CardGrid, LinkCard } from '@astrojs/starlight/components';
 
-## Next steps
-
-<CardGrid stagger>
-	<Card title="Update content" icon="pencil">
-		Edit `src/content/docs/index.mdx` to see this page change.
+<CardGrid>
+	<Card title="Start here" icon="rocket">
+		[What LabMon is](/start/introduction/), [the demo](/start/demo/),
+		[installing the hub](/start/install/) and [adding nodes](/start/add-nodes/).
 	</Card>
-	<Card title="Change page layout" icon="document">
-		Delete `template: splash` in `src/content/docs/index.mdx` to display a
-		sidebar on this page.
+	<Card title="Use the dashboard" icon="laptop">
+		[Pages, search and shortcuts](/dashboard/tour/), [editing the layout](/dashboard/layout/)
+		and [projects and tasks](/dashboard/projects/).
 	</Card>
-	<Card title="Add new content" icon="add-document">
-		Add Markdown or MDX files to `src/content/docs` to create new pages.
+	<Card title="Work with agents" icon="puzzle">
+		Let [your agent](/agents/agent-guide/) read the homelab and propose changes.
+		[Connect Claude Code, Codex, Gemini CLI and others](/agents/providers/).
 	</Card>
-	<Card title="Configure your site" icon="setting">
-		Edit your `sidebar` and other config in `astro.config.mjs`.
-	</Card>
-	<Card title="Read the docs" icon="open-book">
-		Learn more in [the Starlight Docs](https://starlight.astro.build/).
+	<Card title="Run it" icon="setting">
+		[Alerts, upgrades, backups and troubleshooting](/operations/running/), and the
+		[security model](/reference/security/) to read before you install.
 	</Card>
 </CardGrid>
+
+<LinkCard
+	title="LabMon on GitHub"
+	description="Source code, issues and releases. MIT licensed."
+	href="https://github.com/FakeZhiyuanLi/LabMon"
+/>
+<LinkCard title="labmon.betanine.dev" description="The project's home page." href="https://labmon.betanine.dev/" />
