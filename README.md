@@ -289,25 +289,31 @@ The security of LabMon rests on these points. Read them before you install it.
    exactly matches that host and port. A `Sec-Fetch-Site` header other than
    `same-origin` or `none` is rejected. Writes accept only `application/json`
    with a size limit. These checks stop other websites from driving the API
-   from your browser. They are **not** authentication.
+   from your browser. They are **not** authentication. Every response also
+   forbids framing (`X-Frame-Options: DENY`, `frame-ancestors 'none'`), so
+   another site cannot trick you into clicking inside the dashboard.
 4. **Plain HTTP inside the tailnet.** Traffic is encrypted by WireGuard between
    tailnet devices. LabMon does not terminate TLS itself.
 5. **Nodes are read-only and opt-in.** A node exposes only the Glances
    endpoints that LabMon requests: no web UI, no process list, no history. It
    also exposes the service states that you list in `services.json`. The hub
    never runs commands on nodes. It uses SSH only during enrollment, to read
-   the manifest.
-6. **Layout changes are never accepted over HTTP.** The dashboard API serves
-   the layout and proposals read-only. Proposing, applying and rolling back
-   happen only through `labmon` on the hub, so changing the dashboard needs a
-   shell on the hub. The spec is plain data checked against a fixed widget
-   catalog: it cannot contain HTML or scripts, links must be http(s), and all
-   text is escaped when shown. The MCP server (`labmon mcp`) is the same CLI
-   speaking MCP over stdio: it opens no network port, and clients reach it
-   through SSH. Remote MCP at `/mcp` is off unless an `access` policy names
-   who may use it, and it checks Host (and Origin, when one is sent) like the
-   rest of the API. A proposal based on an older version is
-   refused rather than overwriting newer work.
+   the manifest, and the node agent installs the hub's key with `restrict`
+   and a forced `cat` of that manifest, so the key opens no shell. You can
+   remove that line from `~/.ssh/authorized_keys` once the node is enrolled.
+6. **Only the hub applies layout changes.** Agents and people with the
+   `propose` or `write` role can submit proposals over HTTP (`/mcp`), but no
+   role can apply, roll back or reset the layout over HTTP: those tools are
+   offered only by `labmon` on the hub, or by `labmon mcp` over stdio there
+   (for example through `ssh hub labmon mcp`). The server enforces this, so a
+   remote agent cannot skip your approval even if it is told to. The `write`
+   role can still edit projects, tasks and notes directly. The spec is plain
+   data checked against a fixed widget catalog: it cannot contain HTML or
+   scripts, links must be http(s), and all text is escaped when shown. Remote
+   MCP at `/mcp` is off unless an `access` policy names who may use it, and it
+   checks Host (and Origin, when one is sent) like the rest of the API. A
+   proposal based on an older version is refused rather than overwriting
+   newer work.
 7. **The public endpoint for chat apps is off unless you configure it, and
    it is never the dashboard.** It is a separate listener on `127.0.0.1`
    that serves only OAuth and `/mcp`, and it reaches the internet only if you
@@ -321,6 +327,14 @@ The security of LabMon rests on these points. Read them before you install it.
      first use, even when the exchange fails.
    - Connected apps get at most the `propose` role: read and propose, never
      apply or edit.
+   - Anyone can register an app, so the endpoint limits the damage: errors are
+     shown on its own page instead of redirecting to the app (no open
+     redirect); apps never approved are forgotten after an hour; registration
+     is rate-limited; each app may have two requests waiting; and the approval
+     page and `labmon connect list` show the address an app returns to, since
+     its name is self-chosen.
+   - The listener drops a client that stalls for 10 seconds and serves at most
+     32 connections at once, so a flood cannot exhaust the hub.
 8. **Enrollment is verified and approved by a person.** Bundles hold no
    secrets, expire after 24 hours by default, and carry a one-time nonce.
    Identity is checked against Tailscale and `known_hosts`, not against what

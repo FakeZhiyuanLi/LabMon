@@ -32,8 +32,9 @@ PARSE_ERROR, INVALID_REQUEST, METHOD_NOT_FOUND, INVALID_PARAMS = -32700, -32600,
 INSTRUCTIONS = (
     "LabMon is a dashboard for the user's Tailscale nodes. Change the layout only through proposals: "
     "call describe and dashboard_get first, edit the current spec, call dashboard_propose with a short note, "
-    "and give the user the preview URL. Call dashboard_apply only after the user approves (or told you to apply "
-    "directly). If apply returns stale_proposal, get the current spec again and propose again. Use only widgets "
+    "and give the user the preview URL. Over remote MCP the user applies it on the hub (`labmon dashboard apply ID`); "
+    "over stdio on the hub, call dashboard_apply only after the user approves (or told you to apply directly). "
+    "If apply returns stale_proposal, get the current spec again and propose again. Use only widgets "
     "listed by describe; the spec is plain data and never contains HTML."
 )
 
@@ -47,10 +48,16 @@ FIELDS = {"type": "object", "description": "Fields to set, e.g. {\"status\": \"a
 
 
 PROPOSE_TOOLS = {"dashboard_propose", "dashboard_discard"}
+# Changing the live layout is the owner's approval step. These tools exist only for a caller with a
+# shell on the hub (stdio, e.g. `ssh hub labmon mcp`); no remote role can call them, whatever an
+# agent is told, so a remote agent can propose but a person must apply.
+HUB_ONLY = "hub"
+HUB_TOOLS = {"dashboard_apply", "dashboard_rollback", "dashboard_reset"}
 
 
 def _tool(name, title, description, operation, properties=None, required=(), annotations=READ):
-    role = "read" if annotations is READ else "propose" if name in PROPOSE_TOOLS else "write"
+    role = ("read" if annotations is READ else "propose" if name in PROPOSE_TOOLS
+            else HUB_ONLY if name in HUB_TOOLS else "write")
     return {
         "name": name,
         "title": title,
@@ -123,7 +130,9 @@ class Server:
         self.protocol = protocol or PROTOCOL_VERSIONS[0]
 
     def allows(self, tool):
-        return self.role is None or role_at_least(self.role, tool["_role"])
+        if self.role is None:
+            return True
+        return tool["_role"] != HUB_ONLY and role_at_least(self.role, tool["_role"])
 
     def handle(self, message):
         if isinstance(message, dict) and "method" not in message and ("result" in message or "error" in message):
@@ -160,8 +169,12 @@ class Server:
 
     def call(self, tool, arguments):
         if not self.allows(tool):
-            return self._tool_result(False, {"ok": False, "error": "forbidden", "message":
-                                             f"{tool['name']} needs the {tool['_role']} role; {self.author or 'this caller'} has {self.role}"})
+            if tool["_role"] == HUB_ONLY:
+                message = (f"{tool['name']} runs only on the hub. Give the user the preview URL and ask them to run "
+                           "`labmon dashboard apply <id>` (or rollback/reset) there.")
+            else:
+                message = f"{tool['name']} needs the {tool['_role']} role; {self.author or 'this caller'} has {self.role}"
+            return self._tool_result(False, {"ok": False, "error": "forbidden", "message": message})
         if not isinstance(arguments, dict):
             return self._tool_result(False, {"ok": False, "error": "invalid_request", "message": "arguments must be an object"})
         unknown = set(arguments) - set(tool["_arguments"])

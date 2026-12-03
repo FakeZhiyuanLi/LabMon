@@ -22,6 +22,10 @@ ACCESS_SECONDS = 3600
 REFRESH_SECONDS = 30 * 86400
 MAX_CLIENTS = 50
 MAX_PENDING = 10
+MAX_PENDING_PER_CLIENT = 2
+UNUSED_CLIENT_SECONDS = 3600  # an app never approved within this time is forgotten
+REGISTER_WINDOW_SECONDS = 600
+MAX_REGISTRATIONS_PER_WINDOW = 20
 MAX_BODY = 16384
 VERIFIER = re.compile(r"^[A-Za-z0-9._~-]{43,128}$")
 CHALLENGE = re.compile(r"^[A-Za-z0-9_-]{43}$")  # base64url(SHA-256), unpadded
@@ -46,6 +50,14 @@ def _redirect_allowed(uri):
     if parsed.fragment or parsed.username or parsed.password or not parsed.hostname:
         return False
     return parsed.scheme == "https" or (parsed.scheme == "http" and parsed.hostname in {"localhost", "127.0.0.1"})
+
+
+def redirect_host(uri):
+    """The host an app returns to: the part of its identity a stranger cannot fake by picking a name."""
+    try:
+        return urlsplit(uri).hostname or "unknown"
+    except ValueError:
+        return "unknown"
 
 
 class OAuthStore:
@@ -77,11 +89,21 @@ class OAuthStore:
         name = body.get("client_name") if isinstance(body.get("client_name"), str) else "Unnamed app"
         name = "".join(c for c in name if c.isprintable())[:100] or "Unnamed app"
         client_id, secret = secrets.token_urlsafe(16), secrets.token_urlsafe(32) if method != "none" else None
+        now = self.clock()
         with self.tracker.connection(True) as db:
+            # Registration is open to the internet: forget apps the owner never approved, and slow down bursts.
+            unused = [row[0] for row in db.execute(
+                "SELECT client_id FROM oauth_clients c WHERE created_at < ? AND NOT EXISTS (SELECT 1 FROM oauth_tokens t WHERE "
+                "t.client_id=c.client_id) AND NOT EXISTS (SELECT 1 FROM oauth_requests r WHERE r.client_id=c.client_id AND "
+                "r.status IN ('approved', 'issued', 'used'))", (now - UNUSED_CLIENT_SECONDS,))]
+            db.executemany("DELETE FROM oauth_requests WHERE client_id=?", [(c,) for c in unused])
+            db.executemany("DELETE FROM oauth_clients WHERE client_id=?", [(c,) for c in unused])
+            if db.execute("SELECT COUNT(*) FROM oauth_clients WHERE created_at > ?", (now - REGISTER_WINDOW_SECONDS,)).fetchone()[0] >= MAX_REGISTRATIONS_PER_WINDOW:
+                raise OAuthError("temporarily_unavailable", "Too many new apps; try again in a few minutes", 429)
             if db.execute("SELECT COUNT(*) FROM oauth_clients WHERE revoked=0").fetchone()[0] >= MAX_CLIENTS:
                 raise OAuthError("invalid_client_metadata", "Too many registered apps; revoke some with labmon connect revoke")
             db.execute("INSERT INTO oauth_clients VALUES (?,?,?,?,?,?,0)",
-                       (client_id, self.clock(), name, json.dumps(uris), method, _hash(secret) if secret else None))
+                       (client_id, now, name, json.dumps(uris), method, _hash(secret) if secret else None))
         reply = {"client_id": client_id, "client_id_issued_at": int(self.clock()), "client_name": name, "redirect_uris": uris,
                  "token_endpoint_auth_method": method, "grant_types": ["authorization_code", "refresh_token"], "response_types": ["code"]}
         if secret:
@@ -110,6 +132,9 @@ class OAuthStore:
         user_code = f"{user_code[:4]}-{user_code[4:]}"
         with self.tracker.connection(True) as db:
             db.execute("UPDATE oauth_requests SET status='expired' WHERE status='pending' AND created_at < ?", (now - REQUEST_SECONDS,))
+            if db.execute("SELECT COUNT(*) FROM oauth_requests WHERE status='pending' AND client_id=?",
+                          (client_id,)).fetchone()[0] >= MAX_PENDING_PER_CLIENT:
+                raise OAuthError("temporarily_unavailable", "This app already has requests waiting; approve or deny them first", 429)
             if db.execute("SELECT COUNT(*) FROM oauth_requests WHERE status='pending'").fetchone()[0] >= MAX_PENDING:
                 raise OAuthError("temporarily_unavailable", "Too many pending requests; try again in a few minutes", 429)
             db.execute("INSERT INTO oauth_requests VALUES (?,?,?,?,?,?,?, 'pending', NULL, NULL)",
@@ -199,8 +224,8 @@ class OAuthStore:
                         "active_tokens": r[4]} for r in db.execute(
                 "SELECT c.client_id, c.name, c.created_at, c.revoked, (SELECT COUNT(*) FROM oauth_tokens t WHERE t.client_id=c.client_id "
                 "AND t.revoked=0 AND t.expires_at>?) FROM oauth_clients c ORDER BY c.created_at", (now,))]
-            pending = [{"code": r[0], "app": r[1], "age_seconds": int(now - r[2])} for r in db.execute(
-                "SELECT r.user_code, c.name, r.created_at FROM oauth_requests r JOIN oauth_clients c ON c.client_id=r.client_id "
+            pending = [{"code": r[0], "app": r[1], "returns_to": redirect_host(r[3]), "age_seconds": int(now - r[2])} for r in db.execute(
+                "SELECT r.user_code, c.name, r.created_at, r.redirect_uri FROM oauth_requests r JOIN oauth_clients c ON c.client_id=r.client_id "
                 "WHERE r.status='pending' AND r.created_at > ? ORDER BY r.created_at", (now - REQUEST_SECONDS,))]
         return {"pending": pending, "apps": clients}
 

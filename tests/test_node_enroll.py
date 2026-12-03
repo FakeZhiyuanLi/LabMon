@@ -201,7 +201,9 @@ class PrepareNodeTests(EnrollTestBase):
             self.assertEqual(prepare_node.install_authorized_key({"coordinator_pubkey": PUBKEY}), "added")
             self.assertEqual(prepare_node.install_authorized_key({"coordinator_pubkey": PUBKEY}), "present")
         lines = (home / ".ssh/authorized_keys").read_text().splitlines()
-        self.assertEqual(lines, ["ssh-ed25519 AAAAexisting other", PUBKEY])
+        self.assertEqual(lines[0], "ssh-ed25519 AAAAexisting other")
+        manifest = home / ".local/state/labmon-agent/manifest.json"
+        self.assertEqual(lines[1], f'restrict,command="cat {manifest}" {PUBKEY}')  # no shell for the hub's key
         self.assertEqual((home / ".ssh/authorized_keys").stat().st_mode & 0o777, 0o600)
 
     def test_service_reader_install_keeps_an_existing_list(self):

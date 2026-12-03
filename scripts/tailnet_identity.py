@@ -6,8 +6,9 @@ header cannot be forged to gain access. Results are cached briefly per
 address.
 
 Roles, from least to most: ``read`` (view), ``propose`` (also submit and
-discard dashboard proposals), ``write`` (also apply, roll back and edit
-projects, tasks and notes).
+discard dashboard proposals), ``write`` (also edit projects, tasks and
+notes). No role applies, rolls back or resets the dashboard layout: that
+needs a shell on the hub (``labmon dashboard apply``).
 """
 from __future__ import annotations
 

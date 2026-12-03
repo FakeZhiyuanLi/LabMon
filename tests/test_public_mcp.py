@@ -7,8 +7,10 @@ import io
 import json
 from pathlib import Path
 import secrets
+import socket
 import tempfile
 import threading
+import time
 import unittest
 from urllib.parse import parse_qs, urlencode, urlsplit
 
@@ -17,7 +19,8 @@ from support import TAILNET, node, registry
 import labmon
 from dashboard_spec import default_spec
 from labmon_config import ConfigError, parse_config
-from oauth_store import OAuthStore
+from oauth_store import MAX_REGISTRATIONS_PER_WINDOW, OAuthError, OAuthStore
+import public_mcp
 from public_mcp import make_public_server
 from tracker_backend import TrackerStore
 
@@ -168,9 +171,68 @@ class PublicEndpointTests(unittest.TestCase):
         status, error, _ = self.call("POST", "/register", {"client_name": "x", "redirect_uris": ["http://evil.example/cb"]})
         self.assertEqual((status, error["error"]), (400, "invalid_redirect_uri"))
         client = self.register()
-        status, _, response = self.call("GET", "/authorize?" + urlencode({"response_type": "code", "client_id": client["client_id"],
-                                                                           "redirect_uri": REDIRECT, "state": "s"}))
-        self.assertIn("error=invalid_request", response.getheader("Location"))  # PKCE is required
+        status, page, response = self.call("GET", "/authorize?" + urlencode({"response_type": "code", "client_id": client["client_id"],
+                                                                              "redirect_uri": REDIRECT, "state": "s"}))
+        # PKCE is required, and the error stays on this page: never a redirect to an unapproved app (open redirect).
+        self.assertEqual((status, response.getheader("Location")), (400, None))
+        self.assertIn("PKCE", page)
+
+    def test_wait_page_and_owner_list_show_where_the_app_returns(self):
+        client = self.register(client_name="Claude")
+        wait = self.authorize(client, pkce()[1])
+        _, page, _ = self.call("GET", wait)
+        self.assertIn("returns to <strong>chat.example.com</strong>", page)
+        self.assertEqual(self.oauth.overview()["pending"][0]["returns_to"], "chat.example.com")
+
+    def test_each_app_may_have_two_requests_waiting(self):
+        client = self.register()
+        self.authorize(client, pkce()[1])
+        self.authorize(client, pkce()[1])
+        query = urlencode({"response_type": "code", "client_id": client["client_id"], "redirect_uri": REDIRECT, "state": "s",
+                           "code_challenge": pkce()[1], "code_challenge_method": "S256"})
+        status, page, response = self.call("GET", "/authorize?" + query)
+        self.assertEqual((status, response.getheader("Location")), (429, None))
+
+    def test_unused_apps_are_forgotten_and_registration_is_rate_limited(self):
+        now = [1000.0]
+        oauth = OAuthStore(self.store, clock=lambda: now[0])
+        body = {"client_name": "x", "redirect_uris": [REDIRECT]}
+        approved = oauth.register(body)["client_id"]
+        request = oauth.start(approved, REDIRECT, "s", pkce()[1])
+        oauth.decide(request["user_code"], approve=True)
+        ignored = oauth.register(body)["client_id"]
+        for _ in range(MAX_REGISTRATIONS_PER_WINDOW - 2):
+            oauth.register(body)
+        with self.assertRaises(OAuthError) as caught:
+            oauth.register(body)
+        self.assertEqual(caught.exception.status, 429)
+        now[0] += 2 * 3600
+        oauth.register(body)  # the window has passed and unused apps were forgotten
+        ids = {app["client_id"] for app in oauth.overview()["apps"]}
+        self.assertIn(approved, ids)
+        self.assertNotIn(ignored, ids)
+        self.assertEqual(len(ids), 2)
+
+    def test_slow_clients_time_out_and_connections_are_capped(self):
+        class QuickHandler(public_mcp.PublicHandler):
+            timeout = 0.5
+        server = public_mcp.BoundedHTTPServer(("127.0.0.1", 0), QuickHandler, max_connections=1)
+        server.base_url, server.allowed_hosts = BASE, frozenset({"127.0.0.1"})
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(lambda: (server.shutdown(), server.server_close(), thread.join(timeout=2)))
+        stalled = socket.create_connection(server.server_address, timeout=5)
+        self.addCleanup(stalled.close)
+        stalled.sendall(b"GET /.well-known/oauth-authorization-server HTTP/1.0\r\n")  # never finishes its headers
+        time.sleep(0.1)
+        with socket.create_connection(server.server_address, timeout=5) as second:
+            self.assertTrue(second.recv(200).startswith(b"HTTP/1.0 503"))  # the only slot is taken
+        self.assertEqual(stalled.recv(200), b"")  # dropped after the timeout, which frees the slot
+        conn = http.client.HTTPConnection(*server.server_address, timeout=5)
+        conn.request("GET", "/.well-known/oauth-authorization-server")
+        self.assertEqual(conn.getresponse().status, 200)
+        conn.close()
+        self.assertEqual(public_mcp.PublicHandler.timeout, public_mcp.REQUEST_TIMEOUT_SECONDS)
 
     def test_confidential_clients_must_authenticate(self):
         verifier, challenge = pkce()

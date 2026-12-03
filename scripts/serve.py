@@ -36,6 +36,8 @@ STORAGE_ERROR = {"error": {"code": "storage_unavailable", "message": "Tracker st
 
 
 class OverviewHandler(SimpleHTTPRequestHandler):
+    timeout = 30  # seconds per socket read or write; a stalled client cannot hold a thread for ever
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(getattr(args[2], "asset_root", ROOT)), **kwargs)
 
@@ -94,6 +96,10 @@ class OverviewHandler(SimpleHTTPRequestHandler):
             # Revalidate on every load so a new release is picked up at once.
             self.send_header("Cache-Control", "no-cache")
             self._static_response = False
+        # No other site may frame the dashboard (clickjacking) or learn its URLs from a Referer.
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Content-Security-Policy", "frame-ancestors 'none'")
+        self.send_header("Referrer-Policy", "same-origin")
         super().end_headers()
 
     def _guard_host(self):

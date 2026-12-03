@@ -32,7 +32,9 @@ database or state files directly.
 5. Give the user the `preview` URL from the result, with a short summary of
    the change. Stop there and wait.
 6. Call `dashboard_apply` only when the user approves, or when they already
-   told you to apply directly.
+   told you to apply directly. Over remote MCP (HTTP) the apply, rollback and
+   reset tools are not offered: ask the user to run
+   `labmon dashboard apply <id>` on the hub.
 7. If apply returns `stale_proposal`, someone changed the layout in the
    meantime. Get the current spec again, redo the edit, and propose again.
 8. To undo, use `dashboard_rollback <version>` or `dashboard_reset`. Find

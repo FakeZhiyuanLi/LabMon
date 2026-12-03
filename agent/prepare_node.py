@@ -22,6 +22,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -135,12 +136,29 @@ def ssh_host_keys():
     return keys
 
 
+def _has_key(line, wanted):
+    """True when a key line holds this key type and blob, with or without leading options."""
+    tokens = line.split()
+    return any(tokens[i:i + 2] == wanted for i in range(len(tokens) - 1))
+
+
 def authorized_keys_has(pubkey):
     path = HOME / ".ssh/authorized_keys"
     if not path.exists():
         return False
     wanted = pubkey.split()[:2]
-    return any(line.split()[:2] == wanted for line in path.read_text().splitlines())
+    return any(_has_key(line, wanted) for line in path.read_text().splitlines() if not line.lstrip().startswith("#"))
+
+
+def restricted_key_line(pubkey):
+    """The hub's key, allowed only to print the manifest: no shell, forwarding or terminal.
+
+    The hub uses SSH once, during enrollment, to read the manifest. With
+    ``restrict`` and a forced command, a stolen hub key can do nothing else here.
+    """
+    manifest = HOME / ".local/state/labmon-agent/manifest.json"
+    command = f"cat {shlex.quote(str(manifest))}".replace('"', '\\"')
+    return f'restrict,command="{command}" {pubkey}'
 
 
 def is_macos():
@@ -181,7 +199,7 @@ def install_authorized_key(enrollment):
     path = ssh_dir / "authorized_keys"
     existing = path.read_text() if path.exists() else ""
     separator = "" if not existing or existing.endswith("\n") else "\n"
-    write_private(path, existing + separator + pubkey + "\n")
+    write_private(path, existing + separator + restricted_key_line(pubkey) + "\n")
     return "added"
 
 

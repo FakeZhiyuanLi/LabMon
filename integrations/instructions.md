@@ -22,8 +22,9 @@ To change the dashboard layout:
 3. Call `dashboard_propose` with the full spec and a one-line note. Give the
    user the preview URL and a short summary, then wait.
 4. Call `dashboard_apply` only after the user approves, or when they already
-   told you to apply directly. If it returns `stale_proposal`, get the
-   current spec again and propose again.
+   told you to apply directly. Over remote MCP it is not offered: ask the user
+   to run `labmon dashboard apply <id>` on the hub. If it returns
+   `stale_proposal`, get the current spec again and propose again.
 5. To undo, call `dashboard_rollback <version>` or `dashboard_reset`.
 
 Projects, tasks and notes (`project_add`, `task_update`, `note_add`, ...)

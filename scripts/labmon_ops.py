@@ -23,7 +23,7 @@ WORKFLOW = (
     "1. describe (or dashboard_get) to see what exists",
     "2. edit the current spec; change only what was asked",
     "3. dashboard_propose with a one-line note; share the preview URL",
-    "4. dashboard_apply only after the user approves",
+    "4. dashboard_apply only after the user approves (over remote MCP, the user applies it on the hub)",
     "5. on stale_proposal: get the current spec again and propose again",
 )
 

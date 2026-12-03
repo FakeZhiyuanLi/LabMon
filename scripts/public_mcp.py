@@ -12,18 +12,27 @@ refresh tokens. There are no passwords. The authorization page shows a code;
 the request completes only when the owner runs ``labmon connect approve
 <code>`` on the hub. Approval is not an MCP tool, so no agent can approve its
 own access. Tokens and client secrets are stored as SHA-256 hashes.
+
+Because anyone on the internet can reach it, the listener times out slow
+clients, serves a bounded number of connections at once, and never
+redirects a browser to an app's address until the owner has decided.
 """
 from __future__ import annotations
 
 import base64
 import html
 import json
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 import mcp_server
-from oauth_store import AUTH_METHODS, CHALLENGE, MAX_BODY, ROLE, SCOPE, OAuthError, OAuthStore
+from oauth_store import AUTH_METHODS, CHALLENGE, MAX_BODY, ROLE, SCOPE, OAuthError, OAuthStore, redirect_host
+
+REQUEST_TIMEOUT_SECONDS = 10  # per socket read or write; a slow client is dropped
+MAX_CONNECTIONS = 32
+BUSY = b"HTTP/1.0 503 Service Unavailable\r\nContent-Length: 0\r\nRetry-After: 5\r\nConnection: close\r\n\r\n"
 
 PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 {refresh}<title>LabMon access request</title><style>body{{font:16px system-ui,sans-serif;max-width:34rem;margin:3rem auto;padding:0 1rem;color:#222}}
@@ -31,8 +40,40 @@ code,.code{{font-family:ui-monospace,monospace}}.code{{font-size:2rem;letter-spa
 <body><h1>{title}</h1>{body}</body></html>"""
 
 
+class BoundedHTTPServer(ThreadingHTTPServer):
+    """A threading server that turns away connections beyond a fixed number."""
+
+    daemon_threads = True
+
+    def __init__(self, address, handler, max_connections=MAX_CONNECTIONS):
+        self._slots = threading.BoundedSemaphore(max_connections)
+        super().__init__(address, handler)
+
+    def process_request(self, request, client_address):
+        if not self._slots.acquire(blocking=False):
+            try:
+                request.settimeout(1)
+                request.sendall(BUSY)
+            except OSError:
+                pass
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._slots.release()
+
+
 class PublicHandler(BaseHTTPRequestHandler):
     server_version = "LabMon"
+    timeout = REQUEST_TIMEOUT_SECONDS
 
     def _send(self, status, body=b"", content_type="application/json", headers=()):
         self.send_response(status)
@@ -136,12 +177,14 @@ class PublicHandler(BaseHTTPRequestHandler):
             problem = ("invalid_request", "PKCE with S256 is required")
         elif query.get("resource") and query["resource"].rstrip("/") not in {self.server.base_url, self.server.base_url + "/mcp"}:
             problem = ("invalid_target", "Unknown resource")
+        # Anyone can register an app with any https redirect, so errors are shown here instead of
+        # sent there: this endpoint must not bounce a browser to an address the owner never approved.
         if problem:
-            return self._redirect(redirect_uri, {"error": problem[0], "error_description": problem[1], "state": state, "iss": self.server.base_url})
+            return self._page(400, "Invalid request", f"<p>{html.escape(problem[1])}. Start again from the app.</p>")
         try:
             started = oauth.start(client["client_id"], redirect_uri, state, query["code_challenge"])
         except OAuthError as error:
-            return self._redirect(redirect_uri, {"error": error.error, "error_description": error.description, "state": state})
+            return self._page(error.status, "Try again later", f"<p>{html.escape(error.description)}.</p>")
         self._redirect(self.server.base_url + "/authorize/wait", {"request": started["id"]})
 
     def _wait(self, request_id):
@@ -158,9 +201,11 @@ class PublicHandler(BaseHTTPRequestHandler):
         if request["status"] != "pending":
             return self._page(410, "Request expired", "<p>This request is no longer valid. Start again from the app.</p>")
         app = html.escape(request["client_name"])
+        host = html.escape(redirect_host(request["redirect_uri"]))
         code = html.escape(request["user_code"])
-        body = (f"<p><strong>{app}</strong> wants to read your LabMon dashboard and propose layout changes. "
-                "It cannot apply changes or edit projects and tasks.</p>"
+        body = (f"<p>An app that calls itself <strong>{app}</strong> and returns to <strong>{host}</strong> wants to read "
+                "your LabMon dashboard and propose layout changes. It cannot apply changes or edit projects and tasks.</p>"
+                "<p><small>Anyone can choose an app's name, so check the address before you approve.</small></p>"
                 f"<p>To allow it, run this on the LabMon hub:</p><p class=\"code\">labmon connect approve {code}</p>"
                 f"<p><small>Or deny it with <code>labmon connect deny {code}</code>. This page continues by itself once you decide, "
                 "and the request expires in 10 minutes.</small></p>")
@@ -201,11 +246,13 @@ class PublicHandler(BaseHTTPRequestHandler):
 
     def log_message(self, fmt, *args):
         # Never log query strings: they carry OAuth state and codes.
-        print(f"public-mcp {self.command} {urlsplit(self.path).path} {args[1] if len(args) > 1 else ''}", flush=True)
+        # A client that times out before its request line has no command or path yet.
+        path = urlsplit(getattr(self, "path", "") or "").path
+        print(f"public-mcp {getattr(self, 'command', None) or '-'} {path} {args[1] if len(args) > 1 else args[0] if args else ''}", flush=True)
 
 
 def make_public_server(port, base_url, tracker_store, config_path, clock=time.time):
-    server = ThreadingHTTPServer(("127.0.0.1", port), PublicHandler)
+    server = BoundedHTTPServer(("127.0.0.1", port), PublicHandler)
     server.base_url = base_url.rstrip("/")
     server.allowed_hosts = frozenset({urlsplit(server.base_url).hostname, "127.0.0.1", "localhost"})
     server.oauth = OAuthStore(tracker_store, clock)

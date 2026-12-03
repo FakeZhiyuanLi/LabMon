@@ -106,7 +106,7 @@ class RemoteAccessTests(unittest.TestCase):
         self.assertEqual(self.request("GET", "/mcp")[0], 405)
         self.assertEqual(self.request("GET", "/api/overview")[1]["viewer"]["identified"], False)
 
-    def test_writer_can_propose_and_apply_and_is_recorded_as_author(self):
+    def test_writer_can_propose_but_only_the_hub_applies(self):
         self.start({ALICE: "write"})
         status, reply, _ = self.rpc(1, "initialize", {"protocolVersion": "2025-06-18", "clientInfo": {"name": "claude-code"}})
         self.assertEqual((status, reply["result"]["protocolVersion"]), (200, "2025-06-18"))
@@ -114,10 +114,28 @@ class RemoteAccessTests(unittest.TestCase):
         self.assertEqual((status, body, response.getheader("Content-Length")), (202, None, "0"))
         error, proposed = self.tool("dashboard_propose", {"spec": default_spec(), "note": "Over HTTP"})
         self.assertFalse(error)
-        error, applied = self.tool("dashboard_apply", {"proposal_id": proposed["id"]})
-        self.assertEqual((error, applied["version"]), (False, 1))
+        _, shown = self.tool("dashboard_show", {"proposal_id": proposed["id"]})
+        self.assertEqual(shown["author"], ALICE)  # Tailscale identity, not the client's claim
+        names = {t["name"] for t in self.rpc(2, "tools/list")[1]["result"]["tools"]}
+        self.assertIn("project_add", names)
+        self.assertFalse({"dashboard_apply", "dashboard_rollback", "dashboard_reset"} & names)
+        for name, arguments in (("dashboard_apply", {"proposal_id": proposed["id"]}), ("dashboard_rollback", {"version": 0}), ("dashboard_reset", {})):
+            error, result = self.tool(name, arguments)
+            self.assertEqual((error, result["error"]), (True, "forbidden"), name)
+            self.assertIn("labmon dashboard apply", result["message"])
         _, history = self.tool("dashboard_history")
-        self.assertEqual(history["versions"][0]["author"], ALICE)  # Tailscale identity, not the client's claim
+        self.assertEqual(history["versions"], [])  # nothing was applied
+
+    def test_responses_forbid_framing(self):
+        self.start({ALICE: "read"})
+        for path in ("/index.html", "/api/overview", "/healthz"):
+            conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+            self.addCleanup(conn.close)
+            conn.request("GET", path)
+            response = conn.getresponse()
+            response.read()
+            self.assertEqual(response.getheader("X-Frame-Options"), "DENY", path)
+            self.assertIn("frame-ancestors 'none'", response.getheader("Content-Security-Policy"), path)
 
     def test_roles_limit_tools_and_web_writes(self):
         self.start({ALICE: "read", BOB: "propose"})

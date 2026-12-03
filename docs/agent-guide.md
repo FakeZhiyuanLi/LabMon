@@ -87,7 +87,7 @@ role:
 |---|---|
 | `read` | View the dashboard and use read-only tools. |
 | `propose` | Also `dashboard_propose` and `dashboard_discard`. |
-| `write` | Also apply, roll back, reset, and edit projects, tasks and notes (web and MCP). |
+| `write` | Also edit projects, tasks and notes (web and MCP). |
 
 `"*"` means any user on your tailnet. `"local"` means requests from the hub
 machine itself. Tagged devices act for no user and get no role.
@@ -96,6 +96,13 @@ The hub identifies each caller by asking its own `tailscaled`
 (`tailscale whois`). Clients send no token, and nothing they send can change
 who they are. The caller's login is recorded as the author of each change.
 `tools/list` shows only the tools that the caller's role allows.
+
+No role can apply, roll back or reset the layout over HTTP. `dashboard_apply`,
+`dashboard_rollback` and `dashboard_reset` are offered only over stdio on the
+hub (`labmon mcp`, for example through `ssh hub labmon mcp`). A remote agent
+proposes and gives you the preview link; you apply with
+`labmon dashboard apply <id>` on the hub. This is enforced by the server, not
+only by instructions to the agent.
 
 ```sh
 claude mcp add --scope user --transport http labmon http://hub.<tailnet>:8187/mcp

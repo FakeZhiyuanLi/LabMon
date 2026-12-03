@@ -9,7 +9,7 @@ All of it goes in your own home directory. It needs no root access.
 
 | Piece | Where | Why |
 |---|---|---|
-| The hub operator's **public** SSH key | `~/.ssh/authorized_keys` | so the hub can read the evidence manifest |
+| The hub operator's **public** SSH key, restricted to `cat` of the manifest (`restrict,command=...`) | `~/.ssh/authorized_keys` | so the hub can read the evidence manifest, and nothing else; remove the line after enrollment if you like |
 | Glances (pinned version) in a venv | `~/.local/share/labmon-agent/venv` | CPU, memory, disk and network readings |
 | `read_services.py` | `~/.local/share/labmon-agent/` | reports the services you list |
 | Service list | `~/.config/labmon-agent/services.json` | which services the hub may see; kept if it already exists |
