@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark light">
 <title>LabMon — a small dashboard and alerts for your Tailscale homelab</title>
-<meta name="description" content="LabMon is a small, self-hosted dashboard for the machines on your Tailscale tailnet: node health, alerts to your phone, health checks, your whole tailnet and the projects you run. Your agent can read it and change it, with your approval.">
+<meta name="description" content="LabMon is a small, self-hosted dashboard for the machines on your Tailscale tailnet and any Linux or macOS machine you can SSH to: node health, what uses each node, alerts to your phone, health checks, your whole tailnet and the projects you run. Your agent can set it up, read it and change it, with your approval.">
 <meta property="og:title" content="LabMon">
 <meta property="og:description" content="A self-hosted dashboard and alerts for your Tailscale homelab that your agent can read and customize.">
 <meta property="og:type" content="website">
@@ -21,21 +21,24 @@
     <a href="#agents">Agents</a>
     <a href="#compare">Compare</a>
     <a href="#security">Security</a>
-    <a href="#start">Quick start</a>
+    <a href="#setup">Set up</a>
+    <a href="https://docs.labmon.betanine.dev/">Guide</a>
     <a class="button small" href="https://github.com/FakeZhiyuanLi/LabMon">GitHub</a>
   </nav>
 </header>
 
 <main>
   <section class="hero">
-    <p class="eyebrow">Open source · MIT · Python standard library</p>
+    <p class="eyebrow">Open source · MIT · Version 0.4 · Python standard library</p>
     <h1>Your homelab at a glance.<br><span>Told when it needs you.</span></h1>
     <p class="lede">LabMon is a small, self-hosted dashboard for the machines on your
-      <a href="https://tailscale.com">Tailscale</a> tailnet, and any Linux machine you can SSH to: node health, services, health checks,
-      every device on your tailnet, and the projects you run. It alerts your phone when something
-      breaks, and your agent can look things up or change the dashboard, with your approval.</p>
+      <a href="https://tailscale.com">Tailscale</a> tailnet, and any Linux or macOS machine you can SSH to: node health, what is using each node,
+      services and their history, health checks, every device on your tailnet, and the projects you run.
+      It alerts your phone when something breaks, and your agent can set it up, look things up or
+      change the dashboard, with your approval.</p>
     <div class="actions">
       <a class="button" href="#try">Try the demo</a>
+      <a class="button ghost" href="https://docs.labmon.betanine.dev/">Read the guide</a>
       <a class="button ghost" href="https://github.com/FakeZhiyuanLi/LabMon">View on GitHub</a>
     </div>
   </section>
@@ -50,39 +53,51 @@
     <div class="grid">
       <article class="card">
         <h3>Node health</h3>
-        <p>CPU, memory, disk, network, temperature and uptime for each node. A day at full detail and 90 days of hourly history.</p>
+        <p>CPU, memory, disk, network, temperature, CPU clock and uptime for each node, with thermal throttling. A day at full detail and 90 days of hourly history.</p>
+      </article>
+      <article class="card">
+        <h3>What uses each node</h3>
+        <p>A sortable process list per node, like top or htop: CPU per core, memory, threads and state, grouped by program. Program names only, never command-line arguments.</p>
       </article>
       <article class="card">
         <h3>Alerts to your phone</h3>
         <p>A node stops reporting, a disk fills, a service fails, a check goes down, a certificate or Tailscale key is about to expire. Sent through ntfy, a webhook or Telegram.</p>
       </article>
       <article class="card">
+        <h3>History of every service</h3>
+        <p>Click a service or container for its uptime over 24 hours, 7 and 30 days, an hour-by-hour strip of the last week, every state change and the projects that depend on it.</p>
+      </article>
+      <article class="card">
         <h3>Health checks with uptime</h3>
         <p>HTTP(S), TCP and TLS checks, with uptime over 24 hours, 7 and 30 days and certificate days left, limited to hosts you trust.</p>
       </article>
       <article class="card">
-        <h3>Tailscale or SSH</h3>
-        <p>Tailnet machines run Glances; any other Linux box joins over SSH with a read-only key and a pinned host key, containers and VMs included.</p>
+        <h3>Linux, macOS and Raspberry Pi</h3>
+        <p>Tailnet machines run Glances; others join over SSH with a read-only key and a pinned host key. systemd, OpenRC, runit, SysV, launchd and Homebrew services, Apple Silicon temperatures without root, and Pi under-voltage warnings.</p>
       </article>
       <article class="card">
         <h3>Your whole tailnet</h3>
         <p>Every device Tailscale knows: online, last seen, key expiry, tags and exit nodes, and which ones LabMon monitors.</p>
       </article>
       <article class="card">
-        <h3>Projects and tasks</h3>
-        <p>A shared tracker for what runs where. Link a project to the services it needs, and it is flagged when one of them fails.</p>
+        <h3>Projects, and when to retire them</h3>
+        <p>A shared tracker for what runs where, linked to the services each project needs. Every project shows its last activity; quiet ones are listed as sunset candidates to archive in one click.</p>
       </article>
       <article class="card">
-        <h3>Your layout, as data</h3>
-        <p>Pages and widgets are a versioned JSON spec. Every change has a preview link, a history and a rollback.</p>
+        <h3>Settings in the browser</h3>
+        <p>LabMon’s own health, alert rules, poll interval and thresholds, and how it is set up, on one page. Each save keeps a backup; access and secrets stay in the file on the hub.</p>
       </article>
       <article class="card">
-        <h3>Backups in one command</h3>
-        <p><code>labmon backup</code> saves the database, config and node list as a private archive while the hub runs.</p>
+        <h3>A service catalog for agents</h3>
+        <p>When an agent builds a service, it publishes a card: endpoint, interface, limits and how to use it. You approve it, and the next agent finds it instead of asking you.</p>
       </article>
       <article class="card">
-        <h3>Small and dependency-free</h3>
-        <p>One Python process with SQLite on the hub, Glances on each node. No database server, no build step, no cloud account.</p>
+        <h3>Your layout, your way</h3>
+        <p>Pages and widgets are a versioned JSON spec you can rearrange in the browser, with view settings, search (⌘K) and keyboard shortcuts. Every change has a preview, a history and a rollback.</p>
+      </article>
+      <article class="card">
+        <h3>Small, with backups</h3>
+        <p>One Python process with SQLite on the hub. No database server, build step or cloud account. <code>labmon backup</code> saves the database, config and node list while the hub runs.</p>
       </article>
     </div>
   </section>
@@ -167,20 +182,41 @@ python3 LabMon/scripts/labmon.py demo
     </div>
   </section>
 
+  <section id="setup" class="section split">
+    <div>
+      <h2>Set it up with your agent</h2>
+      <p>Clone LabMon on the machine that should be the hub, open your coding agent in that folder and say <strong>“Set up LabMon”</strong>. It follows <a href="https://github.com/FakeZhiyuanLi/LabMon/blob/main/SETUP.md">SETUP.md</a>.</p>
+      <ul class="checks">
+        <li><strong>Checks first.</strong> <code>labmon setup check</code> changes nothing. It tells you whether this machine can be the hub and which of your devices can be monitored, or what is in the way.</li>
+        <li><strong>Asks you.</strong> Which machines to add, where alerts should go and who else may see the dashboard.</li>
+        <li><strong>Adds nodes only after you approve.</strong> It never uses <code>sudo</code> or handles your passwords: when a step needs root, it gives you the command.</li>
+      </ul>
+    </div>
+    <pre><code>git clone https://github.com/FakeZhiyuanLi/LabMon.git ~/LabMon
+cd ~/LabMon
+claude      # or codex, gemini, ...
+# then say: Set up LabMon</code></pre>
+  </section>
+
   <section id="start" class="section">
-    <h2>Quick start</h2>
+    <h2>Or set it up yourself</h2>
     <ol class="steps">
       <li>
-        <h3>Install the hub</h3>
+        <h3>Check, then install the hub</h3>
         <pre><code>git clone https://github.com/FakeZhiyuanLi/LabMon.git ~/LabMon
-cd ~/LabMon && deploy/install-hub.sh</code></pre>
+cd ~/LabMon
+python3 scripts/labmon.py setup check
+deploy/install-hub.sh</code></pre>
         <p>The installer reads your tailnet from Tailscale, writes the config with write access for your login only, and starts the hub (systemd on Linux, a LaunchAgent on macOS).</p>
       </li>
       <li>
         <h3>Add a node</h3>
         <pre><code>python3 scripts/node_enroll.py bundle nas --role "Storage and backups"
 # on the node: python3 prepare_node.py all
-python3 scripts/node_enroll.py enroll nas</code></pre>
+python3 scripts/node_enroll.py enroll nas
+
+# no Tailscale on it? Over SSH instead:
+python3 scripts/node_enroll.py ssh-add nas --target admin@nas.lan</code></pre>
         <p>The node's service list is filled with what runs there; review it once.</p>
       </li>
       <li>
@@ -194,11 +230,12 @@ python3 scripts/node_enroll.py enroll nas</code></pre>
         <p>Then ask what state your homelab is in, or for the dashboard you want.</p>
       </li>
     </ol>
+    <p class="note">The <a href="https://docs.labmon.betanine.dev/">user guide</a> walks through each step, with what to do when one fails.</p>
   </section>
 </main>
 
 <footer class="foot">
-  <p>LabMon is open source under the MIT license. <a href="https://github.com/FakeZhiyuanLi/LabMon">Source, docs and issues on GitHub</a>.</p>
+  <p>LabMon 0.4 is open source under the MIT license. <a href="https://docs.labmon.betanine.dev/">User guide</a> · <a href="https://github.com/FakeZhiyuanLi/LabMon">Source and issues on GitHub</a> · <a href="https://github.com/FakeZhiyuanLi/LabMon/blob/main/CHANGELOG.md">Changelog</a>.</p>
 </footer>
 </body>
 </html>
