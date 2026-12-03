@@ -100,7 +100,8 @@ class ReaderTests(unittest.TestCase):
 
     def runner(self, argv, **kwargs):
         name = Path(argv[0]).name
-        out = {"who": self.WHO, "last": self.LAST, "journalctl": "Failed password for x\nInvalid user y\n"}[name]
+        # Commands this fake system does not know (e.g. a Pi's vcgencmd) print nothing.
+        out = {"who": self.WHO, "last": self.LAST, "journalctl": "Failed password for x\nInvalid user y\n"}.get(name, "")
         return types.SimpleNamespace(returncode=0, stdout=out)
 
     def test_sessions_logins_and_failed_logins(self):

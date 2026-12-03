@@ -260,6 +260,12 @@ def install_service_reader(bundle=BUNDLE):
     write_private(reader, (bundle / "payload/read_services.py").read_text(), mode=0o700)
     write_private(AGENT_DIR / "read_environments.py", (bundle / "payload/read_environments.py").read_text(), mode=0o700)
     write_private(AGENT_DIR / "read_facts.py", (bundle / "payload/read_facts.py").read_text(), mode=0o700)
+    processes = bundle / "payload/read_processes.py"
+    if processes.exists():
+        write_private(AGENT_DIR / "read_processes.py", processes.read_text(), mode=0o700)
+    sensors = bundle / "payload/macos_sensors.py"
+    if sensors.exists():  # bundles made before macOS temperatures existed do not have it
+        write_private(AGENT_DIR / "macos_sensors.py", sensors.read_text(), mode=0o600)
     created = not SERVICES_CONFIG.exists()
     if created:
         write_private(SERVICES_CONFIG, json.dumps(default_services(reader), indent=2) + "\n")
@@ -290,7 +296,12 @@ def glances_conf():
         "enable=true\n"
         f"refresh={SERVICES_REFRESH_SECONDS}\n"
         "one_line=false\n"
-        f"command={sys.executable} {AGENT_DIR / 'read_facts.py'} --config {SERVICES_CONFIG}\n"
+        f"command={sys.executable} {AGENT_DIR / 'read_facts.py'} --config {SERVICES_CONFIG}\n\n"
+        "[amp_processes]\n"
+        "enable=true\n"
+        f"refresh={SERVICES_REFRESH_SECONDS}\n"
+        "one_line=false\n"
+        f"command={sys.executable} {AGENT_DIR / 'read_processes.py'}\n"
     )
 
 

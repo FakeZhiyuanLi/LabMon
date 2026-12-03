@@ -9,8 +9,10 @@ reads): CPU, memory, load, uptime, root disk, network rates and
 temperature, plus the services and the containers and VMs listed in
 ``services.json`` (the same readers that Glances runs on Tailscale nodes).
 
-Linux only (it reads /proc and /sys). Python 3.9+ standard library only,
-read-only, and it never starts or stops anything. Running it in the SSH
+Linux (from /proc and /sys, BusyBox systems included) and macOS (from
+``top``, ``vm_stat``, ``netstat``, ``sysctl`` and the sensors in
+macos_sensors.py). Python 3.9+ standard library only, read-only, and it
+never starts or stops anything. Running it in the SSH
 login session also lets it see rootless Podman, which a sandboxed
 collector cannot.
 """
@@ -19,13 +21,20 @@ import datetime as dt
 import json
 import os
 from pathlib import Path
+import platform
+import re
+import subprocess
 import sys
 import time
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 SAMPLE_SECONDS = 1.0
-SKIP_INTERFACES = ("lo", "veth", "docker", "br-", "virbr", "incusbr", "lxdbr", "cni", "flannel", "podman", "vnet", "tap")
+SKIP_INTERFACES = ("lo", "veth", "docker", "br-", "virbr", "incusbr", "lxdbr", "cni", "flannel", "podman", "vnet", "tap",
+                   "utun", "awdl", "llw", "anpi", "ap1", "gif", "stf", "bridge")
+# Volumes that hold the owner's data when "/" is only the system (macOS, Synology, QNAP, Unraid); the hub prefers them.
+DATA_MOUNTS = ("/System/Volumes/Data", "/volume1", "/share/CACHEDEV1_DATA", "/mnt/user")
+COMMAND_TIMEOUT = 8
 
 
 def cpu_times(proc):
@@ -72,7 +81,19 @@ def root_disk(path="/"):
     used = (stat.f_blocks - stat.f_bfree) * stat.f_frsize
     available = stat.f_bavail * stat.f_frsize
     percent = round(used * 100 / (used + available), 1) if used + available else None  # like df and Glances
-    return {"mnt_point": "/", "used": used, "size": size, "percent": percent}
+    return {"mnt_point": path, "used": used, "size": size, "percent": percent}
+
+
+def disks():
+    """The root file system, plus the data volume where "/" is only the system."""
+    found = [root_disk("/")]
+    for mount in DATA_MOUNTS:
+        try:
+            if os.path.ismount(mount):
+                found.append(root_disk(mount))
+        except OSError:
+            continue
+    return found
 
 
 def temperatures(sys_root):
@@ -125,6 +146,11 @@ def readers(config_path):
     except Exception as error:
         print(f"read_node: facts: {error}", file=sys.stderr)
     try:
+        import read_processes
+        results.append(amp("Processes", read_processes.collect()))
+    except Exception as error:
+        print(f"read_node: processes: {error}", file=sys.stderr)
+    try:
         import read_environments
         document = json.loads(Path(config_path).expanduser().read_text(encoding="utf-8"))
         if isinstance(document, dict) and document.get("environments"):
@@ -158,9 +184,90 @@ def collect(config_path, proc=Path("/proc"), sys_root=Path("/sys"), sleep=time.s
         "mem": memory(proc),
         "load": {"min1": float(load[0])},
         "uptime": uptime_text(proc),
-        "fs": [root_disk()],
+        "fs": disks(),
         "network": network,
         "sensors": temperatures(sys_root),
+        "amps": readers(config_path) if config_path else [],
+        "_sourceMode": "ssh",
+        "_readAt": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+    }
+
+
+# ---- macOS --------------------------------------------------------------------------
+
+def _run(argv):
+    try:
+        return subprocess.run(argv, capture_output=True, text=True, timeout=COMMAND_TIMEOUT, check=False).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def mac_cpu_percent(top_output):
+    """Busy CPU from the last "CPU usage: 3.1% user, 2.8% sys, 94.1% idle" line of ``top -l 2`` (the first is since boot)."""
+    found = re.findall(r"CPU usage:.*?([\d.]+)% idle", top_output)
+    return round(100 - float(found[-1]), 1) if found else None
+
+
+def mac_memory(vm_stat_output, total):
+    """Used memory as Activity Monitor counts it: app (active), wired and compressed pages."""
+    page = re.search(r"page size of (\d+) bytes", vm_stat_output)
+    size = int(page[1]) if page else 4096
+
+    def pages(label):
+        found = re.search(rf"{label}:\s+(\d+)", vm_stat_output)
+        return int(found[1]) if found else 0
+    used = (pages("Pages active") + pages("Pages wired down") + pages("Pages occupied by compressor")) * size
+    return {"used": used, "total": total, "percent": round(used * 100 / total, 1) if total else None}
+
+
+def mac_net_counters(netstat_output):
+    """{interface: (received bytes, sent bytes)} from the <Link#> rows of ``netstat -ibn``."""
+    counters = {}
+    for line in netstat_output.splitlines()[1:]:
+        parts = line.split()
+        if len(parts) >= 10 and parts[2].startswith("<Link#") and parts[0] not in counters:
+            try:
+                # Name Mtu Network [Address] Ipkts Ierrs Ibytes Opkts Oerrs Obytes Coll: the address may be missing.
+                numbers = [int(p) for p in parts[-7:]]
+            except ValueError:
+                continue
+            counters[parts[0]] = (numbers[2], numbers[5])
+    return counters
+
+
+def mac_uptime_text(boottime_output, now):
+    found = re.search(r"sec = (\d+)", boottime_output)
+    seconds = max(0, int(now - int(found[1]))) if found else 0
+    days, rest = divmod(seconds, 86400)
+    hours, rest = divmod(rest, 3600)
+    minutes, secs = divmod(rest, 60)
+    return (f"{days} day{'s' if days != 1 else ''}, " if days else "") + f"{hours}:{minutes:02d}:{secs:02d}"
+
+
+def collect_macos(config_path, interval=SAMPLE_SECONDS):
+    net_a = mac_net_counters(_run(["/usr/sbin/netstat", "-ibn"]))
+    top = _run(["/usr/bin/top", "-l", "2", "-n", "0", "-s", str(max(1, round(interval)))])  # also the sampling pause
+    net_b = mac_net_counters(_run(["/usr/sbin/netstat", "-ibn"]))
+    total = int(_run(["/usr/sbin/sysctl", "-n", "hw.memsize"]).strip() or 0)
+    network = [{"interface_name": name, "bytes_recv_rate_per_sec": max(0, rx - net_a[name][0]) / interval,
+                "bytes_sent_rate_per_sec": max(0, tx - net_a[name][1]) / interval, "time_since_update": interval}
+               for name, (rx, tx) in sorted(net_b.items()) if name in net_a and not name.startswith(SKIP_INTERFACES)]
+    sensors = []
+    try:
+        import macos_sensors
+        found = macos_sensors.cpu_temperature()
+        if found:
+            sensors.append({"label": "CPU", "unit": "C", "value": found[0]})
+    except Exception as error:  # temperature is optional
+        print(f"read_node: sensors: {error}", file=sys.stderr)
+    return {
+        "cpu": {"total": mac_cpu_percent(top), "cpucore": os.cpu_count(), "time_since_update": interval},
+        "mem": mac_memory(_run(["/usr/bin/vm_stat"]), total),
+        "load": {"min1": round(os.getloadavg()[0], 2)},
+        "uptime": mac_uptime_text(_run(["/usr/sbin/sysctl", "-n", "kern.boottime"]), time.time()),
+        "fs": disks(),
+        "network": network,
+        "sensors": sensors,
         "amps": readers(config_path) if config_path else [],
         "_sourceMode": "ssh",
         "_readAt": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
@@ -172,8 +279,11 @@ def main(argv=None):
     parser.add_argument("--config", default=str(Path("~/.config/labmon-agent/services.json").expanduser()),
                         help="services.json with the services (and optional environments) to report")
     args = parser.parse_args(argv)
+    if platform.system() == "Darwin":
+        print(json.dumps(collect_macos(args.config), separators=(",", ":")))
+        return 0
     if not Path("/proc/stat").exists():
-        print(json.dumps({"error": "read_node.py supports Linux only"}))
+        print(json.dumps({"error": "read_node.py supports Linux and macOS"}))
         return 1
     print(json.dumps(collect(args.config), separators=(",", ":")))
     return 0

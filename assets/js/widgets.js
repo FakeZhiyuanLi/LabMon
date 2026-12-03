@@ -5,7 +5,7 @@
 
 import { esc, pct, rate, ago, label, shortDate, isOverdue, isNum, num, safeURL, hostOf, temp } from "./format.js";
 import { attentionItems, nodeLevel, NODE_TEXT, serviceCounts, serviceLevel, serviceText } from "./health.js";
-import { dot, pill, meter, sparkline, empty, sectionHead, linkButtons, placeChip, projectPill, NO_NODES_HINT, environmentRow, sortEnvironments, envLevel } from "./ui.js";
+import { dot, pill, meter, sparkline, empty, sectionHead, linkButtons, placeChip, projectPill, NO_NODES_HINT, environmentRow, sortEnvironments, envLevel, historyAttrs } from "./ui.js";
 import { collapseRepeats, repeatBadge } from "./activity.js";
 import { clusterTotals, totalsStrip, nodeTable } from "./nodes.js";
 import { deviceTable, keyState } from "./tailnet.js";
@@ -132,7 +132,7 @@ function serviceList(data, w) {
       rows
         .map(
           ({ s, n, level }) =>
-            `<li class="svc-row level-${level}">${dot(level)}<span class="svc-name">${esc(s.name)}<small>${esc(n.name || n.id)}</small></span>` +
+            `<li class="svc-row level-${level}"${historyAttrs("service", n.id, s.name)}>${dot(level)}<span class="svc-name">${esc(s.name)}<small>${esc(n.name || n.id)}</small></span>` +
             `<span class="svc-state${level === "problem" ? " text-problem" : ""}">${esc(serviceText(s))}</span></li>`,
         )
         .join("") +
@@ -224,11 +224,11 @@ const text = (data, w) => panel(w.title || "", `<p class="text-widget">${esc(w.b
 
 function environmentList(data, w) {
   const rows = pickNodes(data, w.nodes)
-    .flatMap((n) => (n.environments || []).map((e) => ({ e, place: n.name || n.id })))
+    .flatMap((n) => (n.environments || []).map((e) => ({ e, place: n.name || n.id, node: n.id })))
     .filter(({ e }) => !w.state || w.state === "all" || (w.state === "running") === (envLevel(e) === "ok"));
-  const sorted = sortEnvironments(rows.map((r) => ({ ...r.e, _place: r.place }))).slice(0, w.limit || 50);
+  const sorted = sortEnvironments(rows.map((r) => ({ ...r.e, _place: r.place, _node: r.node }))).slice(0, w.limit || 50);
   const body = sorted.length
-    ? `<ul class="svc-rows">${sorted.map((e) => environmentRow(e, e._place)).join("")}</ul>`
+    ? `<ul class="svc-rows">${sorted.map((e) => environmentRow(e, e._place, e._node)).join("")}</ul>`
     : `<p class="muted-note">No containers or VMs match.</p>`;
   return panel(w.title || "Environments", body, { action: '<a class="text-link" href="#services">All services</a>' });
 }

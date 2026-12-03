@@ -1,7 +1,9 @@
 """Durable project planning and a registry-driven, read-only node collector.
 
 Only this module's sanitized node model is returned to browsers. Raw Glances
-responses, process lists, command output and application files are never stored.
+responses, command output and application files are never stored. The busiest
+processes (names only, from LabMon's own reader) are kept in memory for the
+process view and never written to disk.
 """
 from __future__ import annotations
 
@@ -20,7 +22,7 @@ import sqlite3
 import sys
 import threading
 import time
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 import uuid
 
 try:
@@ -76,7 +78,7 @@ METRIC_KEYS = (
     "networkTxBytesPerSec", "load1", "uptimeSeconds", "temperatureC",
     "componentPowerWatts", "powerWatts", "cpuCores",
     "cpuFreqMhz", "cpuMaxFreqMhz", "cpuFreqPercent", "cpuSpeedLimitPercent", "throttleCount", "throttleMs",
-    "throttleEvents", "throttledSeconds",
+    "throttleEvents", "throttledSeconds", "undervoltageNow", "undervoltageSinceBoot", "throttledNow", "throttledSinceBoot",
 )
 FACTS_AMP = "Facts"
 
@@ -721,6 +723,46 @@ def _int(value):
         return None
 
 
+# Where the owner's data lives when "/" is only the system: macOS keeps "/" as a small sealed snapshot and
+# everything else on the Data volume; Synology, QNAP and Unraid keep data on their own volumes.
+DATA_MOUNTS = ("/System/Volumes/Data", "/volume1", "/share/CACHEDEV1_DATA", "/mnt/user")
+
+
+def main_disk(filesystems):
+    by_mount = {entry.get("mnt_point"): entry for entry in filesystems}
+    for mount in (*DATA_MOUNTS, "/"):
+        if mount in by_mount:
+            return by_mount[mount]
+    return {}
+
+
+PROCESSES_AMP = "Processes"
+MAX_PROCESSES = 200
+
+
+def parse_processes(raw, now):
+    """The "Processes" AMP: the busiest processes by CPU and memory (program names only, never arguments)."""
+    rows, checked, stale = amp_entries(raw, PROCESSES_AMP, now)
+    if checked is None:
+        return None
+    total = next((_int(row[1]) for row in rows if row[0] == "total" and len(row) == 2), None)
+    items = []
+    for row in rows:
+        if row[0] != "proc" or len(row) != 9 or len(items) >= MAX_PROCESSES:
+            continue
+        items.append({"pid": _int(row[1]), "name": clean_text(row[2], 64), "user": clean_text(row[3], 32),
+                      "cpuPercent": number(row[4], maximum=100000), "memoryPercent": number(row[5], maximum=100),
+                      "memoryBytes": number(row[6]), "threads": _int(row[7]) or None, "state": clean_text(row[8], 4)})
+    return {"checkedAt": checked, "stale": stale, "total": total, "items": items}
+
+
+def pi_flags(bits):
+    """Raspberry Pi ``get_throttled`` bits: 0 under-voltage, 1 frequency capped, 2 throttled, 3 soft temperature limit;
+    the same four plus 16 mean "has happened since boot"."""
+    return {"undervoltageNow": bool(bits & 0x1), "undervoltageSinceBoot": bool(bits & 0x10000),
+            "throttledNow": bool(bits & 0xE), "throttledSinceBoot": bool(bits & 0xE0000)}
+
+
 def parse_facts(raw, now):
     """The "Facts" AMP: throttle counters, CPU clocks and (opt-in) sessions and logins."""
     rows, checked, stale = amp_entries(raw, FACTS_AMP, now)
@@ -741,6 +783,10 @@ def parse_facts(raw, now):
                 metrics.update(cpuFreqMhz=current, cpuMaxFreqMhz=maximum, cpuFreqPercent=round(min(100, current * 100 / maximum), 1))
         elif kind == "speedlimit" and len(row) == 2:
             metrics["cpuSpeedLimitPercent"] = number(row[1], maximum=100)
+        elif kind == "temp" and len(row) == 3 and number(row[1], minimum=-20, maximum=150) is not None:
+            metrics.update(temperatureC=number(row[1], minimum=-20, maximum=150), temperatureLabel=clean_text(row[2], 40) or "CPU")
+        elif kind == "pi" and len(row) == 2 and _int(row[1]) is not None:
+            metrics.update(pi_flags(_int(row[1])))
         elif kind == "session" and len(row) == 5:
             sessions.append({"user": clean_text(row[1], 64), "from": clean_text(row[2], 120), "since": clean_text(row[3], 40), "terminal": clean_text(row[4], 32)})
         elif kind == "login" and len(row) == 4:
@@ -772,11 +818,11 @@ def sanitize_glances(raw, now):
     metrics["memoryPercent"] = number(mem.get("percent"), maximum=100)
     metrics["load1"] = number(load.get("min1"))
     metrics["uptimeSeconds"] = uptime_seconds(raw.get("uptime"))
-    root = next((entry for entry in _dicts(raw.get("fs")) if entry.get("mnt_point") == "/"), {})
+    root = main_disk(_dicts(raw.get("fs")))
     metrics["diskUsedBytes"] = number(root.get("used"))
     metrics["diskTotalBytes"] = number(root.get("size"))
     metrics["diskPercent"] = number(root.get("percent"), maximum=100)
-    metrics["diskMount"] = "/" if root else None
+    metrics["diskMount"] = clean_text(root.get("mnt_point"), 120) or None
     _network_metrics(raw, metrics)
     _sensor_and_power_metrics(raw, metrics)
     rows, checked, stale = amp_entries(raw, "Services", now)
@@ -803,6 +849,7 @@ class ClusterCollector:
         self.after_cycle = None  # called after each poll, e.g. to run health checks
         self.samples = {config["id"]: self._new_sample(config) for config in self.node_config}
         self.last_cycle = None  # {"finishedAt", "seconds", "error"}, for LabMon's own health page
+        self.processes = {}  # node id -> the latest process list; memory only, never in the snapshot or the database
 
     @staticmethod
     def _new_sample(config):
@@ -830,6 +877,10 @@ class ClusterCollector:
             else:
                 raw = self.fetcher(config.get("collector_url", config["url"]))
             sanitized = sanitize_glances(raw, now)
+            processes = parse_processes(raw, now)
+            if processes is not None:
+                with self.lock:
+                    self.processes[config["id"]] = processes
             with self.lock:
                 previous = (self.samples.get(config["id"]) or {}).get("metrics") or {}
             for count_key, delta_key, scale in (("throttleCount", "throttleEvents", 1), ("throttleMs", "throttledSeconds", 1000)):
@@ -992,6 +1043,42 @@ class TrackerApp:
     def lifecycle_view(self, nodes, projects):
         return {**self.lifecycle_rules, "candidates": sunset_candidates(nodes, projects, self.lifecycle_rules, self.clock())}
 
+    def process_view(self, node_id):
+        """GET /api/processes/<node>: the node's busiest processes from its latest reading."""
+        if node_id not in {n["id"] for n in self.node_config}:
+            raise APIError(404, "not_found", "No such node")
+        with self.collector.lock:
+            found = copy.deepcopy(self.collector.processes.get(node_id))
+        if found is None:
+            return {"node": node_id, "available": False, "items": [],
+                    "hint": "This node does not report processes yet. Add LabMon's read_processes.py to its Glances config as [amp_processes] "
+                            "(see docs/operations.md); SSH nodes report them after their readers are updated."}
+        checked = parse_time(found["checkedAt"])
+        return {"node": node_id, "available": True, **found, "stale": found["stale"] or checked is None or self.clock() - checked > STALE_SECONDS}
+
+    def item_history(self, kind, node_id, name):
+        """GET /api/history/<service|environment>/<node>/<name>: the record behind the detail panel."""
+        if kind not in ("service", "environment"):
+            raise APIError(404, "not_found", "Only services and environments have a history")
+        node = next((n for n in self.collector.snapshot() if n["id"] == node_id), None)
+        if node is None:
+            raise APIError(404, "not_found", "No such node")
+        current = next((x for x in node.get("services" if kind == "service" else "environments") or [] if x["name"] == name), None)
+        record = self.lifecycle.history(kind, node_id, name)
+        if current is None and not record["events"]:
+            raise APIError(404, "not_found", f"{node_id} does not report {name}")
+        ref = f"{node_id}/{name}"
+        projects = [{"id": p["id"], "name": p["name"], "status": p["status"]} for p in self.store.projects()
+                    if ref in (p.get("services") or []) or (kind == "environment" and p.get("node") == node_id and name.endswith(p["id"]))]
+        prefix = f"node:{node_id}:service:{name}" if kind == "service" else None
+        with self.store.connection() as db:
+            rows = db.execute("SELECT severity, text, first_seen, fired_at, resolved_at FROM alerts WHERE key=? "
+                              "ORDER BY COALESCE(resolved_at, fired_at, first_seen) DESC LIMIT 20", (prefix,)).fetchall() if prefix else []
+        alerts = [{"severity": r[0], "text": r[1], "since": iso(r[2]) if r[2] else None, "firedAt": iso(r[3]) if r[3] else None,
+                   "resolvedAt": iso(r[4]) if r[4] else None} for r in rows]
+        return {**record, "current": current, "nodeName": node.get("name") or node_id, "nodeStatus": node.get("status"),
+                "projects": projects, "alerts": alerts, "lifecycle": self.lifecycle_rules}
+
     def run_alerts(self):
         devices = self.tailnet.devices() if self.tailnet else []
         return self.alerts.step(self.collector.snapshot(), self.checks_view(), devices, self.clock())
@@ -1114,6 +1201,13 @@ class TrackerApp:
                 return 200, self.settings_call("test_notification")
         if method == "PATCH" and path == "/api/settings":
             return 200, self.settings_call("update", body, author=author)
+        if method == "GET":
+            found = re.fullmatch(r"/api/history/(service|environment)/([a-z][a-z0-9-]{0,62})/([^/]{1,200})", path)
+            if found:
+                return 200, self.item_history(found[1], found[2], unquote(found[3]))
+            found = re.fullmatch(r"/api/processes/([a-z][a-z0-9-]{0,62})", path)
+            if found:
+                return 200, self.process_view(found[1])
         match = re.fullmatch(r"/api/(projects|tasks)/([a-zA-Z0-9_-]{1,80})", path)
         if match and method == "PATCH":
             kind = "project" if match[1] == "projects" else "task"

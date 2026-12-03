@@ -2,8 +2,10 @@
 """Report the state of an explicit list of services for the LabMon hub.
 
 Glances runs this as its ``[amp_services]`` command. It reads a small JSON
-list of systemd units, Docker containers and pm2 apps and prints one line per
-entry in the format the hub expects::
+list of services and prints one line per entry in the format the hub expects.
+Sources: systemd units, launchd jobs and Homebrew services (macOS), OpenRC,
+runit and SysV init scripts (Linux without systemd, e.g. Alpine, Void,
+BusyBox-based NAS systems), Docker containers and pm2 apps::
 
     checked_at|2026-01-01T00:00:00+00:00
     <label>|<state>|<detail>
@@ -28,10 +30,19 @@ CONFIG_ENV = "LABMON_SERVICES"
 COMMAND_TIMEOUT = 5
 MAX_ENTRIES = 100
 # Glances may run with a minimal PATH; also look in the usual user locations.
-EXTRA_PATH = ("~/.local/bin", "/usr/local/bin", "/opt/homebrew/bin", "/usr/bin", "/bin")
+EXTRA_PATH = ("~/.local/bin", "/usr/local/bin", "/opt/homebrew/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin")
 UNIT_RE = re.compile(r"^[A-Za-z0-9@_.:\\-]{1,200}$")
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
-TYPES = {"systemd": "unit", "docker": "container", "pm2": "app", "command": "command"}
+TYPES = {"systemd": "unit", "launchd": "job", "brew": "formula", "openrc": "service", "runit": "service", "sysv": "service",
+         "docker": "container", "pm2": "app", "command": "command"}
+SCOPED = {"systemd", "launchd"}  # "scope": "user" means the user's systemd manager or the user's launchd (GUI) domain
+FORMULA_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9@_.+-]{0,127}$")
+# Jobs and services every Mac or init system runs: not what a homelab owner wants on a dashboard.
+BASE_JOBS = re.compile(r"^(com\.apple\.|application\.|com\.openssh\.|org\.cups\.|com\.microsoft\.update|com\.google\.keystone|"
+                       r"com\.zhiyuan\.homelab\.glances$|homebrew\.mxcl\.glances$)")
+BASE_INIT = re.compile(r"^(agetty|bootmisc|cgroups|devfs|dmesg|fsck|hostname|hwclock|hwdrivers|killprocs|localmount|loopback|"
+                       r"machine-id|modules|mount-ro|mtab|networking|procfs|root|savecache|seedrng|swap|sysctl|sysfs|syslog|termencoding|"
+                       r"urandom|udev|udev-trigger|mdev|klogd|acpid|crond|ntpd|chronyd|sshd|dbus|elogind|getty|.*-getty)$")
 ABSOLUTE_RE = re.compile(r"^/[A-Za-z0-9_./-]{1,255}$")
 
 
@@ -49,8 +60,10 @@ BASE_UNITS = re.compile(
 
 
 def suggest(runner=subprocess.run):
-    """A draft service list from what is running now: systemd services (system and user), Docker containers, pm2 apps."""
+    """A draft service list from what is running now: systemd, launchd, Homebrew, OpenRC and runit services,
+    Docker containers and pm2 apps."""
     entries = []
+    entries += suggest_launchd(runner) + suggest_brew(runner) + suggest_openrc(runner) + suggest_runit()
     systemctl = find_command("systemctl")
     for scope, extra in (("system", []), ("user", ["--user"])):
         result = run([systemctl, *extra, "list-units", "--type=service", "--state=running", "--no-legend", "--plain", "--no-pager"], runner) if systemctl else None
@@ -79,6 +92,50 @@ def suggest(runner=subprocess.run):
     return {"services": entries[:MAX_ENTRIES]}
 
 
+def suggest_launchd(runner=subprocess.run):
+    """The user's own launchd jobs that are loaded now (not Apple's)."""
+    launchctl = find_command("launchctl")
+    result = run([launchctl, "list"], runner) if launchctl else None
+    found = []
+    for line in (result.stdout if result and result.returncode == 0 else "").splitlines()[1:]:
+        parts = line.split("\t") if "\t" in line else line.split()
+        label = parts[-1].strip() if parts else ""
+        if NAME_RE.fullmatch(label) and not BASE_JOBS.match(label):
+            found.append({"type": "launchd", "job": label, "label": label, "scope": "user"})
+    return found
+
+
+def suggest_brew(runner=subprocess.run):
+    brew = find_command("brew")
+    result = run([brew, "services", "list", "--json"], runner) if brew else None
+    try:
+        services = json.loads(result.stdout) if result and result.returncode == 0 and result.stdout.strip() else []
+    except ValueError:
+        services = []
+    return [{"type": "brew", "formula": s["name"], "label": s["name"]} for s in services if isinstance(s, dict)
+            and isinstance(s.get("name"), str) and FORMULA_RE.fullmatch(s["name"]) and s.get("status") in {"started", "scheduled", "error"}
+            and not BASE_JOBS.match("homebrew.mxcl." + s["name"])]
+
+
+def suggest_openrc(runner=subprocess.run):
+    rc_status = find_command("rc-status")
+    result = run([rc_status, "--servicelist"], runner) if rc_status else None
+    found = []
+    for line in (result.stdout if result and result.returncode == 0 else "").splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and "started" in line and NAME_RE.fullmatch(parts[0]) and not BASE_INIT.match(parts[0]):
+            found.append({"type": "openrc", "service": parts[0], "label": parts[0]})
+    return found
+
+
+def suggest_runit():
+    for folder in (Path("/var/service"), Path("/etc/service"), Path("/run/runit/service")):
+        if folder.is_dir():
+            return [{"type": "runit", "service": p.name, "label": p.name} for p in sorted(folder.iterdir())
+                    if NAME_RE.fullmatch(p.name) and not BASE_INIT.match(p.name)][:MAX_ENTRIES]
+    return []
+
+
 class ServicesConfigError(ValueError):
     pass
 
@@ -92,16 +149,16 @@ def _label(entry, key):
 
 def _entry(entry, index):
     if not isinstance(entry, dict) or entry.get("type") not in TYPES:
-        raise ServicesConfigError(f"services[{index}] needs a type: systemd, docker, pm2 or command")
+        raise ServicesConfigError(f"services[{index}] needs a type: " + ", ".join(TYPES))
     key = TYPES[entry["type"]]
     name = entry.get(key)
-    pattern = UNIT_RE if key == "unit" else NAME_RE
+    pattern = UNIT_RE if key == "unit" else FORMULA_RE if key == "formula" else NAME_RE
     absolute = key == "command" and isinstance(name, str) and ABSOLUTE_RE.fullmatch(name) and ".." not in name
     if not isinstance(name, str) or not (pattern.fullmatch(name) or absolute) or name.startswith("-"):
         raise ServicesConfigError(f"services[{index}].{key} is not a valid name")
     scope = entry.get("scope", "system")
-    if scope not in {"system", "user"} or (scope == "user" and key != "unit"):
-        raise ServicesConfigError(f"services[{index}].scope must be system or user (systemd only)")
+    if scope not in {"system", "user"} or (scope == "user" and entry["type"] not in SCOPED):
+        raise ServicesConfigError(f"services[{index}].scope must be system or user (systemd and launchd only)")
     return {"type": entry["type"], "name": name, "label": _label(entry, key), "scope": scope}
 
 
@@ -163,6 +220,116 @@ def systemd_states(entries, runner=subprocess.run):
     return states
 
 
+def launchd_state(text):
+    """(state, detail) from ``launchctl print``; the job's own "state =" line is the first one indented by one tab."""
+    if not text or "Could not find service" in text:
+        return "not-found", "no job"
+    state = re.search(r"^\tstate = (.+)$", text, re.M)
+    exit_code = re.search(r"^\tlast exit code = (.+)$", text, re.M)
+    state, code = (state[1].strip() if state else "unknown"), (exit_code[1].strip() if exit_code else "")
+    if state == "running":
+        return "active", "running"
+    if code and code not in {"0", "(never exited)"}:
+        return "failed", f"exited {code}"
+    return "inactive", "waiting" if state in {"waiting", "spawn scheduled"} else "not running"
+
+
+def launchd_states(entries, runner=subprocess.run):
+    if not entries:
+        return {}
+    launchctl = find_command("launchctl")
+    if not launchctl:
+        return {e["name"]: ("unavailable", "no launchctl") for e in entries}
+    states = {}
+    for entry in entries:
+        domain = f"gui/{os.getuid()}" if entry["scope"] == "user" else "system"
+        result = run([launchctl, "print", f"{domain}/{entry['name']}"], runner)
+        states[entry["name"]] = launchd_state((result.stdout if result else "") + ("" if result is None or result.returncode == 0 else "\nCould not find service"))
+    return states
+
+
+def brew_states(entries, runner=subprocess.run):
+    if not entries:
+        return {}
+    brew = find_command("brew")
+    result = run([brew, "services", "list", "--json"], runner) if brew else None
+    try:
+        found = {s.get("name"): s for s in json.loads(result.stdout or "[]") if isinstance(s, dict)} if result and result.returncode == 0 else None
+    except ValueError:
+        found = None
+    if found is None:
+        return {e["name"]: ("unavailable", "brew unreachable") for e in entries}
+    mapping = {"started": ("active", "started"), "scheduled": ("active", "scheduled"), "error": ("failed", "error"),
+               "stopped": ("inactive", "stopped"), "none": ("inactive", "not loaded")}
+    states = {}
+    for e in entries:
+        service = found.get(e["name"])
+        if service is None:
+            states[e["name"]] = ("not-found", "no such service")
+            continue
+        state, detail = mapping.get(service.get("status"), ("unknown", str(service.get("status"))))
+        if state == "failed" and service.get("exit_code") not in (None, 0):
+            detail = f"exited {service.get('exit_code')}"
+        states[e["name"]] = (state, detail)
+    return states
+
+
+def openrc_states(entries, runner=subprocess.run):
+    """``rc-service NAME status`` prints "status: started", "stopped", "crashed" and so on."""
+    if not entries:
+        return {}
+    rc_service = find_command("rc-service")
+    if not rc_service:
+        return {e["name"]: ("unavailable", "no rc-service") for e in entries}
+    states = {}
+    for e in entries:
+        result = run([rc_service, e["name"], "status"], runner)
+        found = re.search(r"status:\s*(\w+)", (result.stdout if result else "") or "")
+        word = found[1].lower() if found else ("not-found" if result and "does not exist" in (result.stdout or "") else "unknown")
+        states[e["name"]] = {"started": ("active", "started"), "crashed": ("failed", "crashed"), "stopped": ("inactive", "stopped"),
+                             "starting": ("activating", "starting"), "stopping": ("deactivating", "stopping"),
+                             "not-found": ("not-found", "no such service")}.get(word, ("unknown", word))
+    return states
+
+
+def runit_states(entries, runner=subprocess.run):
+    """``sv status NAME``: "run: NAME: (pid 1) 30s", "down: ...", "fail: ..."; non-root users often cannot read it."""
+    if not entries:
+        return {}
+    sv = find_command("sv")
+    if not sv:
+        return {e["name"]: ("unavailable", "no sv") for e in entries}
+    states = {}
+    for e in entries:
+        result = run([sv, "status", e["name"]], runner)
+        text = (result.stdout if result else "") or ""
+        if text.startswith("run:"):
+            states[e["name"]] = ("active", "running")
+        elif text.startswith("down:"):
+            states[e["name"]] = ("failed" if "normally up" in text else "inactive", "down")
+        elif text.startswith("fail:") or "unable to change to service directory" in text:
+            states[e["name"]] = ("not-found", "no such service") if "unable to change" in text else ("failed", "fail")
+        else:
+            states[e["name"]] = ("unavailable", "permission denied" if "access denied" in text or not text else "unknown")
+    return states
+
+
+def sysv_states(entries, runner=subprocess.run):
+    """``service NAME status`` (or /etc/init.d/NAME status): exit code 0 running, 3 stopped, 4 unknown (LSB)."""
+    if not entries:
+        return {}
+    service = find_command("service")
+    states = {}
+    for e in entries:
+        script = Path("/etc/init.d") / e["name"]
+        argv = [service, e["name"], "status"] if service else [str(script), "status"] if script.exists() else None
+        result = run(argv, runner) if argv else None
+        code = result.returncode if result else None
+        states[e["name"]] = {0: ("active", "running"), 1: ("failed", "dead, pid file left"), 2: ("failed", "dead, lock file left"),
+                             3: ("inactive", "stopped")}.get(code, ("unknown", "no status") if code is not None else ("unavailable", "no init script"))
+    return states
+
+
 def docker_state(info):
     state = info.get("State") if isinstance(info.get("State"), dict) else {}
     status = str(state.get("Status", "unknown"))
@@ -217,6 +384,10 @@ def collect(config, runner=subprocess.run):
     states = {}
     for scope in ("system", "user"):
         states.update({("systemd", scope, k): v for k, v in systemd_states(of("systemd", scope), runner).items()})
+    for scope in ("system", "user"):
+        states.update({("launchd", scope, k): v for k, v in launchd_states(of("launchd", scope), runner).items()})
+    for kind, reader in (("brew", brew_states), ("openrc", openrc_states), ("runit", runit_states), ("sysv", sysv_states)):
+        states.update({(kind, "system", k): v for k, v in reader(of(kind), runner).items()})
     states.update({("docker", "system", k): v for k, v in docker_states(of("docker"), config["commands"]["docker"], runner).items()})
     states.update({("pm2", "system", k): v for k, v in pm2_states(of("pm2"), config["commands"]["pm2"], runner).items()})
     # "command" entries report whether a tool is installed (shown as Installed / Not installed).

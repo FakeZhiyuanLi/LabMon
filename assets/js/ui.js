@@ -95,13 +95,17 @@ export function lifeNote(item, running) {
   return { text: "never seen running", title: `Not running ${since}${first}` };
 }
 
-export function environmentRow(e, place = "") {
+// Rows that open the detail panel (detail.js) carry data-history="kind|node|name".
+export const historyAttrs = (kind, nodeId, name) =>
+  nodeId ? ` data-history="${esc(`${kind}|${nodeId}|${name}`)}" tabindex="0" title="History of ${esc(name)}"` : "";
+
+export function environmentRow(e, place = "", nodeId = "") {
   const level = envLevel(e);
   const memory = isNum(e.memoryBytes) ? bytes(e.memoryBytes) + (e.memoryLimit ? " / " + e.memoryLimit : "") : "";
   const link = e.url ? [{ label: /vnc/i.test(e.url) ? "Desktop" : "Open", url: e.url }] : [];
   const life = lifeNote(e, level === "ok");
   return (
-    `<li class="svc-row level-${level}"${life.title ? ` title="${esc(life.title)}"` : ""}>${dot(level)}<span class="svc-name">${esc(e.name)}<small>${esc([e.kind, place].filter(Boolean).join(" · "))}</small></span>` +
+    `<li class="svc-row level-${level}"${nodeId ? historyAttrs("environment", nodeId, e.name) : life.title ? ` title="${esc(life.title)}"` : ""}>${dot(level)}<span class="svc-name">${esc(e.name)}<small>${esc([e.kind, place].filter(Boolean).join(" · "))}</small></span>` +
     `<span class="svc-state">${esc(e.stale ? "Unknown" : e.state || "Unknown")}${life.text ? ` <span class="age">${esc(life.text)}</span>` : ""}${memory ? `<small>${esc(memory)}</small>` : ""}</span>` +
     `${linkButtons(link, { compact: true })}</li>`
   );

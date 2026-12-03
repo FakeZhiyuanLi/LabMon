@@ -46,9 +46,12 @@ export function nodeIssues(node) {
   if (isNum(m.temperatureC) && m.temperatureC >= TEMPERATURE_WARN) {
     issues.push({ level: "warn", text: `CPU at ${temp(m.temperatureC)}` });
   }
-  if ((isNum(m.throttleEvents) && m.throttleEvents > 0) || (isNum(m.cpuSpeedLimitPercent) && m.cpuSpeedLimitPercent < 100)) {
+  if ((isNum(m.throttleEvents) && m.throttleEvents > 0) || (isNum(m.cpuSpeedLimitPercent) && m.cpuSpeedLimitPercent < 100) || m.throttledNow === true) {
     issues.push({ level: "warn", text: "Thermal throttling" });
   }
+  // Raspberry Pi: the firmware's own power warning. Since-boot means it happened earlier and may again.
+  if (m.undervoltageNow === true) issues.push({ level: "problem", text: "Under-voltage: check the power supply" });
+  else if (m.undervoltageSinceBoot === true) issues.push({ level: "warn", text: "Under-voltage happened since boot" });
   if (isNum(m.memoryPercent) && m.memoryPercent >= MEMORY_WARN) {
     issues.push({ level: "warn", text: `Memory ${Math.round(m.memoryPercent)}% used` });
   }

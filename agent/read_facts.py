@@ -8,6 +8,8 @@ Glances runs this as its ``[amp_facts]`` command (SSH nodes run it inside
     throttle|<cumulative throttle events>|<source>|<cumulative throttled milliseconds>
     freq|<current MHz>|<maximum MHz>
     speedlimit|<percent>                         (macOS: the CPU speed limit)
+    temp|<celsius>|<label>                        (macOS on Apple Silicon: the hottest CPU die sensor)
+    pi|<get_throttled bits>                      (Raspberry Pi: under-voltage and throttling, now and since boot)
     sessions|<count>                              (only with "sessions": true)
     session|<user>|<from>|<since>|<terminal>      (one per session)
     login|<user>|<from>|<when>                    (only with "logins": true; last 10)
@@ -18,8 +20,9 @@ it is reported only when the node's services.json says so::
 
     "facts": {"sessions": true, "logins": true, "failed_logins": true}
 
-Read-only: it reads /sys and runs ``who``, ``last``, ``journalctl`` and
-``pmset`` with fixed arguments, never through a shell. Python 3.9+ standard
+Read-only: it reads /sys, asks macOS for its sensor readings, and runs
+``who``, ``last``, ``journalctl``, ``pmset`` and ``vcgencmd`` with fixed
+arguments, never through a shell. Python 3.9+ standard
 library only.
 """
 import argparse
@@ -92,6 +95,22 @@ def macos_speed_limit(runner=subprocess.run):
     return int(found[1]) if found else None
 
 
+def pi_throttled(runner=subprocess.run):
+    """Raspberry Pi firmware flags from ``vcgencmd get_throttled`` (e.g. 0x50005), or None elsewhere."""
+    vcgencmd = find_command("vcgencmd")
+    result = run([vcgencmd, "get_throttled"], runner) if vcgencmd else None
+    found = re.search(r"throttled=(0x[0-9a-fA-F]+)", result.stdout if result else "")
+    return int(found[1], 16) if found else None
+
+
+def macos_temperature():
+    try:
+        import macos_sensors
+        return macos_sensors.cpu_temperature()
+    except Exception:  # a sensor problem must never break the other facts
+        return None
+
+
 def sessions(runner=subprocess.run):
     """Who is logged in now, from `who` (user, terminal, since, from)."""
     who = find_command("who")
@@ -157,10 +176,16 @@ def collect(config_path, runner=None, cpu_root=Path("/sys/devices/system/cpu")):
         freq = linux_freq(cpu_root)
         if freq:
             lines.append(f"freq|{freq[0]}|{freq[1]}")
+        flags = pi_throttled(runner)
+        if flags is not None:
+            lines.append(f"pi|{flags}")
     elif platform.system() == "Darwin":
         limit = macos_speed_limit(runner)
         if limit is not None:
             lines.append(f"speedlimit|{limit}")
+        found = macos_temperature()
+        if found:
+            lines.append(f"temp|{found[0]}|{clean(found[1], 40)}")
     if opts.get("sessions"):
         found = sessions(runner)
         lines.append(f"sessions|{len(found)}")  # says "shared, nobody logged in" when the list is empty

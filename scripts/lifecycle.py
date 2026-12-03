@@ -20,6 +20,9 @@ DEFAULT_QUIET_DAYS = 30
 DEFAULT_SUNSET_DAYS = 90
 RUNNING_SERVICE_STATES = {"active", "running", "online", "activating", "reloading"}
 DAY = 86400
+HOUR = 3600
+KEEP_EVENTS = 200  # state changes kept per service or container
+KEEP_HOURLY_DAYS = 90
 
 
 def _iso(timestamp):
@@ -50,6 +53,12 @@ class Lifecycle:
                     kind TEXT NOT NULL, node TEXT NOT NULL, name TEXT NOT NULL, state TEXT NOT NULL,
                     first_seen REAL NOT NULL, state_since REAL NOT NULL, last_running REAL, last_seen REAL NOT NULL,
                     PRIMARY KEY(kind, node, name));
+                CREATE TABLE IF NOT EXISTS observed_events (
+                    kind TEXT NOT NULL, node TEXT NOT NULL, name TEXT NOT NULL, state TEXT NOT NULL, at REAL NOT NULL);
+                CREATE INDEX IF NOT EXISTS observed_events_item ON observed_events(kind, node, name, at);
+                CREATE TABLE IF NOT EXISTS observed_hourly (
+                    kind TEXT NOT NULL, node TEXT NOT NULL, name TEXT NOT NULL, hour REAL NOT NULL, running INTEGER NOT NULL,
+                    total INTEGER NOT NULL, PRIMARY KEY(kind, node, name, hour));
             """)
             rows = db.execute("SELECT kind, node, name, state, first_seen, state_since, last_running, last_seen FROM observed").fetchall()
         self.cache = {(r[0], r[1], r[2]): {"state": r[3], "first": r[4], "since": r[5], "running": r[6], "seen": r[7]} for r in rows}
@@ -71,7 +80,8 @@ class Lifecycle:
                         seen.append(("environment", node["id"], env["name"], (env.get("state") or "unknown").lower()))
         if not seen:
             return 0
-        changes = []
+        changes, events, hourly = [], [], []
+        hour = now - now % HOUR
         with self.lock:
             for kind, node, name, state in seen:
                 key = (kind, node, name)
@@ -79,18 +89,29 @@ class Lifecycle:
                 running = is_running(kind, state)
                 if old is None:
                     entry = {"state": state, "first": now, "since": now, "running": now if running else None, "seen": now}
+                    events.append((kind, node, name, state, now))
                 else:
                     entry = {**old, "seen": now}
                     if old["state"] != state:
                         entry.update(state=state, since=now)
+                        events.append((kind, node, name, state, now))
                     if running:
                         entry["running"] = now
+                hourly.append((kind, node, name, hour, 1 if running else 0))
                 self.cache[key] = entry
                 changes.append((kind, node, name, entry["state"], entry["first"], entry["since"], entry["running"], entry["seen"]))
         with self.tracker.connection(True) as db:
             db.executemany("INSERT INTO observed VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(kind, node, name) DO UPDATE SET "
                            "state=excluded.state, state_since=excluded.state_since, last_running=excluded.last_running, "
                            "last_seen=excluded.last_seen", changes)
+            db.executemany("INSERT INTO observed_events VALUES (?,?,?,?,?)", events)
+            db.executemany("INSERT INTO observed_hourly VALUES (?,?,?,?,?,1) ON CONFLICT(kind, node, name, hour) DO UPDATE SET "
+                           "running=running+excluded.running, total=total+1", hourly)
+            if hour != getattr(self, "_pruned_hour", None):  # once an hour is enough
+                self._pruned_hour = hour
+                db.execute("DELETE FROM observed_hourly WHERE hour < ?", (hour - KEEP_HOURLY_DAYS * DAY,))
+                db.execute("DELETE FROM observed_events WHERE rowid IN (SELECT rowid FROM (SELECT rowid, ROW_NUMBER() OVER "
+                           "(PARTITION BY kind, node, name ORDER BY at DESC) AS n FROM observed_events) WHERE n > ?)", (KEEP_EVENTS,))
         return len(changes)
 
     def times(self, kind, node, name):
@@ -99,6 +120,24 @@ class Lifecycle:
             return {}
         return {"firstSeen": _iso(entry["first"]), "stateSince": _iso(entry["since"]), "stateSinceExact": entry["since"] > entry["first"],
                 "lastRunningAt": _iso(entry["running"]), "lastSeen": _iso(entry["seen"])}
+
+    def history(self, kind, node, name, now=None):
+        """One service's or container's record: its times, state changes, uptime and the last 7 days hour by hour."""
+        now = self.clock() if now is None else now
+        with self.tracker.connection() as db:
+            events = db.execute("SELECT state, at FROM observed_events WHERE kind=? AND node=? AND name=? ORDER BY at DESC LIMIT 100",
+                                (kind, node, name)).fetchall()
+            hours = db.execute("SELECT hour, running, total FROM observed_hourly WHERE kind=? AND node=? AND name=? AND hour >= ? ORDER BY hour",
+                               (kind, node, name, now - 30 * DAY)).fetchall()
+        uptime = {}
+        for label, seconds in (("24h", DAY), ("7d", 7 * DAY), ("30d", 30 * DAY)):
+            window = [(r, t) for h, r, t in hours if h >= now - seconds]
+            total = sum(t for _, t in window)
+            uptime[label] = round(sum(r for r, _ in window) * 100 / total, 1) if total else None
+        return {"kind": kind, "node": node, "name": name, **self.times(kind, node, name),
+                "events": [{"state": state, "at": _iso(at), "running": is_running(kind, state)} for state, at in events],
+                "uptime": uptime,
+                "hours": [{"at": _iso(h), "ratio": round(r / t, 3) if t else None} for h, r, t in hours if h >= now - 7 * DAY]}
 
     def annotate(self, nodes):
         """Add the times to each service and environment of a snapshot (in place) and return it."""

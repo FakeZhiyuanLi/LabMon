@@ -1,8 +1,8 @@
 # LabMon
 
 LabMon is a small, self-hosted dashboard for the machines on your
-[Tailscale](https://tailscale.com) tailnet, and for any Linux machine you can
-reach over SSH. You **customize it by asking an
+[Tailscale](https://tailscale.com) tailnet, and for any Linux or macOS machine
+you can reach over SSH. You **customize it by asking an
 agent** (Claude Code today; other providers are planned) instead of editing
 config by hand. The agent proposes a layout, you open a preview link, and the
 change goes live only when you approve it.
@@ -28,6 +28,16 @@ change goes live only when you approve it.
   expiry, tags, exit nodes, and which ones LabMon monitors.
 - **Projects and tasks.** A shared tracker for what runs where, linked to the
   services each project depends on, with notes and an activity feed.
+- **What uses each node.** A sortable process list per node, like top or htop:
+  CPU per core, memory, threads and state, filtered or grouped by program.
+  Program names only; LabMon never reads command-line arguments.
+- **History of every service.** Click a service or container for its uptime
+  over 24 hours, 7 and 30 days, an hour-by-hour strip of the last week, every
+  state change, the projects that depend on it and its alerts.
+- **Linux, macOS and Raspberry Pi.** systemd, OpenRC, runit and SysV
+  services; launchd jobs and Homebrew services on macOS; Apple Silicon CPU
+  temperature without root; the real data volume on Macs and NAS systems;
+  Raspberry Pi throttling and under-voltage warnings.
 - **When things were last active.** Every project shows its last activity,
   and every service and container how long it has been running or when it
   last ran. Things quiet past a threshold you choose are listed as sunset
@@ -207,8 +217,8 @@ python3 scripts/node_registry.py retire nas --apply  # stop monitoring, keep the
 
 ### 2b. Or add a machine without Tailscale, over SSH
 
-Any Linux machine with Python 3.9+ that the hub can SSH to (a VPS, a NAS, a
-Raspberry Pi on your LAN) can be a node. No Glances, no open port and no
+Any Linux or macOS machine with Python 3.9+ that the hub can SSH to (a VPS,
+a NAS, a Raspberry Pi or a Mac on your LAN) can be a node. No Glances, no open port and no
 Tailscale on it. First connect from the hub once yourself and check the host
 key fingerprint, so it is in your `~/.ssh/known_hosts`; LabMon never trusts a
 host key on first sight. Then, on the **hub**:

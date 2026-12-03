@@ -21,6 +21,7 @@ Alerts are on by default. After every poll the hub checks these rules:
 | `throttling` | on | the CPU is thermal throttling (for 2 minutes): throttle events on Intel, the speed limit on macOS, or hot, busy and well below its top clock on CPUs without a counter (AMD) |
 | `ssh_logins` | off | someone is logged in (one alert per session; needs `"sessions": true` on the node) |
 | `failed_logins` | off | at least this many failed SSH logins in 24 hours (needs `"failed_logins": true` on the node) |
+| `undervoltage` | on | a Raspberry Pi reports under-voltage right now (its power supply or cable is too weak) |
 
 Firing and resolved alerts appear in the activity feed, in `labmon alerts
 list`, in the `alert-list` widget and in the `alerts_list` MCP tool. To be
@@ -98,6 +99,22 @@ sunset candidates on the Projects page, where a project can be archived. An
 archived project keeps its history and can be restored; LabMon never stops or
 deletes anything on a node. `labmon lifecycle` (MCP: `lifecycle_status`) gives
 the same view to agents.
+
+## Processes and service history
+
+Each node's page has a **Processes** panel: the busiest processes by CPU and
+memory from the node's `read_processes.py`, sortable by any column, with a
+filter and a "group by program" view. The hub keeps only the latest list, in
+memory; it is never written to the database. Clicking any service, container
+or VM opens its history: uptime over 24 hours, 7 and 30 days, the last week
+hour by hour, every state change (the newest 200 are kept), the projects that
+depend on it and its alerts. The hourly record is kept for 90 days.
+
+Existing Tailscale nodes need the process reader added once: copy
+`agent/read_processes.py` (and, on Macs, `agent/macos_sensors.py` next to
+`read_facts.py`) to the node's LabMon reader folder, add the
+`[amp_processes]` section from `agent/README.md` to `glances.conf`, and
+restart Glances. SSH nodes get both the next time you run `ssh-add` for them.
 
 ## The service catalog
 

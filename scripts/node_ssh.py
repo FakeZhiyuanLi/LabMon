@@ -32,7 +32,7 @@ except ImportError:  # pragma: no cover - imported as scripts.node_ssh
     from scripts.tracker_backend import sanitize_glances
 
 ROOT = Path(__file__).resolve().parents[1]
-READERS = ("read_node.py", "read_services.py", "read_environments.py", "read_facts.py")
+READERS = ("read_node.py", "read_services.py", "read_environments.py", "read_facts.py", "macos_sensors.py", "read_processes.py")
 KEY_PREFERENCE = ("ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521", "ssh-rsa")
 
 # Runs on the node with the operator's own SSH access. Linux only, Python 3.9+, standard library.
@@ -61,8 +61,8 @@ if payload["action"] == "remove":
             pass
     print(json.dumps({"ok": True, "keyLinesRemoved": removed, "servicesFileKept": (config_dir / "services.json").exists()}))
     sys.exit(0)
-if not Path("/proc/stat").exists():
-    print(json.dumps({"ok": False, "error": "SSH nodes must run Linux (the reader uses /proc)"}))
+if not Path("/proc/stat").exists() and sys.platform != "darwin":
+    print(json.dumps({"ok": False, "error": "SSH nodes must run Linux or macOS"}))
     sys.exit(0)
 os.umask(0o077)
 agent.mkdir(parents=True, exist_ok=True)

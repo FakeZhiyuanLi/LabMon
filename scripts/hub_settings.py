@@ -47,6 +47,7 @@ RULE_TEXT = {
     "throttling": ("The CPU is thermal throttling", None),
     "ssh_logins": ("Someone logs in over SSH", None),
     "failed_logins": ("Failed SSH logins in 24 hours reach", "logins"),
+    "undervoltage": ("A Raspberry Pi reports under-voltage", None),
 }
 # The fields a restart would be needed to apply (they are never written from the browser).
 # Where a rule that is off by default starts when it is turned on in the browser.

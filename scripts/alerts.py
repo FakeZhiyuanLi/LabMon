@@ -15,7 +15,7 @@ Config (all optional; alerts are on with these defaults and no targets)::
       "rules": {"node_offline_minutes": 5, "disk_percent": 90, "memory_percent": null,
                 "service_failed": true, "check_down_minutes": 2, "tls_expiry_days": 14,
                 "key_expiry_days": 14, "temperature_c": 90, "throttling": true,
-                "ssh_logins": false, "failed_logins": null},
+                "ssh_logins": false, "failed_logins": null, "undervoltage": true},
       "repeat_hours": 0,
       "notify": [{"type": "ntfy", "url": "https://ntfy.sh/your-topic"},
                  {"type": "webhook", "url": "https://example.com/hook"},
@@ -51,13 +51,14 @@ DEFAULT_RULES = {
     "throttling": True,
     "ssh_logins": False,
     "failed_logins": None,
+    "undervoltage": True,
 }
 RULE_LIMITS = {
     "node_offline_minutes": (1, 1440), "disk_percent": (1, 100), "memory_percent": (1, 100),
     "check_down_minutes": (1, 1440), "tls_expiry_days": (1, 365), "key_expiry_days": (1, 365),
     "temperature_c": (30, 130), "failed_logins": (1, 100000),
 }
-BOOLEAN_RULES = {"service_failed", "throttling", "ssh_logins"}
+BOOLEAN_RULES = {"service_failed", "throttling", "ssh_logins", "undervoltage"}
 HOT_HOLD_SECONDS = 300  # a short spike under load is normal
 THROTTLE_HOLD_SECONDS = 120
 LIKELY_THROTTLE_FREQ_PERCENT = 75  # CPUs without throttle counters: hot, busy and well below their top clock
@@ -215,10 +216,15 @@ def conditions(rules, nodes, checks, devices, now):
                 add(f"node:{node['id']}:throttle", "warn", f"{name} is thermal throttling ({detail} in the last poll)", THROTTLE_HOLD_SECONDS)
             elif isinstance(limit, (int, float)) and limit < 100:
                 add(f"node:{node['id']}:throttle", "warn", f"{name} is limited to {int(limit)}% CPU speed by heat", THROTTLE_HOLD_SECONDS)
+            elif metrics.get("throttledNow") is True:
+                add(f"node:{node['id']}:throttle", "warn", f"{name} is throttled by its firmware (heat or power)", THROTTLE_HOLD_SECONDS)
             elif (hot and isinstance(freq, (int, float)) and freq < LIKELY_THROTTLE_FREQ_PERCENT
                   and isinstance(cpu, (int, float)) and cpu >= 50 and metrics.get("throttleCount") is None):
                 add(f"node:{node['id']}:throttle", "warn",
                     f"{name} is likely thermal throttling ({round(temperature)} °C, CPU clock at {round(freq)}% under load)", THROTTLE_HOLD_SECONDS)
+        if rules.get("undervoltage") and metrics.get("undervoltageNow") is True:
+            add(f"node:{node['id']}:undervoltage", "problem", f"{name} reports under-voltage: check its power supply and cable",
+                SERVICE_HOLD_SECONDS)
         if rules["ssh_logins"]:
             for session in node.get("sessions") or []:
                 who = f"{session.get('user')} from {session.get('from')}"

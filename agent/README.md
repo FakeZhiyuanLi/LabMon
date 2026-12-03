@@ -58,9 +58,10 @@ python3 prepare_node.py restrict-key   # or keep it, allowed only to read the ma
 
 ## Choosing which services appear
 
-On first install the list is filled with what is running now: systemd services
-(system and user, without the ones every machine runs), Docker containers and
-pm2 apps. To see that suggestion again, for example after you add a service:
+On first install the list is filled with what is running now, without the
+ones every machine runs: systemd services (system and user), launchd jobs and
+Homebrew services (macOS), OpenRC and runit services (Alpine, Void and other
+systems without systemd), Docker containers and pm2 apps. To see that suggestion again, for example after you add a service:
 
 ```sh
 python3 ~/.local/share/labmon-agent/read_services.py --suggest
@@ -75,15 +76,48 @@ reported:
     {"type": "systemd", "unit": "ssh.service", "label": "SSH"},
     {"type": "systemd", "unit": "labmon-agent.service", "scope": "user", "label": "LabMon agent"},
     {"type": "docker", "container": "web", "label": "Website"},
-    {"type": "pm2", "app": "api", "label": "API"}
+    {"type": "pm2", "app": "api", "label": "API"},
+    {"type": "launchd", "job": "com.example.backup", "scope": "user", "label": "Backup (macOS)"},
+    {"type": "brew", "formula": "postgresql@16", "label": "Postgres (Homebrew)"},
+    {"type": "openrc", "service": "nginx", "label": "nginx (Alpine)"},
+    {"type": "runit", "service": "sshd", "label": "SSH (Void)"},
+    {"type": "sysv", "service": "smbd", "label": "Samba (init script)"}
   ],
   "pm2_command": "pm2",
   "docker_command": "docker"
 }
 ```
 
-The reader is read-only. It runs `systemctl show`, `docker inspect` and
-`pm2 jlist`, and never starts or stops anything.
+The reader is read-only. It runs `systemctl show`, `launchctl print`,
+`brew services list`, `rc-service NAME status`, `sv status NAME`,
+`service NAME status`, `docker inspect` and `pm2 jlist`, and never starts or
+stops anything. `"scope": "user"` works for systemd and launchd. `sv status`
+usually needs root; without it runit services show as unavailable.
+
+## What uses the machine (processes)
+
+`read_processes.py` is a fourth Glances command (built into the SSH reader).
+It reports the busiest processes by CPU and by memory: program name, user,
+CPU per core, memory, threads and state. It never reports arguments, which
+can hold passwords, and cuts names that a server rewrites to show its status
+("postgres: alice shop 10.0.0.5 idle" becomes "postgres"). Add it to
+`glances.conf` next to the others:
+
+```ini
+[amp_processes]
+enable=true
+refresh=15
+one_line=false
+command=/usr/bin/python3 -B /path/to/read_processes.py
+```
+
+## macOS and Raspberry Pi
+
+On Apple Silicon Macs `read_facts.py` reports the hottest CPU die sensor,
+read through IOKit with `macos_sensors.py` (no root and no extra software;
+keep it next to `read_facts.py`). On a Raspberry Pi it reports the firmware's
+throttling and under-voltage flags (`vcgencmd get_throttled`); under-voltage
+means the power supply or cable is too weak.
 
 ## Throttling, clocks and logins
 
@@ -166,8 +200,8 @@ within about 15 seconds. You do not need to restart anything.
 ## Nodes without Tailscale (SSH)
 
 On a machine that the hub reaches over SSH you do not run `prepare_node.py`.
-The hub's `node_enroll.py ssh-add` copies `read_node.py`,
-`read_services.py` and `read_environments.py` to
+The hub's `node_enroll.py ssh-add` copies `read_node.py` and the other
+readers to
 `~/.local/share/labmon-agent` and adds one line to `~/.ssh/authorized_keys`:
 
 ```
@@ -176,6 +210,8 @@ restrict,command="/usr/bin/python3 -B /home/you/.local/share/labmon-agent/read_n
 
 `restrict` turns off terminals and every kind of forwarding, and the forced
 command means that key runs the reader and nothing else, whatever the hub
-asks for. `read_node.py` reads `/proc` and `/sys` (Linux only) and runs the
-same service and container readers as Glances does on other nodes. To stop
+asks for. `read_node.py` reads `/proc` and `/sys` on Linux (BusyBox systems
+included) or runs `top`, `vm_stat`, `netstat` and `sysctl` on macOS (turn on
+Remote Login), and runs the same service, process and container readers as
+Glances does on other nodes. To stop
 it, delete that line (or run `ssh-remove` on the hub).

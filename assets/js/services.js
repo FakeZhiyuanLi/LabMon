@@ -2,7 +2,7 @@
 
 import { esc, ago } from "./format.js";
 import { serviceLevel, serviceText, nodeLevel, NODE_TEXT, serviceCounts } from "./health.js";
-import { dot, pill, empty, NO_NODES_HINT, environmentRow, sortEnvironments, envLevel, lifeNote } from "./ui.js";
+import { dot, pill, empty, NO_NODES_HINT, environmentRow, sortEnvironments, envLevel, lifeNote, historyAttrs } from "./ui.js";
 
 export const defaultServiceFilters = () => ({ q: "", node: "all", status: "all" });
 
@@ -15,12 +15,12 @@ function keep(level, name, filters) {
   return !filters.q || name.toLowerCase().includes(filters.q.toLowerCase());
 }
 
-function serviceRow(s) {
+function serviceRow(s, nodeId) {
   const level = serviceLevel(s);
   const detail = s.subState && s.subState !== "running" && s.subState !== "readiness" ? s.subState : "";
   const life = lifeNote(s, level === "ok");
   return (
-    `<li class="svc-row level-${level}" title="${esc(s.state + (s.subState ? " / " + s.subState : "") + (life.title ? ". " + life.title : ""))}">${dot(level)}` +
+    `<li class="svc-row level-${level}"${historyAttrs("service", nodeId, s.name)}>${dot(level)}` +
     `<span class="svc-name">${esc(s.name)}${life.text ? `<small>${esc(life.text)}</small>` : ""}</span>` +
     `<span class="svc-state${level === "problem" ? " text-problem" : ""}">${esc(serviceText(s))}${detail ? `<small>${esc(detail)}</small>` : ""}</span></li>`
   );
@@ -44,11 +44,11 @@ function nodeSection(node, filters) {
     : "No service list";
   const checked = node.servicesCheckedAt ? ` · checked ${esc(ago(node.servicesCheckedAt))}` : "";
   const body =
-    (services.length ? `<ul class="svc-rows">${services.map(serviceRow).join("")}</ul>` : "") +
+    (services.length ? `<ul class="svc-rows">${services.map((s) => serviceRow(s, node.id)).join("")}</ul>` : "") +
     (!hasList && !filtering
       ? `<p class="muted-note">This node doesn't report services yet. List them in ~/.config/labmon-agent/services.json on the node.</p>`
       : "") +
-    (envs.length ? `<h3 class="sub-title">Containers &amp; VMs</h3><ul class="svc-rows">${envs.map((e) => environmentRow(e)).join("")}</ul>` : "");
+    (envs.length ? `<h3 class="sub-title">Containers &amp; VMs</h3><ul class="svc-rows">${envs.map((e) => environmentRow(e, "", node.id)).join("")}</ul>` : "");
   return (
     `<section class="panel host">` +
     `<header class="host-head"><a class="host-name" href="#nodes/${encodeURIComponent(node.id)}">${esc(node.name || node.id)}</a>${pill(level, NODE_TEXT[level])}` +

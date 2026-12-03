@@ -106,6 +106,27 @@ def wave(seed, now, period, amplitude):
     return amplitude * math.sin(now / period + seed)
 
 
+PROGRAMS = {
+    "nas": [("smbd", "root"), ("restic", "backup"), ("zfs", "root"), ("sshd", "root")],
+    "media": [("jellyfin", "jellyfin"), ("ffmpeg", "jellyfin"), ("ffmpeg", "jellyfin"), ("sonarr", "media"), ("python3", "media")],
+    "pi": [("hass", "homeassistant"), ("mosquitto", "mosquitto"), ("zigbee2mqtt", "homeassistant")],
+    "gpu": [("ollama", "ollama"), ("python3", "alice"), ("python3", "alice"), ("jupyter-lab", "alice"), ("nvidia-smi", "root")],
+    "vps": [("caddy", "caddy"), ("postgres", "postgres"), ("postgres", "postgres"), ("node", "web")],
+}
+
+
+def demo_processes(ident, cpu_now, now):
+    """A made-up process list in read_processes.py's format: the node's programs plus some system ones."""
+    rng = random.Random(f"{ident}{int(now) // 15}")
+    programs = PROGRAMS.get(ident, []) + [("systemd", "root"), ("journald", "root"), ("glances", "labmon"), ("tailscaled", "root"), ("cron", "root")]
+    lines = [f"checked_at|{iso(now)}", f"total|{180 + len(programs) * 9}"]
+    for index, (name, user) in enumerate(programs):
+        share = cpu_now * 8 * (0.6 ** index) if index < len(programs) - 5 else rng.uniform(0, 1.5)
+        rss = int((2 ** 30) * (0.7 ** index) * rng.uniform(0.6, 1.4))
+        lines.append(f"proc|{1000 + index * 37}|{name}|{user}|{round(share + rng.uniform(0, 3), 1)}|{round(rss * 100 / 32 / 2 ** 30, 2)}|{rss}|{rng.randint(1, 40)}|{'R' if share > 20 else 'S'}")
+    return "\n".join(lines) + "\n"
+
+
 def reading(node, now):
     """A plausible Glances /api/4/all document for one demo node."""
     ident, _, octet, cpu, memory, disk, services = node
@@ -134,7 +155,8 @@ def reading(node, now):
         "fs": [{"mnt_point": "/", "used": total_disk * disk / 100, "size": total_disk, "percent": disk}],
         "network": [{"interface_name": "eth0", "bytes_recv_rate_per_sec": rx, "bytes_sent_rate_per_sec": rx / 4, "time_since_update": 5}],
         "sensors": [{"label": "CPU", "unit": "C", "value": round(temperature, 1)}],
-        "amps": [{"name": "Services", "result": f"checked_at|{iso(now)}\n{lines}"}, {"name": "Facts", "result": "\n".join(facts) + "\n"}],
+        "amps": [{"name": "Services", "result": f"checked_at|{iso(now)}\n{lines}"}, {"name": "Facts", "result": "\n".join(facts) + "\n"},
+                 {"name": "Processes", "result": demo_processes(ident, cpu_now, now)}],
     }
 
 

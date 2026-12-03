@@ -18,6 +18,8 @@ import { loadPrefs, prefs, updatePrefs, resetPrefs, applyPrefs, settingsHTML, ne
 import { loadEditor, newEditor, clearEditor, saveEditor, renderLayoutEditor, layoutClick, layoutInput, localProblems } from "./layout.js";
 import { shortcutHandler, helpHTML } from "./shortcuts.js";
 import { renderSettings, settingsInput, cloneValues } from "./settings.js";
+import { renderDetail, parseHistoryKey, historyUrl } from "./detail.js";
+import { defaultProcessView, nextProcessSort } from "./processes.js";
 import { createEditor } from "./editor.js";
 
 loadPrefs();
@@ -42,6 +44,7 @@ const state = {
   widgetCatalog: null, // widget types and their options, for the layout editor
   canPropose: true, // false for read-only viewers
   settings: { data: null, draft: null, error: "", saving: false, testing: false, testResult: null }, // the Settings page
+  processes: defaultProcessView(), // the process view of the node being looked at
   pointerDown: false,
   pendingRender: false,
   lastHTML: "",
@@ -74,7 +77,7 @@ function viewHTML() {
   if (route.view === "nodes") {
     const nodeId = selectedNodeId(data, route.id);
     const points = state.history.get(nodeId + "|" + state.range)?.points || [];
-    return renderNodes(data, { nodeId, range: state.range, points });
+    return renderNodes(data, { nodeId, range: state.range, points, processes: nodeId === state.processes.node ? state.processes : null });
   }
   if (route.view === "projects") return route.id ? renderProjectDetail(data, route.id) : renderProjectList(data, filters.projects);
   if (route.view === "services") return renderServices(data, filters.services);
@@ -339,6 +342,21 @@ async function settingsAction(name) {
   }
 }
 
+// The busiest processes of the node being looked at, refreshed with every poll while its page is open.
+async function loadProcesses() {
+  const nodeId = state.route.view === "nodes" && state.data ? selectedNodeId(state.data, state.route.id) : null;
+  const view = state.processes;
+  if (!nodeId) return;
+  if (view.node !== nodeId) Object.assign(view, { node: nodeId, data: null, error: "" });
+  try {
+    view.data = await api.processes(nodeId);
+    view.error = "";
+  } catch (error) {
+    view.error = error.message;
+  }
+  if (state.route.view === "nodes") renderSoon();
+}
+
 // The widget catalog, once, for the layout editor.
 async function loadWidgetCatalog() {
   if (state.route.view !== "layout" || state.widgetCatalog) return;
@@ -378,6 +396,7 @@ async function refresh({ fromPoll = false } = {}) {
     loadCatalog();
     loadWidgetCatalog();
     loadSettings();
+    loadProcesses();
   } catch (error) {
     state.error = error.message;
     if (state.data) renderConnection();
@@ -430,6 +449,24 @@ async function setProjectStatus(project, status) {
   refresh();
 }
 
+// The detail panel for a service or container (rows with data-history).
+let detailRequest = 0;
+async function openDetail(key) {
+  const target = parseHistoryKey(key);
+  if (!target) return;
+  const dialog = $("#detail");
+  const request = ++detailRequest;
+  $("#detail-body").innerHTML = renderDetail(null);
+  if (!dialog.open) dialog.showModal();
+  let record;
+  try {
+    record = await api.itemHistory(historyUrl(target));
+  } catch (error) {
+    record = { error: error.message };
+  }
+  if (request === detailRequest) $("#detail-body").innerHTML = renderDetail(record);
+}
+
 async function copyFrom(selector) {
   const input = $(selector);
   if (!input) return;
@@ -444,6 +481,12 @@ async function copyFrom(selector) {
 }
 
 document.addEventListener("click", (event) => {
+  const procSort = event.target.closest("[data-sort-proc]");
+  if (procSort) {
+    state.processes.sort = nextProcessSort(state.processes.sort, procSort.dataset.sortProc);
+    render();
+    return;
+  }
   const sortButton = event.target.closest("[data-sort-nodes]");
   if (sortButton) {
     updatePrefs({ nodeSort: nextSort(prefs().nodeSort, sortButton.dataset.sortNodes) });
@@ -467,6 +510,11 @@ document.addEventListener("click", (event) => {
     state.layout.page = editPage.dataset.editPage;
     state.layout.widget = null;
     saveEditor(state.layout);
+  }
+  const historyRow = event.target.closest("[data-history]");
+  if (historyRow && !event.target.closest("a, button")) {
+    openDetail(historyRow.dataset.history);
+    return;
   }
   const settingsButton = event.target.closest("[data-settings-action]");
   if (settingsButton) {
@@ -550,6 +598,11 @@ $("#view").addEventListener("input", (event) => {
     settingsInput(event.target, state.settings.draft);
     return;
   }
+  if (event.target.id === "process-search") {
+    state.processes.q = event.target.value;
+    render();
+    return;
+  }
   // Text typed into the layout editor updates the draft at once; the page redraws when the field is left.
   if (inLayout(event.target)) {
     layoutInput(event.target, state.layout, state.widgetCatalog, $("#view"));
@@ -560,6 +613,11 @@ $("#view").addEventListener("input", (event) => {
 $("#view").addEventListener("change", async (event) => {
   if (inSettings(event.target)) {
     if (settingsInput(event.target, state.settings.draft)) render();
+    return;
+  }
+  if (event.target.id === "process-group") {
+    state.processes.group = event.target.checked;
+    render();
     return;
   }
   if (inLayout(event.target)) {
@@ -599,6 +657,17 @@ $("#view").addEventListener(
   true,
 );
 $("#refresh").addEventListener("click", () => refresh());
+
+$("#view").addEventListener("keydown", (event) => {
+  const row = event.target.closest?.("[data-history]");
+  if (row && event.target === row && (event.key === "Enter" || event.key === " ")) {
+    event.preventDefault();
+    openDetail(row.dataset.history);
+  }
+});
+$("#detail").addEventListener("click", (event) => {
+  if (event.target === event.currentTarget || event.target.closest("a[href^='#']")) $("#detail").close(); // backdrop or an in-app link
+});
 
 document.addEventListener("pointerdown", () => (state.pointerDown = true), true);
 const pointerUp = () => {
@@ -702,6 +771,7 @@ window.addEventListener("hashchange", () => {
   loadCatalog();
   loadWidgetCatalog();
   loadSettings();
+  loadProcesses();
 });
 
 document.addEventListener("visibilitychange", () => {
