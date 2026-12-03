@@ -1,7 +1,9 @@
 // Entry point: routing, polling, rendering and event wiring.
 
 import { api } from "./api.js";
-import { ago, esc } from "./format.js";
+import { ago, esc, pct, rate, temp, num, isNum } from "./format.js";
+import { icon } from "./icons.js";
+import { searchEntities, resultsHTML } from "./jump.js";
 import { attentionItems } from "./health.js";
 import { $, $$ } from "./ui.js";
 import { BUILTIN_PAGES, resolveRoute, pageOf, pageTitle, navHTML, renderPage, historyNeeds, previewBanner, landingId } from "./dashboard.js";
@@ -152,6 +154,7 @@ function renderChrome() {
   renderConnection();
   if (!data) return;
   renderViewer(data.viewer);
+  renderAlertsChip(data);
   setBadge("nodes", (data.nodes || []).length);
   setBadge("services", failedServiceCount(data), "is-problem");
   setBadge("projects", (data.projects || []).length);
@@ -165,40 +168,58 @@ function renderChrome() {
 }
 
 // With an access policy, the hub says who Tailscale identifies you as and your role.
+const initials = (name) =>
+  (name || "?")
+    .split(/[\s@._-]+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((w) => w[0].toUpperCase())
+    .join("") || "?";
+
 function renderViewer(viewer) {
   const el = $("#viewer");
   const readOnly = Boolean(viewer?.identified) && viewer.role !== "write";
   state.canPropose = !viewer?.identified || viewer.role === "write" || viewer.role === "propose";
   document.body.classList.toggle("is-readonly", readOnly);
   el.classList.toggle("is-open", Boolean(viewer) && !viewer.identified);
+  let html = "";
   if (viewer && !viewer.identified) {
     // No access policy: say so, since anyone on the tailnet can change projects and tasks.
-    el.hidden = false;
-    el.textContent = "Open to your whole tailnet";
+    html = `<span class="viewer-text"><b>Open to your tailnet</b><small>no access policy</small></span>`;
     el.title = "This hub has no access policy, so any device that can reach it can edit. Add \"access\" to the hub config.";
-    return;
+  } else if (viewer?.identified) {
+    const name = viewer.name || viewer.login || "Unknown";
+    html = `<span class="avatar" aria-hidden="true">${esc(initials(name))}</span><span class="viewer-text"><b>${esc(name)}</b><small>${esc(viewer.role || "no access")}</small></span>`;
+    el.title = `Signed in through Tailscale as ${viewer.login || "an unknown device"}${viewer.node ? " on " + viewer.node : ""}`;
   }
-  el.hidden = !viewer?.identified;
-  if (el.hidden) return;
-  el.textContent = `${viewer.name || viewer.login || "Unknown"} · ${viewer.role || "no access"}`;
-  el.title = `Signed in through Tailscale as ${viewer.login || "an unknown device"}${viewer.node ? " on " + viewer.node : ""}`;
+  el.hidden = !html;
+  if (el.dataset.html !== html) {
+    el.innerHTML = html;
+    el.dataset.html = html;
+  }
+}
+
+function renderAlertsChip(data) {
+  const chip = $("#alerts-chip");
+  const firing = data?.alerts?.firing?.length || 0;
+  chip.classList.toggle("is-firing", firing > 0);
+  chip.href = "#" + landingId(state.dashboard?.spec);
+  chip.title = firing ? `${firing} alert${firing === 1 ? "" : "s"} firing now` : "No alerts firing";
+  $("#alerts-count").textContent = String(firing);
 }
 
 function renderConnection() {
   const el = $("#connection");
-  if (state.error && state.data) {
-    el.className = "connection is-down";
-    el.textContent = `Reconnecting… last update ${ago(state.lastSuccess)}`;
-  } else if (state.lastSuccess && !prefs().refreshSeconds) {
-    el.className = "connection";
-    el.textContent = `Paused · updated ${ago(state.lastSuccess)}`;
-  } else if (state.lastSuccess) {
-    el.className = "connection is-live";
-    el.textContent = `Live · updated ${ago(state.lastSuccess)}`;
-  } else {
-    el.className = "connection";
-    el.textContent = state.error ? "Offline" : "Connecting…";
-  }
+  let kind = "";
+  let word = state.error ? "Offline" : "Connecting";
+  let detail = "";
+  if (state.error && state.data) [kind, word, detail] = ["is-down", "Reconnecting", ago(state.lastSuccess)];
+  else if (state.lastSuccess && !prefs().refreshSeconds) [kind, word, detail] = ["is-paused", "Paused", ago(state.lastSuccess)];
+  else if (state.lastSuccess) [kind, word, detail] = ["is-live", "Live", ago(state.lastSuccess)];
+  el.className = `live-pill ${kind}`;
+  el.title = detail ? `Last update ${detail}` : "";
+  const html = `<span class="live-dot" aria-hidden="true"></span><b>${esc(word)}</b>${detail ? `<small>${esc(detail)}</small>` : ""}`;
+  if (el.innerHTML !== html) el.innerHTML = html;
 }
 
 // Re-render unless the user is typing or choosing in a form control; then wait.
@@ -550,12 +571,20 @@ $("#settings").addEventListener("click", (event) => {
   if (event.target.closest("[data-close-settings]")) $("#settings").close();
 });
 
+function renderRailToggle() {
+  const collapsed = prefs().sidebarCollapsed;
+  const button = $("#sidebar-hide");
+  button.innerHTML = icon(collapsed ? "expand" : "collapse");
+  button.title = `${collapsed ? "Expand" : "Collapse"} the sidebar ([)`;
+  button.setAttribute("aria-label", `${collapsed ? "Expand" : "Collapse"} the sidebar`);
+}
 function toggleSidebar() {
   updatePrefs({ sidebarCollapsed: !prefs().sidebarCollapsed });
   applyPrefs();
+  renderRailToggle();
 }
 $("#sidebar-hide").addEventListener("click", toggleSidebar);
-$("#sidebar-show").addEventListener("click", toggleSidebar);
+renderRailToggle();
 
 function openHelp() {
   $("#help-body").innerHTML = helpHTML();
@@ -572,7 +601,7 @@ document.addEventListener(
       customize: openSettings,
       toggleSidebar,
       help: openHelp,
-      search: () => $("#view input[type=search]")?.focus(),
+      search: () => ($("#view input[type=search]") || $("#jump")).focus(),
     },
     { anyDialogOpen: () => [...document.querySelectorAll("dialog")].some((d) => d.open) },
   ),
@@ -607,6 +636,100 @@ async function start() {
   render();
   refresh();
 }
+
+// ---- top bar: icons, clock and search ----------------------------------------------
+
+for (const el of $$("[data-icon]")) el.innerHTML = icon(el.dataset.icon);
+
+function tick() {
+  const now = new Date();
+  $("#clock-time").textContent = now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+  const offset = -now.getTimezoneOffset() / 60;
+  $("#clock-zone").textContent = `UTC${offset >= 0 ? "+" : "−"}${Math.abs(offset)}`;
+}
+tick();
+setInterval(tick, 1000);
+
+const jump = { results: [], active: 0 };
+const jumpInput = $("#jump");
+const jumpList = $("#jump-results");
+function showJump(open) {
+  jumpList.hidden = !open;
+  jumpInput.setAttribute("aria-expanded", String(open));
+}
+function drawJump() {
+  jumpList.innerHTML = resultsHTML(jump.results, jump.active);
+  jumpInput.setAttribute("aria-activedescendant", jump.results.length ? `jump-${jump.active}` : "");
+  showJump(Boolean(jumpInput.value.trim()));
+}
+function goJump(index) {
+  const hit = jump.results[index];
+  if (!hit) return;
+  location.hash = hit.href;
+  jumpInput.value = "";
+  showJump(false);
+  jumpInput.blur();
+}
+jumpInput.addEventListener("input", () => {
+  jump.results = searchEntities(state.data, state.dashboard?.spec, jumpInput.value);
+  jump.active = 0;
+  drawJump();
+});
+jumpInput.addEventListener("keydown", (event) => {
+  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    event.preventDefault();
+    const n = jump.results.length || 1;
+    jump.active = (jump.active + (event.key === "ArrowDown" ? 1 : -1) + n) % n;
+    drawJump();
+  } else if (event.key === "Enter") {
+    event.preventDefault();
+    goJump(jump.active);
+  } else if (event.key === "Escape") {
+    jumpInput.value = "";
+    showJump(false);
+    jumpInput.blur();
+  }
+});
+jumpInput.addEventListener("blur", () => setTimeout(() => showJump(false), 150));
+jumpList.addEventListener("click", (event) => {
+  const link = event.target.closest("[data-jump-index]");
+  if (!link) return;
+  event.preventDefault();
+  goJump(Number(link.dataset.jumpIndex));
+});
+document.addEventListener("keydown", (event) => {
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+    event.preventDefault();
+    jumpInput.focus();
+    jumpInput.select();
+  }
+});
+
+// Hovering a chart shows the value and time under the pointer.
+const SPARK_TEXT = { pct: (v) => pct(v, 1), rate: (v) => rate(v), temp: (v) => temp(v, 1), count: (v) => num(v), num: (v) => num(v, 2) };
+$("#view").addEventListener("pointermove", (event) => {
+  const wrap = event.target.closest?.(".spark-wrap");
+  if (!wrap) return;
+  const values = wrap.dataset.values.split(",").map(Number);
+  const times = wrap.dataset.times.split(",").map(Number);
+  const box = wrap.getBoundingClientRect();
+  const fraction = Math.min(1, Math.max(0, (event.clientX - box.left) / box.width));
+  const i = Math.round(fraction * (values.length - 1));
+  const x = (i / (values.length - 1)) * box.width;
+  const cursor = wrap.querySelector(".spark-cursor");
+  const tip = wrap.querySelector(".spark-tip");
+  if (!isNum(values[i])) return;
+  const when = times[i] ? new Date(times[i] * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false }) : "";
+  tip.innerHTML = `<b>${esc((SPARK_TEXT[wrap.dataset.sparkFormat] || SPARK_TEXT.num)(values[i]))}</b>${when ? `<small>${esc(when)}</small>` : ""}`;
+  cursor.style.left = `${x}px`;
+  tip.style.left = `${Math.min(Math.max(x, 50), box.width - 50)}px`;
+  cursor.hidden = tip.hidden = false;
+});
+$("#view").addEventListener("pointerout", (event) => {
+  const wrap = event.target.closest?.(".spark-wrap");
+  if (!wrap || wrap.contains(event.relatedTarget)) return;
+  wrap.querySelector(".spark-cursor").hidden = wrap.querySelector(".spark-tip").hidden = true;
+});
 
 start();
 schedulePoll();

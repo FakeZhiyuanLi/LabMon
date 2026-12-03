@@ -3,6 +3,7 @@
 
 import { esc } from "./format.js";
 import { renderWidget } from "./widgets.js";
+import { icon, PAGE_ICONS } from "./icons.js";
 
 export const BUILTIN_PAGES = { nodes: "Nodes", services: "Services", projects: "Projects", tasks: "Tasks", activity: "Activity", tailnet: "Tailnet", catalog: "Catalog" };
 
@@ -24,8 +25,8 @@ export function navHTML(spec, hidden = []) {
     .filter((id) => !hidden.includes(id))
     .map(
       (id) =>
-        `<a href="#${esc(id)}" data-nav="${esc(id)}"><span>${esc(pageTitle(spec, id))}</span>` +
-        `<span id="nav-badge-${esc(id)}" class="nav-count"></span></a>`,
+        `<a href="#${esc(id)}" data-nav="${esc(id)}" title="${esc(pageTitle(spec, id))}"><span class="nav-icon">${icon(PAGE_ICONS[id] || "page")}</span>` +
+        `<span class="nav-label">${esc(pageTitle(spec, id))}</span><span id="nav-badge-${esc(id)}" class="nav-count"></span></a>`,
     )
     .join("");
 }

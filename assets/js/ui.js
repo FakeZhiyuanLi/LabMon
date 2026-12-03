@@ -38,8 +38,16 @@ export function meter(value, { warn = 80, danger = 90 } = {}) {
   return `<span class="meter meter-${level}" role="presentation"><span style="width:${width.toFixed(1)}%"></span></span>`;
 }
 
+// How a sparkline's hover readout formats each metric.
+export const SPARK_FORMATS = {
+  cpuPercent: "pct", memoryPercent: "pct", diskPercent: "pct", cpuFreqPercent: "pct",
+  networkRxBytesPerSec: "rate", networkTxBytesPerSec: "rate", temperatureC: "temp", throttleEvents: "count", throttledSeconds: "count",
+};
+
+// A 2px line over a soft gradient. The wrapper carries the values and times so hovering shows a readout.
 export function sparkline(points, key, { height = 44, max = null } = {}) {
-  const values = points.map((p) => p[key]).filter(isNum);
+  const kept = points.filter((p) => isNum(p[key]));
+  const values = kept.map((p) => p[key]);
   if (values.length < 2) return `<div class="spark-empty">Collecting history…</div>`;
   const top = max ?? Math.max(...values, 1);
   const width = 300;
@@ -47,9 +55,12 @@ export function sparkline(points, key, { height = 44, max = null } = {}) {
   const y = (v) => (height - 2 - (Math.min(v, top) / top) * (height - 4)).toFixed(1);
   const line = values.map((v, i) => `${i ? "L" : "M"}${(i * step).toFixed(1)},${y(v)}`).join("");
   const area = `${line}L${width},${height}L0,${height}Z`;
+  const times = kept.map((p) => Math.round(Date.parse(p.at) / 1000) || 0);
   return (
-    `<svg class="spark" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" aria-hidden="true">` +
-    `<path class="spark-area" d="${area}"/><path class="spark-line" d="${line}"/></svg>`
+    `<div class="spark-wrap" data-spark-format="${SPARK_FORMATS[key] || "num"}" data-values="${values.map((v) => Math.round(v * 100) / 100).join(",")}" data-times="${times.join(",")}">` +
+    `<svg class="spark" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" aria-hidden="true" style="height:${height}px">` +
+    `<path class="spark-area" d="${area}" fill="url(#spark-fill)"/><path class="spark-line" d="${line}"/></svg>` +
+    `<span class="spark-cursor" hidden></span><span class="spark-tip" role="tooltip" hidden></span></div>`
   );
 }
 

@@ -31,7 +31,7 @@ from tailnet_identity import UNKNOWN, AccessPolicy, TailnetIdentifier, role_at_l
 from tracker_backend import APIError, RegistryWatcher, TrackerApp, load_node_config
 
 ROOT = Path(__file__).resolve().parent.parent
-JS_MODULES = ("app", "api", "format", "health", "ui", "editor", "dashboard", "widgets", "nodes", "services", "projects", "tasks", "activity", "tailnet", "catalog", "prefs", "layout", "shortcuts")
+JS_MODULES = ("app", "api", "format", "health", "ui", "editor", "dashboard", "widgets", "nodes", "services", "projects", "tasks", "activity", "tailnet", "catalog", "prefs", "layout", "shortcuts", "icons", "jump")
 FILES = {"/index.html", "/assets/app.css", *(f"/assets/js/{name}.js" for name in JS_MODULES)}
 MAX_BODY = 262144  # a full dashboard spec from the layout editor can be larger than a project
 GZIP_MIN_BYTES = 1024  # smaller replies are not worth compressing

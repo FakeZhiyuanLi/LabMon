@@ -124,7 +124,9 @@ DEFAULT_SPEC = {
         "title": "Home",
         "widgets": [
             {"type": "summary"},
-            {"type": "attention"},
+            {"type": "cluster-totals"},
+            {"type": "attention", "width": "half"},
+            {"type": "alert-list", "title": "Alerts", "width": "half", "limit": 6},
             {"type": "node-grid", "title": "Nodes"},
             {"type": "project-links", "title": "Open", "width": "half"},
             {"type": "recent-activity", "title": "Recent activity", "width": "half", "limit": 6},

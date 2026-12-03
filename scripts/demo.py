@@ -169,14 +169,14 @@ def status_runner(argv, **kwargs):
 def demo_spec():
     spec = default_spec()
     home = spec["pages"][0]["widgets"]
-    home[2:2] = [{"type": "alert-list", "title": "Alerts", "width": "half", "limit": 5},
-                 {"type": "http-check", "title": "Health checks", "width": "half", "checks": [
-                     {"label": "Jellyfin", "url": "http://media:8096/health"},
-                     {"label": "Downloader", "url": "http://media:8080/"},
-                     {"label": "Website", "url": "https://vps/"},
-                     {"label": "Postgres", "url": "tcp://vps:5432"}]},
-                 {"type": "metric-chart", "title": "GPU box CPU, 7 days", "node": "gpu", "metric": "cpuPercent", "range": "7d", "width": "half"},
+    # Two charts beside each other under the alerts, and the health checks under the node cards.
+    home[4:4] = [{"type": "metric-chart", "title": "GPU box CPU, 7 days", "node": "gpu", "metric": "cpuPercent", "range": "7d", "width": "half"},
                  {"type": "metric-chart", "title": "NAS disk, 30 days", "node": "nas", "metric": "diskPercent", "range": "30d", "width": "half"}]
+    home.insert(7, {"type": "http-check", "title": "Health checks", "checks": [
+        {"label": "Jellyfin", "url": "http://media:8096/health"},
+        {"label": "Downloader", "url": "http://media:8080/"},
+        {"label": "Website", "url": "https://vps/"},
+        {"label": "Postgres", "url": "tcp://vps:5432"}]})
     return spec
 
 

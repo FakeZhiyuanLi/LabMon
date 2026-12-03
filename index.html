@@ -10,26 +10,41 @@
 </head>
 <body>
 <a class="skip-link" href="#view">Skip to content</a>
-<div class="shell">
-  <aside class="sidebar">
-    <div class="sidebar-head">
-      <a class="brand" href="#"><span id="brand-mark" class="brand-mark" aria-hidden="true">L</span><span id="brand-name">LabMon</span></a>
-      <button id="sidebar-hide" class="icon-btn" type="button" title="Hide the sidebar ([)" aria-label="Hide the sidebar">«</button>
+<div class="app">
+  <header class="topbar">
+    <a class="brand" href="#"><span id="brand-mark" class="brand-mark" aria-hidden="true">L</span><span class="brand-text"><span id="brand-name">LabMon</span><small>Homelab operations</small></span></a>
+    <div class="jump" role="search">
+      <span class="jump-icon" data-icon="search"></span>
+      <input id="jump" type="text" role="combobox" aria-expanded="false" aria-controls="jump-results" aria-autocomplete="list"
+             autocomplete="off" spellcheck="false" placeholder="Search nodes, services, projects, catalog…" aria-label="Search LabMon">
+      <kbd class="jump-key" aria-hidden="true">⌘K</kbd>
+      <ul id="jump-results" class="jump-results" role="listbox" aria-label="Search results" hidden></ul>
     </div>
-    <nav id="nav" class="nav" aria-label="Main"><!-- built from the dashboard spec --></nav>
-    <div class="sidebar-foot">
-      <span id="viewer" class="viewer" hidden></span>
-      <span id="connection" class="connection" role="status" aria-live="polite">Connecting…</span>
-      <span class="foot-buttons">
-        <button id="help-open" class="icon-btn" type="button" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">?</button>
-        <button id="settings-open" class="icon-btn" type="button" title="Customize (,)" aria-label="Customize this view">⚙</button>
-        <button id="refresh" class="icon-btn" type="button" title="Refresh now (r)" aria-label="Refresh now">↻</button>
+    <div class="topbar-right">
+      <span id="connection" class="live-pill" role="status" aria-live="polite">Connecting…</span>
+      <a id="alerts-chip" class="alerts-chip" href="#" title="Alerts firing now"><span data-icon="bell"></span><span>Alerts</span><b id="alerts-count">0</b></a>
+      <span class="clock" title="Your local time"><span id="clock-time">--:--:--</span><small id="clock-zone"></small></span>
+      <span class="topbar-buttons">
+        <button id="help-open" class="icon-btn" type="button" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts"><span data-icon="help"></span></button>
+        <button id="settings-open" class="icon-btn" type="button" title="Customize (,)" aria-label="Customize this view"><span data-icon="settings"></span></button>
+        <button id="refresh" class="icon-btn" type="button" title="Refresh now (r)" aria-label="Refresh now"><span data-icon="refresh"></span></button>
       </span>
+      <span id="viewer" class="viewer" hidden></span>
     </div>
-  </aside>
-  <button id="sidebar-show" class="icon-btn sidebar-show" type="button" title="Show the sidebar ([)" aria-label="Show the sidebar">☰</button>
-  <main id="view" class="main" tabindex="-1"></main>
+  </header>
+  <div class="shell">
+    <aside class="sidebar">
+      <nav id="nav" class="nav" aria-label="Main"><!-- built from the dashboard spec --></nav>
+      <div class="sidebar-foot">
+        <button id="sidebar-hide" class="icon-btn rail-toggle" type="button" title="Collapse the sidebar ([)" aria-label="Collapse the sidebar"><span data-icon="collapse"></span></button>
+      </div>
+    </aside>
+    <main id="view" class="main" tabindex="-1"></main>
+  </div>
 </div>
+<svg class="defs" width="0" height="0" aria-hidden="true" focusable="false">
+  <defs><linearGradient id="spark-fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" class="spark-stop-top"/><stop offset="1" class="spark-stop-bottom"/></linearGradient></defs>
+</svg>
 
 <dialog id="editor" aria-labelledby="editor-title">
   <form id="editor-form" novalidate>

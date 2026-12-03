@@ -7,7 +7,7 @@ agent** (Claude Code today; other providers are planned) instead of editing
 config by hand. The agent proposes a layout, you open a preview link, and the
 change goes live only when you approve it.
 
-![The LabMon home page with made-up nodes: things that need attention, alerts, health checks with uptime, 7- and 30-day charts, and node cards](docs/screenshot.jpg)
+![The LabMon home page with made-up nodes: a status banner, cluster totals, things that need attention beside firing alerts, 7- and 30-day charts, and node cards](docs/screenshot.jpg)
 
 - **Node health.** Live CPU, memory, disk, network, temperature, CPU clock and
   uptime for each node, with thermal throttling (counted on Intel, inferred
@@ -326,9 +326,12 @@ Settings that only change how this browser shows things are in **Customize**
 and are stored in the browser, not on the hub: light, dark or system theme,
 compact density, °C or °F, the refresh rate (or paused), which columns the
 node table shows, and which pages appear in the sidebar. Click a node-table
-heading to sort by it. Press <kbd>?</kbd> for keyboard shortcuts: <kbd>g</kbd>
-then a letter opens a page (<kbd>g</kbd> <kbd>n</kbd> for Nodes), <kbd>/</kbd>
-searches, <kbd>r</kbd> refreshes and <kbd>[</kbd> hides the sidebar.
+heading to sort by it, and hover over any chart to read its value at that
+time. The search box in the top bar (<kbd>⌘K</kbd> or <kbd>Ctrl+K</kbd>) jumps
+to any page, node, service, container, project, task or catalog card. Press
+<kbd>?</kbd> for keyboard shortcuts: <kbd>g</kbd> then a letter opens a page
+(<kbd>g</kbd> <kbd>n</kbd> for Nodes), <kbd>/</kbd> searches, <kbd>r</kbd>
+refreshes and <kbd>[</kbd> collapses the sidebar to icons.
 
 Open dashboards switch to the new layout within one poll. The agent can also
 add projects, tasks and notes (`labmon project add ...`). The full workflow,

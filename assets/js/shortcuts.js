@@ -5,10 +5,11 @@ import { esc } from "./format.js";
 export const GO = { h: "", n: "nodes", s: "services", c: "catalog", p: "projects", t: "tasks", a: "activity", l: "layout" };
 const GO_TEXT = { h: "Home (the first page)", n: "Nodes", s: "Services", c: "Catalog", p: "Projects", t: "Tasks", a: "Activity", l: "Edit layout" };
 export const KEYS = [
-  ["/", "Search on this page"],
+  ["/", "Search this page (or everything)"],
+  ["⌘K", "Search everything (Ctrl+K elsewhere)"],
   ["r", "Refresh now"],
   [",", "Customize this view"],
-  ["[", "Hide or show the sidebar"],
+  ["[", "Collapse or expand the sidebar"],
   ["?", "Show these shortcuts"],
   ["Esc", "Close a dialog"],
 ];
