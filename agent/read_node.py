@@ -120,6 +120,11 @@ def readers(config_path):
     except Exception as error:  # a broken list must not hide the metrics
         print(f"read_node: services: {error}", file=sys.stderr)
     try:
+        import read_facts
+        results.append(amp("Facts", read_facts.collect(config_path)))
+    except Exception as error:
+        print(f"read_node: facts: {error}", file=sys.stderr)
+    try:
         import read_environments
         document = json.loads(Path(config_path).expanduser().read_text(encoding="utf-8"))
         if isinstance(document, dict) and document.get("environments"):

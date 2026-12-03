@@ -85,6 +85,24 @@ reported:
 The reader is read-only. It runs `systemctl show`, `docker inspect` and
 `pm2 jlist`, and never starts or stops anything.
 
+## Throttling, clocks and logins
+
+`read_facts.py` (a third Glances command, built into the SSH reader) always
+reports thermal throttling and CPU clocks: Intel's throttle counters and
+throttled time from `/sys`, the current and top clock of each CPU, and the
+CPU speed limit on macOS. Who is logged in is personal, so it is reported
+only if you add a `facts` block to `services.json`:
+
+```json
+"facts": {"sessions": true, "logins": true, "failed_logins": true}
+```
+
+- `sessions`: who is logged in now (`who`): user, from where, since when.
+- `logins`: the last 10 logins (`last`).
+- `failed_logins`: failed SSH logins in the last 24 hours, counted from the
+  journal. Your user must be able to read it (on many systems, the `adm` or
+  `systemd-journal` group).
+
 ## Containers and VMs
 
 To show this node's containers and VMs on the hub, add an `environments`

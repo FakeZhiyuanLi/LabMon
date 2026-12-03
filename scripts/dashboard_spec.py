@@ -38,6 +38,9 @@ METRICS = {
     "diskPercent": "Root disk use (%)",
     "networkRxBytesPerSec": "Network in (bytes/s)",
     "networkTxBytesPerSec": "Network out (bytes/s)",
+    "temperatureC": "CPU temperature (°C)",
+    "cpuFreqPercent": "CPU clock as % of its maximum",
+    "throttleEvents": "Thermal throttle events per poll (summed per hour for 7d and longer)",
 }
 RANGES = ("1h", "6h", "24h", "7d", "30d", "90d")
 PROJECT_STATUSES = ("planned", "active", "review", "blocked", "paused", "done")

@@ -91,10 +91,11 @@ TOOLS = [
           ops.dashboard_rollback, {"version": {"type": "integer", "minimum": 0}}, ["version"], REPLACE),
     _tool("dashboard_reset", "Reset the dashboard", "Return to the built-in default layout as a new version.", ops.dashboard_reset, annotations=REPLACE),
     _tool("nodes_status", "Status of every node", "From the hub's last poll: reachable or not, CPU, memory, disk, load, "
-          "uptime, temperature, failed services and container counts. Start here when asked how the homelab is doing.", ops.nodes_status),
+          "uptime, temperature, CPU clock, thermal throttling, logged-in sessions (where the node shares them), failed "
+          "services and container counts. Start here when asked how the homelab is doing.", ops.nodes_status),
     _tool("node_detail", "One node in detail", "Every metric, service and container (environment) the hub knows for one node.",
           ops.node_detail, {"node_id": {"type": "string", "description": "Node id from nodes_status"}}, ["node_id"]),
-    _tool("node_history", "Metric history of a node", "CPU, memory, disk and network over a window (1h, 6h, 24h at poll "
+    _tool("node_history", "Metric history of a node", "CPU, memory, disk, network, temperature, CPU clock and throttle events over a window (1h, 6h, 24h at poll "
           "resolution; 7d, 30d, 90d as hourly averages). Use it to explain trends, e.g. why a node is slow.",
           ops.node_history, {"node_id": {"type": "string"},
                              "range": {"type": "string", "enum": ["1h", "6h", "24h", "7d", "30d", "90d"]}}, ["node_id"]),

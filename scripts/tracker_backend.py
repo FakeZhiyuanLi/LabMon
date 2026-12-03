@@ -54,7 +54,9 @@ DEFAULT_HISTORY_DAYS = 90  # hourly averages kept for long chart ranges
 HOUR = 3600
 RANGE_SECONDS = {"1h": 3600, "6h": 6 * 3600, "24h": 86400, "7d": 7 * 86400, "30d": 30 * 86400, "90d": 90 * 86400}
 MAX_CHART_POINTS = 720
-HISTORY_KEYS = ("cpuPercent", "memoryPercent", "diskPercent", "networkRxBytesPerSec", "networkTxBytesPerSec")
+HISTORY_KEYS = ("cpuPercent", "memoryPercent", "diskPercent", "networkRxBytesPerSec", "networkTxBytesPerSec",
+                "temperatureC", "cpuFreqPercent", "throttleEvents", "throttledSeconds")
+SUMMED_KEYS = {"throttleEvents", "throttledSeconds"}  # hourly rollups add these up instead of averaging
 PROJECT_STATUSES = {"planned", "active", "review", "blocked", "paused", "done"}
 TASK_STATUSES = {"todo", "in_progress", "review", "done"}
 PRIORITIES = {"low", "medium", "high", "urgent"}
@@ -65,7 +67,10 @@ METRIC_KEYS = (
     "diskUsedBytes", "diskTotalBytes", "diskPercent", "networkRxBytesPerSec",
     "networkTxBytesPerSec", "load1", "uptimeSeconds", "temperatureC",
     "componentPowerWatts", "powerWatts", "cpuCores",
+    "cpuFreqMhz", "cpuMaxFreqMhz", "cpuFreqPercent", "cpuSpeedLimitPercent", "throttleCount", "throttleMs",
+    "throttleEvents", "throttledSeconds",
 )
+FACTS_AMP = "Facts"
 
 
 def build_node_config(document, tailnet_domain, collector_port):
@@ -479,7 +484,10 @@ class TrackerStore:
             average = {"at": iso(hour)}
             for key in HISTORY_KEYS:
                 values = [p[key] for p in points if isinstance(p.get(key), (int, float))]
-                average[key] = round(sum(values) / len(values), 2) if values else None
+                if key in SUMMED_KEYS:
+                    average[key] = round(sum(values), 2) if values else None
+                else:
+                    average[key] = round(sum(values) / len(values), 2) if values else None
             db.execute("INSERT OR REPLACE INTO history_hourly VALUES (?,?,?)", (node, hour, json.dumps(average)))
 
     def history(self, node, range_name):
@@ -688,6 +696,47 @@ def _sensor_and_power_metrics(raw, metrics):
     metrics["componentPowerLabel"] = metrics["powerLabel"] = "Component power (not wall draw)"
 
 
+def _int(value):
+    try:
+        return int(value) if value not in (None, "") else None
+    except (TypeError, ValueError):
+        return None
+
+
+def parse_facts(raw, now):
+    """The "Facts" AMP: throttle counters, CPU clocks and (opt-in) sessions and logins."""
+    rows, checked, stale = amp_entries(raw, FACTS_AMP, now)
+    facts = {"metrics": {}, "sessions": None, "logins": None, "failedLogins24h": None, "factsCheckedAt": checked, "factsStale": stale}
+    if stale:
+        return facts
+    metrics = facts["metrics"]
+    sessions, logins = [], []
+    for row in rows:
+        kind = row[0]
+        if kind == "throttle" and len(row) >= 3:
+            metrics["throttleCount"] = _int(row[1])
+            metrics["throttleMs"] = _int(row[3]) if len(row) > 3 else None
+            facts["throttleSource"] = clean_text(row[2], 20)
+        elif kind == "freq" and len(row) == 3:
+            current, maximum = _int(row[1]), _int(row[2])
+            if current and maximum:
+                metrics.update(cpuFreqMhz=current, cpuMaxFreqMhz=maximum, cpuFreqPercent=round(min(100, current * 100 / maximum), 1))
+        elif kind == "speedlimit" and len(row) == 2:
+            metrics["cpuSpeedLimitPercent"] = number(row[1], maximum=100)
+        elif kind == "session" and len(row) == 5:
+            sessions.append({"user": clean_text(row[1], 64), "from": clean_text(row[2], 120), "since": clean_text(row[3], 40), "terminal": clean_text(row[4], 32)})
+        elif kind == "login" and len(row) == 4:
+            logins.append({"user": clean_text(row[1], 64), "from": clean_text(row[2], 120), "when": clean_text(row[3], 60)})
+        elif kind == "failed" and len(row) == 2:
+            facts["failedLogins24h"] = _int(row[1])
+    # Lists appear only when the node reports them, so "none logged in" differs from "not shared".
+    if any(row[0] == "session" for row in rows) or any(row[0] == "sessions" for row in rows):
+        facts["sessions"] = sessions[:50]
+    if logins:
+        facts["logins"] = logins[:10]
+    return facts
+
+
 def sanitize_glances(raw, now):
     """Build explicit safe fields; never forward a Glances object wholesale."""
     if not isinstance(raw, dict):
@@ -718,7 +767,9 @@ def sanitize_glances(raw, now):
         metrics["componentPowerWatts"] = metrics["powerWatts"] = None
     env_rows, env_checked, env_stale = amp_entries(raw, ENVIRONMENTS_AMP, now)
     environments, capacity = parse_environments(env_rows, env_checked, env_stale)
-    return {"metrics": metrics, "services": services, "servicesCheckedAt": checked, "servicesStale": stale,
+    facts = parse_facts(raw, now)
+    metrics.update(facts.pop("metrics"))
+    return {**facts, "metrics": metrics, "services": services, "servicesCheckedAt": checked, "servicesStale": stale,
             "environments": environments, "environmentsCheckedAt": env_checked, "environmentsStale": env_stale, "capacity": capacity, "sampleIntervalSeconds": interval, "partial": bool(raw.get("_missingSources")), "missingSources": [name for name in raw.get("_missingSources", []) if name in PLUGIN_NAMES], "sourceMode": raw.get("_sourceMode", "all")}
 
 
@@ -760,6 +811,13 @@ class ClusterCollector:
             else:
                 raw = self.fetcher(config.get("collector_url", config["url"]))
             sanitized = sanitize_glances(raw, now)
+            with self.lock:
+                previous = (self.samples.get(config["id"]) or {}).get("metrics") or {}
+            for count_key, delta_key, scale in (("throttleCount", "throttleEvents", 1), ("throttleMs", "throttledSeconds", 1000)):
+                before, after = previous.get(count_key), sanitized["metrics"].get(count_key)
+                if isinstance(before, int) and isinstance(after, int):
+                    # Counters restart at boot: a smaller value means the new count is all new.
+                    sanitized["metrics"][delta_key] = round((after - before if after >= before else after) / scale, 3)
             sanitized["environments"] = with_kind(sanitized["environments"], config.get("runtime"))
             scope = config.get("power_scope") or config["name"] + " component power"
             sanitized["metrics"]["componentPowerLabel"] = sanitized["metrics"]["powerLabel"] = scope + " (not wall draw)"

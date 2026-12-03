@@ -17,6 +17,10 @@ Alerts are on by default. After every poll the hub checks these rules:
 | `check_down_minutes` | 2 | a health check has been down this long |
 | `tls_expiry_days` | 14 | an HTTPS or `tls://` certificate expires within this many days |
 | `key_expiry_days` | 14 | a tailnet device's Tailscale key expires within this many days |
+| `temperature_c` | 90 | the CPU is at least this hot (for 5 minutes) |
+| `throttling` | on | the CPU is thermal throttling (for 2 minutes): throttle events on Intel, the speed limit on macOS, or hot, busy and well below its top clock on CPUs without a counter (AMD) |
+| `ssh_logins` | off | someone is logged in (one alert per session; needs `"sessions": true` on the node) |
+| `failed_logins` | off | at least this many failed SSH logins in 24 hours (needs `"failed_logins": true` on the node) |
 
 Firing and resolved alerts appear in the activity feed, in `labmon alerts
 list`, in the `alert-list` widget and in the `alerts_list` MCP tool. To be

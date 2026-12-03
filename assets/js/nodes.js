@@ -55,8 +55,46 @@ function metrics(node, points, range) {
     tile("Memory", pct(m.memoryPercent, 1), `${bytes(m.memoryUsedBytes)} of ${bytes(m.memoryTotalBytes)}`, sparkline(points, "memoryPercent", { max: 100 })) +
     tile("Disk", pct(m.diskPercent, 1), `${bytes(m.diskUsedBytes)} of ${bytes(m.diskTotalBytes)}${m.diskMount ? " on " + m.diskMount : ""}`, sparkline(points, "diskPercent", { max: 100 })) +
     tile("Network in", rate(m.networkRxBytesPerSec), `Out ${rate(m.networkTxBytesPerSec)}`, sparkline(points, "networkRxBytesPerSec")) +
+    thermalTiles(m, points) +
     `</div></section>`
   );
+}
+
+// Temperature, CPU clock and throttling; tiles appear only when the node reports them.
+function thermalTiles(m, points) {
+  let html = "";
+  if (isNum(m.temperatureC)) {
+    html += tile("Temperature", `${num(m.temperatureC)} °C`, m.temperatureLabel || "CPU", sparkline(points, "temperatureC", { max: 110 }));
+  }
+  const clock = isNum(m.cpuFreqMhz) && isNum(m.cpuMaxFreqMhz) ? `${num(m.cpuFreqMhz / 1000, 1)} of ${num(m.cpuMaxFreqMhz / 1000, 1)} GHz` : "";
+  const total = points.reduce((sum, p) => sum + (isNum(p.throttleEvents) ? p.throttleEvents : 0), 0);
+  if (isNum(m.throttleCount) || isNum(m.throttleEvents)) {
+    const sub = [clock && `clock ${clock}`, `${num(m.throttleCount ?? 0)} since boot`].filter(Boolean).join(" · ");
+    html += tile("Throttling", total ? `${num(total)} in range` : "None in range", sub, sparkline(points, "throttleEvents"));
+  } else if (isNum(m.cpuSpeedLimitPercent)) {
+    html += tile("CPU speed limit", pct(m.cpuSpeedLimitPercent), m.cpuSpeedLimitPercent < 100 ? "limited by heat" : "not limited", "");
+  } else if (clock) {
+    html += tile("CPU clock", pct(m.cpuFreqPercent), `${clock} (no throttle counter on this CPU)`, sparkline(points, "cpuFreqPercent", { max: 100 }));
+  }
+  return html;
+}
+
+// Who is logged in, recent logins and failed logins: shown only when the node opts in.
+function sessionsPanel(node) {
+  const sessions = node.sessions;
+  const logins = node.logins;
+  const failed = node.failedLogins24h;
+  if (!sessions && !logins && !isNum(failed)) return "";
+  const row = (who, from, when, extra = "") =>
+    `<li class="svc-row level-ok">${dot("ok")}<span class="svc-name">${esc(who)}<small>${esc(from)}</small></span><span class="svc-state">${esc(when)}${extra ? `<small>${esc(extra)}</small>` : ""}</span></li>`;
+  const now = sessions
+    ? sessions.length
+      ? `<ul class="svc-rows">${sessions.map((s) => row(s.user, s.from, `since ${s.since}`, s.terminal)).join("")}</ul>`
+      : `<p class="muted-note">Nobody is logged in.</p>`
+    : "";
+  const recent = logins && logins.length ? `<h3 class="sub-head">Recent logins</h3><ul class="svc-rows">${logins.map((l) => row(l.user, l.from, l.when)).join("")}</ul>` : "";
+  const failedLine = isNum(failed) ? `<p class="${failed ? "text-warn" : "muted-note"}">${esc(num(failed))} failed SSH login${failed === 1 ? "" : "s"} in the last 24 hours</p>` : "";
+  return `<section class="panel">${sectionHead("Logins", { count: sessions ? sessions.length : null })}${now}${recent}${failedLine}</section>`;
 }
 
 function services(node) {
@@ -248,7 +286,7 @@ export function renderNodes(data, { nodeId, range, points }) {
     `<p class="lede">${node.transport === "ssh" ? '<span class="tag" title="Read over SSH, not Tailscale">SSH</span>' : ""}${esc(node.role || "")}</p><p class="meta">${metaLine(node)}</p></div></header>` +
     banner +
     metrics(node, points, range) +
-    `<div class="split">${services(node)}<div>${environments(node)}${projectsHere(node, data.projects || [])}</div></div>` +
+    `<div class="split">${services(node)}<div>${environments(node)}${sessionsPanel(node)}${projectsHere(node, data.projects || [])}</div></div>` +
     diagnostics(node) +
     `</div></div>`
   );

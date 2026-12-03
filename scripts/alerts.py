@@ -14,7 +14,8 @@ Config (all optional; alerts are on with these defaults and no targets)::
       "enabled": true,
       "rules": {"node_offline_minutes": 5, "disk_percent": 90, "memory_percent": null,
                 "service_failed": true, "check_down_minutes": 2, "tls_expiry_days": 14,
-                "key_expiry_days": 14},
+                "key_expiry_days": 14, "temperature_c": 90, "throttling": true,
+                "ssh_logins": false, "failed_logins": null},
       "repeat_hours": 0,
       "notify": [{"type": "ntfy", "url": "https://ntfy.sh/your-topic"},
                  {"type": "webhook", "url": "https://example.com/hook"},
@@ -46,11 +47,20 @@ DEFAULT_RULES = {
     "check_down_minutes": 2,
     "tls_expiry_days": 14,
     "key_expiry_days": 14,
+    "temperature_c": 90,
+    "throttling": True,
+    "ssh_logins": False,
+    "failed_logins": None,
 }
 RULE_LIMITS = {
     "node_offline_minutes": (1, 1440), "disk_percent": (1, 100), "memory_percent": (1, 100),
     "check_down_minutes": (1, 1440), "tls_expiry_days": (1, 365), "key_expiry_days": (1, 365),
+    "temperature_c": (30, 130), "failed_logins": (1, 100000),
 }
+BOOLEAN_RULES = {"service_failed", "throttling", "ssh_logins"}
+HOT_HOLD_SECONDS = 300  # a short spike under load is normal
+THROTTLE_HOLD_SECONDS = 120
+LIKELY_THROTTLE_FREQ_PERCENT = 75  # CPUs without throttle counters: hot, busy and well below their top clock
 SERVICE_HOLD_SECONDS = 60  # a unit restarting once should not page anyone
 RESOURCE_HOLD_SECONDS = 120
 MAX_TARGETS = 5
@@ -96,9 +106,9 @@ def parse_alerts(value):
     if not isinstance(given, dict) or set(given) - set(DEFAULT_RULES):
         raise AlertConfigError("alerts.rules may contain " + ", ".join(DEFAULT_RULES))
     for name, rule in given.items():
-        if name == "service_failed":
+        if name in BOOLEAN_RULES:
             if rule is not None and not isinstance(rule, bool):
-                raise AlertConfigError("alerts.rules.service_failed must be true, false or null")
+                raise AlertConfigError(f"alerts.rules.{name} must be true, false or null")
             rules[name] = bool(rule)
             continue
         low, high = RULE_LIMITS[name]
@@ -192,6 +202,31 @@ def conditions(rules, nodes, checks, devices, now):
             add(f"node:{node['id']}:disk", "problem", f"Disk on {name} is {round(disk)}% full", RESOURCE_HOLD_SECONDS)
         if rules["memory_percent"] and isinstance(memory, (int, float)) and memory >= rules["memory_percent"]:
             add(f"node:{node['id']}:memory", "warn", f"Memory on {name} is {round(memory)}% used", RESOURCE_HOLD_SECONDS)
+        temperature, events, freq, cpu = (metrics.get("temperatureC"), metrics.get("throttleEvents"),
+                                          metrics.get("cpuFreqPercent"), metrics.get("cpuPercent"))
+        hot = isinstance(temperature, (int, float)) and rules["temperature_c"] and temperature >= rules["temperature_c"]
+        if hot:
+            add(f"node:{node['id']}:hot", "warn", f"CPU of {name} is at {round(temperature)} °C", HOT_HOLD_SECONDS)
+        if rules["throttling"]:
+            limit = metrics.get("cpuSpeedLimitPercent")
+            if isinstance(events, (int, float)) and events > 0:
+                seconds = metrics.get("throttledSeconds")
+                detail = f"{int(events)} time{'' if int(events) == 1 else 's'}" + (f", {seconds:.1f} s" if isinstance(seconds, (int, float)) and seconds else "")
+                add(f"node:{node['id']}:throttle", "warn", f"{name} is thermal throttling ({detail} in the last poll)", THROTTLE_HOLD_SECONDS)
+            elif isinstance(limit, (int, float)) and limit < 100:
+                add(f"node:{node['id']}:throttle", "warn", f"{name} is limited to {int(limit)}% CPU speed by heat", THROTTLE_HOLD_SECONDS)
+            elif (hot and isinstance(freq, (int, float)) and freq < LIKELY_THROTTLE_FREQ_PERCENT
+                  and isinstance(cpu, (int, float)) and cpu >= 50 and metrics.get("throttleCount") is None):
+                add(f"node:{node['id']}:throttle", "warn",
+                    f"{name} is likely thermal throttling ({round(temperature)} °C, CPU clock at {round(freq)}% under load)", THROTTLE_HOLD_SECONDS)
+        if rules["ssh_logins"]:
+            for session in node.get("sessions") or []:
+                who = f"{session.get('user')} from {session.get('from')}"
+                add(f"node:{node['id']}:session:{session.get('user')}@{session.get('from')}@{session.get('since')}@{session.get('terminal')}",
+                    "warn", f"{who} is logged in to {name} (since {session.get('since')})", 0)
+        failed = node.get("failedLogins24h")
+        if rules["failed_logins"] and isinstance(failed, int) and failed >= rules["failed_logins"]:
+            add(f"node:{node['id']}:failed-logins", "warn", f"{failed} failed SSH logins on {name} in 24 hours", 0)
         if rules["service_failed"]:
             for service in node.get("services") or []:
                 if _service_failed(service):

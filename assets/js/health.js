@@ -6,6 +6,7 @@ import { isNum, isOverdue, hostOf } from "./format.js";
 const DISK_WARN = 80;
 const DISK_PROBLEM = 90;
 const MEMORY_WARN = 90;
+const TEMPERATURE_WARN = 90;
 
 // systemd units: "inactive/dead" is a finished oneshot or a deliberately
 // disabled unit, which is normal; "failed" or a missing unit needs a look.
@@ -36,6 +37,12 @@ export function nodeIssues(node) {
       level: m.diskPercent >= DISK_PROBLEM ? "problem" : "warn",
       text: `Disk ${Math.round(m.diskPercent)}% full`,
     });
+  }
+  if (isNum(m.temperatureC) && m.temperatureC >= TEMPERATURE_WARN) {
+    issues.push({ level: "warn", text: `CPU at ${Math.round(m.temperatureC)} °C` });
+  }
+  if ((isNum(m.throttleEvents) && m.throttleEvents > 0) || (isNum(m.cpuSpeedLimitPercent) && m.cpuSpeedLimitPercent < 100)) {
+    issues.push({ level: "warn", text: "Thermal throttling" });
   }
   if (isNum(m.memoryPercent) && m.memoryPercent >= MEMORY_WARN) {
     issues.push({ level: "warn", text: `Memory ${Math.round(m.memoryPercent)}% used` });

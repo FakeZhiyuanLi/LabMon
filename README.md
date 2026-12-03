@@ -9,9 +9,12 @@ change goes live only when you approve it.
 
 ![The LabMon home page with made-up nodes: things that need attention, alerts, health checks with uptime, 7- and 30-day charts, and node cards](docs/screenshot.jpg)
 
-- **Node health.** Live CPU, memory, disk, network, temperature and uptime for
-  each node. A day of history at poll resolution and 90 days of hourly
-  averages.
+- **Node health.** Live CPU, memory, disk, network, temperature, CPU clock and
+  uptime for each node, with thermal throttling (counted on Intel, inferred
+  from clocks and heat elsewhere). A day of history at poll resolution and 90
+  days of hourly averages.
+- **Who is logged in.** If you turn it on for a node: current sessions,
+  recent logins and failed SSH logins, with optional alerts.
 - **Alerts.** A node stops reporting, a disk fills up, a service fails, a
   health check goes down, a certificate or a Tailscale key is about to
   expire: LabMon tells you through ntfy, a webhook or Telegram, and keeps the

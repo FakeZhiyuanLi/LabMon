@@ -86,6 +86,18 @@ def reading(node, now):
     total_mem, total_disk = 32 * 2**30, 4 * 2**40
     rx = max(0, 2_000_000 + wave(octet, now, 600, 1_500_000) + random.uniform(-2e5, 2e5))
     lines = "\n".join(f"{label}|{state}|{'running' if state == 'active' else state}" for label, state in services)
+    hot = ident == "gpu"  # the training box runs hot and throttles
+    temperature = 91.5 + wave(octet, now, 120, 2) if hot else 38 + cpu_now / 3
+    facts = [f"checked_at|{iso(now)}"]
+    if hot:
+        facts += [f"throttle|{int((now - 1.79e9) / 4)}|counter|{int((now - 1.79e9) * 40)}", "freq|3100|5200"]
+    else:
+        facts += ["throttle||none|", f"freq|{int(1800 + cpu_now * 20)}|4600"]
+    if ident in {"vps", "nas"}:
+        facts += [f"session|{'deploy' if ident == 'vps' else 'admin'}|192.0.2.50|2026-12-03 04:10|pts/0",
+                  "login|deploy|192.0.2.50|Wed Dec  2 22:41 - 23:05  (00:24)", "login|admin|192.0.2.51|Tue Dec  1 08:02 - 08:30  (00:28)"]
+    if ident == "vps":
+        facts.append("failed|37")
     return {
         "cpu": {"total": round(cpu_now, 1), "cpucore": 8, "time_since_update": 5},
         "mem": {"used": total_mem * mem_now / 100, "total": total_mem, "percent": round(mem_now, 1)},
@@ -93,8 +105,8 @@ def reading(node, now):
         "uptime": f"{octet} days, 4:12:09",
         "fs": [{"mnt_point": "/", "used": total_disk * disk / 100, "size": total_disk, "percent": disk}],
         "network": [{"interface_name": "eth0", "bytes_recv_rate_per_sec": rx, "bytes_sent_rate_per_sec": rx / 4, "time_since_update": 5}],
-        "sensors": [{"label": "CPU", "unit": "C", "value": round(38 + cpu_now / 3, 1)}],
-        "amps": [{"name": "Services", "result": f"checked_at|{iso(now)}\n{lines}"}],
+        "sensors": [{"label": "CPU", "unit": "C", "value": round(temperature, 1)}],
+        "amps": [{"name": "Services", "result": f"checked_at|{iso(now)}\n{lines}"}, {"name": "Facts", "result": "\n".join(facts) + "\n"}],
     }
 
 
@@ -156,6 +168,7 @@ def seed(app, now):
                 at = now - 86400 + step
                 r = reading(node, at)
                 point = {"cpuPercent": r["cpu"]["total"], "memoryPercent": r["mem"]["percent"], "diskPercent": disk,
+                         "temperatureC": r["sensors"][0]["value"], "throttleEvents": 15 if ident == "gpu" and step % 600 < 300 else 0,
                          "networkRxBytesPerSec": r["network"][0]["bytes_recv_rate_per_sec"],
                          "networkTxBytesPerSec": r["network"][0]["bytes_sent_rate_per_sec"], "at": iso(at)}
                 db.execute("INSERT OR REPLACE INTO history VALUES (?,?,?)", (ident, at, json.dumps(point)))
