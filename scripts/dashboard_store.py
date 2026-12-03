@@ -22,6 +22,8 @@ PROPOSAL_ID = re.compile(r"^[a-f0-9]{8}$")
 MAX_NOTE = 200
 MAX_AUTHOR = 80
 HISTORY_LIMIT = 100
+MAX_OPEN_PROPOSALS = 50
+CLOSED_PROPOSAL_DAYS = 30  # applied or discarded proposals are forgotten after this
 
 
 class DashboardError(Exception):
@@ -87,6 +89,11 @@ class DashboardStore:
         warnings = validate(spec, known_nodes, known_items, check_hosts)
         ident = secrets.token_hex(4)
         with self.tracker.connection(True) as db:
+            cutoff = dt.datetime.fromtimestamp(self.tracker.clock() - CLOSED_PROPOSAL_DAYS * 86400, dt.timezone.utc).isoformat(timespec="milliseconds")
+            db.execute("DELETE FROM dashboard_proposals WHERE status != 'open' AND created_at < ?", (cutoff,))
+            if db.execute("SELECT COUNT(*) FROM dashboard_proposals WHERE status='open'").fetchone()[0] >= MAX_OPEN_PROPOSALS:
+                raise DashboardError("too_many_proposals", f"There are already {MAX_OPEN_PROPOSALS} open proposals. "
+                                     "Apply or discard some (labmon dashboard discard ID) before proposing again.", 429)
             row = self._current_row(db)
             base = row[0] if row else 0
             db.execute("INSERT INTO dashboard_proposals VALUES (?,?,?,?,?,?,?,?)",

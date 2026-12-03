@@ -23,8 +23,24 @@ Tracker data:
   task add JSON    | task update ID JSON | task delete ID
   note add PROJECT_ID TEXT
 
+Live state (read only):
+  status                            every node: reachable, metrics, failed services
+  node ID                           one node in detail
+  history NODE [--range R]          metric history (1h 6h 24h 7d 30d 90d)
+  checks                            health checks with uptime
+  alerts list | alerts test         alerts and rules | send a test notification
+  tailnet                           every device on the tailnet
+
+Owner:
+  backup [--output FILE]            database, config and registry as a private .tar.gz
+  export                            projects, tasks, notes and layouts as JSON
+
+Try it:
+  demo [--port 8190]                a hub with made-up nodes on 127.0.0.1, no setup needed
+
 Agents over MCP:
   mcp                               serve the same operations over stdio (MCP)
+  mcp-config                        ready-to-paste settings for Claude Code, Codex and others
 
 Chat apps on the public endpoint (see public_mcp in the config):
   connect list                      pending requests and connected apps
@@ -82,6 +98,16 @@ COMMANDS = {
     "task update": (ops.task_update, lambda a: (a.id, read_json(a.json))),
     "task delete": (ops.task_delete, lambda a: (a.id,)),
     "note add": (ops.note_add, lambda a: (a.project, a.text)),
+    "status": (ops.nodes_status, lambda a: ()),
+    "node": (ops.node_detail, lambda a: (a.id,)),
+    "history": (ops.node_history, lambda a: (a.node, a.range)),
+    "checks": (ops.checks_status, lambda a: ()),
+    "alerts list": (ops.alerts_list, lambda a: ()),
+    "alerts test": (ops.alerts_test, lambda a: ()),
+    "tailnet": (ops.tailnet_list, lambda a: ()),
+    "backup": (ops.backup, lambda a: (a.output,)),
+    "export": (ops.export, lambda a: ()),
+    "mcp-config": (ops.mcp_config, lambda a: ()),
     "connect list": (ops.connect_list, lambda a: ()),
     "connect approve": (ops.connect_approve, lambda a: (a.code,)),
     "connect deny": (ops.connect_deny, lambda a: (a.code,)),
@@ -98,8 +124,16 @@ def build_parser():
     parser.add_argument("--config", help="hub config (default: $LABMON_CONFIG or ~/.config/labmon/config.json)")
     parser.add_argument("--author", help="who is making the change, e.g. claude-code (default: $LABMON_AUTHOR or cli)")
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("describe", "projects", "tasks"):
+    for name in ("describe", "projects", "tasks", "status", "checks", "tailnet", "export", "mcp-config"):
         sub.add_parser(name)
+    sub.add_parser("node").add_argument("id")
+    history = sub.add_parser("history")
+    history.add_argument("node")
+    history.add_argument("--range", default="1h", choices=("1h", "6h", "24h", "7d", "30d", "90d"))
+    sub.add_parser("backup").add_argument("--output", help="archive path (default ~/labmon-backup-<time>.tar.gz)")
+    alerts = _group(sub, "alerts", "alerts and notifications")
+    alerts.add_parser("list")
+    alerts.add_parser("test", help="send a test message to every notification target")
     sub.add_parser("mcp", help="serve LabMon's operations to an MCP client over stdio")
 
     dash = _group(sub, "dashboard", "view and change the dashboard layout")
@@ -135,6 +169,10 @@ def build_parser():
 
 
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv[:1] == ["demo"]:  # needs no config, so it skips the usual setup
+        import demo
+        return demo.main(argv[1:])
     args = build_parser().parse_args(argv)
     if args.command == "mcp":
         from mcp_server import serve

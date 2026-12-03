@@ -31,3 +31,13 @@ Projects, tasks and notes (`project_add`, `task_update`, `note_add`, ...)
 change at once, without a proposal, so confirm first if a request is
 ambiguous. Tools you are not allowed to use do not appear in your tool list.
 If a call returns `forbidden`, tell the user which role it needs.
+
+## Diagnosing
+
+To answer questions about the homelab ("is everything OK?", "why is X slow?"),
+read before you suggest anything: `nodes_status` first, then `node_detail` and
+`node_history` for the node in question, `checks_status` for health checks and
+`alerts_list` for alerts (CLI: `labmon status`, `labmon node ID`,
+`labmon history ID --range 6h`, `labmon checks`, `labmon alerts list`). These
+tools change nothing. Quote the numbers you saw, and say how old the sample is
+(`secondsSinceLastSample`).

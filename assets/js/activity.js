@@ -51,7 +51,7 @@ export function renderActivity(data, filters) {
               .map(
                 (a) =>
                   `<li class="${a.kind === "note" ? "is-note" : ""}"><time>${esc(timeOnly(a.createdAt))}</time><div>` +
-                  `${a.kind === "note" ? '<span class="tag">Note</span>' : ""}<span class="${a.kind === "note" ? "note-text" : ""}">${esc(a.text)}${repeatBadge(a)}</span>` +
+                  `${a.kind === "note" ? '<span class="tag">Note</span>' : a.kind === "alert" ? '<span class="tag tag-alert">Alert</span>' : ""}<span class="${a.kind === "note" ? "note-text" : ""}">${esc(a.text)}${repeatBadge(a)}</span>` +
                   (names[a.projectId] ? `<a class="feed-meta" href="#projects/${encodeURIComponent(a.projectId)}">${esc(names[a.projectId])}</a>` : "") +
                   `</div></li>`,
               )
@@ -61,7 +61,7 @@ export function renderActivity(data, filters) {
         .join("")
     : empty("Nothing matches", "Try another project or clear the search.");
   return (
-    `<header class="page-head"><div><h1>Activity</h1><p class="lede">Changes and notes, saved on the hub and shared across your devices.</p></div>` +
+    `<header class="page-head"><div><h1>Activity</h1><p class="lede">Changes, notes and alerts, saved on the hub and shared across your devices.</p></div>` +
     `<button class="btn" type="button" data-action="new-note">Add note</button></header>` +
     toolbar +
     body

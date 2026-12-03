@@ -107,3 +107,18 @@ test("the preview banner says how to apply and escapes the note", () => {
   assert.ok(html.includes("&lt;i&gt;x&lt;/i&gt;"));
   assert.equal(previewBanner(null), "");
 });
+
+test("alert and tailnet widgets render from the overview", () => {
+  const withAlerts = { ...data, alerts: { firing: [{ key: "a", severity: "problem", text: "Disk on alpha is 95% full", since: "2026-01-01T00:00:00Z" }], pending: [], resolved: [] } };
+  assert.match(renderWidget({ type: "alert-list" }, withAlerts, ctx), /Disk on alpha is 95% full.*Firing/s);
+  assert.match(renderWidget({ type: "alert-list" }, data, ctx), /No alerts/);
+  const soon = new Date(Date.now() + 3 * 86400000).toISOString();
+  const withTailnet = { ...data, tailnet: { devices: [{ name: "phone", dnsName: "phone.x", os: "iOS", owner: "", tags: [], online: false, keyExpiry: soon, addresses: [] }] } };
+  assert.match(renderWidget({ type: "tailnet-devices" }, withTailnet, ctx), /phone.*days left/s);
+});
+
+test("a project is flagged when a service it depends on fails", async () => {
+  const { attentionItems } = await import("../../assets/js/health.js");
+  const linked = { ...data, projects: [{ ...data.projects[0], services: ["alpha/web"] }] };
+  assert.ok(attentionItems(linked).some((i) => /Backups is affected: web on alpha is down/.test(i.text)));
+});

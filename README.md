@@ -4,16 +4,29 @@ LabMon is a small, self-hosted dashboard for the machines on your
 [Tailscale](https://tailscale.com) tailnet. You **customize it by asking an
 agent** (Claude Code today; other providers are planned) instead of editing
 config by hand. The agent proposes a layout, you open a preview link, and the
-change goes live only when you approve it. It gives you three things:
+change goes live only when you approve it.
+
+![The LabMon home page with made-up nodes: things that need attention, alerts, health checks with uptime, 7- and 30-day charts, and node cards](docs/screenshot.jpg)
 
 - **Node health.** Live CPU, memory, disk, network, temperature and uptime for
-  each node, with 24 hours of history.
-- **Services and environments.** The state of the systemd units, Docker
-  containers and pm2 apps that you choose to list on each node. Also each
-  node's containers and VMs (Incus, Podman, Docker), and whether chosen tools
-  are installed.
-- **Projects and tasks.** A shared tracker for what runs where, with notes and
-  an activity feed.
+  each node. A day of history at poll resolution and 90 days of hourly
+  averages.
+- **Alerts.** A node stops reporting, a disk fills up, a service fails, a
+  health check goes down, a certificate or a Tailscale key is about to
+  expire: LabMon tells you through ntfy, a webhook or Telegram, and keeps the
+  history.
+- **Services and environments.** The systemd units, Docker containers and pm2
+  apps on each node (found for you at install), and each node's containers and
+  VMs (Incus, Podman, Docker).
+- **Health checks.** HTTP(S), TCP and TLS checks with uptime over 24 hours,
+  7 and 30 days, and certificate expiry.
+- **Your whole tailnet.** Every device Tailscale knows: online, last seen, key
+  expiry, tags, exit nodes, and which ones LabMon monitors.
+- **Projects and tasks.** A shared tracker for what runs where, linked to the
+  services each project depends on, with notes and an activity feed.
+- **Agents that can look things up.** Ask *"why is the NAS slow?"* and your
+  agent reads live metrics, history, checks and alerts through read-only MCP
+  tools.
 
 The hub is one Python process that uses only the standard library and keeps
 its data in SQLite. Each node runs [Glances](https://github.com/nicolargo/glances)
@@ -23,6 +36,35 @@ build and no cloud account.
 > **Status: early.** LabMon was taken out of a personal homelab setup. The
 > parts are tested, but the packaging is new. Expect rough edges and read the
 > [security model](#security-model) before you install it.
+
+### Try it first
+
+`labmon demo` starts a hub with five made-up machines on `127.0.0.1:8190`. It
+needs no tailnet, config or nodes, contacts nothing, and deletes its data when
+you stop it:
+
+```sh
+git clone https://github.com/FakeZhiyuanLi/LabMon.git ~/LabMon
+python3 ~/LabMon/scripts/labmon.py demo     # then open http://127.0.0.1:8190/
+```
+
+### Why LabMon and not ...
+
+| | LabMon | [Beszel](https://beszel.dev) | [Netdata](https://www.netdata.cloud) | [Uptime Kuma](https://uptime.kuma.pet) |
+|---|---|---|---|---|
+| Host metrics | Yes, every 15 s | Yes | Yes, every second | No |
+| Uptime and certificate checks | HTTP, TCP, TLS | No | Some | Yes, many kinds |
+| Alerts to your phone | ntfy, webhook, Telegram | Yes | Yes | Yes, many services |
+| Built for Tailscale | Binds to the tailnet only; logins come from Tailscale; device list | No | No | No |
+| Project and task tracker | Yes | No | No | No |
+| Changed by AI agents, with your approval | Yes (MCP and CLI) | No | No | No |
+| Hub needs | Python 3.9, standard library only | Go binary or Docker | Agent on each node, optional cloud | Node.js or Docker |
+
+Pick Netdata for deep, per-second metrics; Uptime Kuma for many kinds of
+external checks and notification services; Beszel for a polished metrics hub
+with Docker stats. Pick LabMon if your machines live on a tailnet and you want
+one small page that also tracks what runs where, and that your agent can read
+and change.
 
 ## Quick start
 
@@ -37,12 +79,11 @@ cd ~/LabMon
 deploy/install-hub.sh          # Linux (systemd user unit) or macOS (LaunchAgent)
 ```
 
-On the first run, the installer copies two files and then stops:
-
-- `config/labmon.example.json` to `~/.config/labmon/config.json`
-- an empty registry to `~/.config/labmon/nodes.json`
-
-Edit the config:
+On the first run, the installer writes `~/.config/labmon/config.json` from
+`tailscale status`: this machine is the hub, your tailnet's domain is filled
+in, and only your own Tailscale login may make changes. Then it starts the hub.
+If Tailscale is not up, it copies `config/labmon.example.json` instead and
+stops so that you can edit it. Either way the config looks like this:
 
 ```json
 {
@@ -69,9 +110,12 @@ Edit the config:
 | `poll_seconds` | The collection interval (default `15`). |
 | `check_hosts` | Optional. Extra hosts that `http-check` widgets may probe, besides registered nodes (for example `["nas.lan"]`). |
 | `public_mcp` | Optional, off by default. `{"base_url": "https://hub.<tailnet>.ts.net", "port": 8188}` starts a separate listener for chat apps (OAuth, read and propose only). See [docs/providers.md](docs/providers.md#chat-apps-chatgpt-claudeai-grok-and-others). |
-| `access` | Optional. Gives Tailscale logins a role (`read`, `propose` or `write`) and turns on remote MCP at `/mcp`. See [the agent guide](docs/agent-guide.md#remote-mcp-inside-your-tailnet). |
+| `access` | Gives Tailscale logins a role (`read`, `propose` or `write`) and turns on remote MCP at `/mcp`. The installer sets your own login to `write`. Without it, anyone on your tailnet can edit (the header then says "Open to your whole tailnet"). See [the agent guide](docs/agent-guide.md#remote-mcp-inside-your-tailnet). |
+| `alerts` | Optional. Alert rules and notification targets (ntfy, webhook, Telegram). Alerts are on with sensible defaults. See [docs/operations.md](docs/operations.md#alerts-and-notifications). |
+| `history_days` | How long hourly averages are kept for the 7-, 30- and 90-day charts (default `90`). |
 
-Then start the hub with the command the installer printed:
+If the installer stopped for you to edit the config, start the hub with the
+command it printed:
 
 ```sh
 systemctl --user enable --now labmon-hub        # Linux
@@ -147,8 +191,10 @@ python3 scripts/node_registry.py retire nas --apply  # stop monitoring, keep the
 
 ### 3. Choose which services appear
 
-On each node, edit `~/.config/labmon-agent/services.json`. Only the services
-listed in this file are reported:
+On first install, each node's service list is filled with what is running
+there: systemd services (without the ones every machine runs), Docker
+containers and pm2 apps. Review it in `~/.config/labmon-agent/services.json`.
+Only the services listed in this file are reported:
 
 ```json
 {
@@ -162,7 +208,7 @@ listed in this file are reported:
 ```
 
 Glances runs [`agent/read_services.py`](agent/read_services.py) about every
-15 seconds. The reader only queries state (`systemctl show`, `docker inspect`,
+30 seconds (`read_services.py --suggest` prints a fresh suggestion). The reader only queries state (`systemctl show`, `docker inspect`,
 `pm2 jlist`) and never runs anything through a shell. Set `docker_command` or
 `pm2_command` if those tools are not on the default `PATH` (for example, pm2
 installed through nvm).
@@ -187,11 +233,16 @@ labmon dashboard rollback 3                       # undo, any time
 ```
 
 Agents that speak MCP (Claude Code, Codex CLI, Gemini CLI and others) get
-the same operations as tools:
+the same operations as tools. `labmon mcp-config` prints the exact command
+for your hub, and a few prompts to try:
 
 ```sh
 claude mcp add --scope user labmon -- ssh hub labmon mcp
 ```
+
+Besides changing the layout, agents can diagnose: `nodes_status`,
+`node_detail`, `node_history`, `checks_status`, `alerts_list` and
+`tailnet_devices` only read.
 
 With an `access` policy in the config, the hub also serves these tools over
 HTTP inside your tailnet. Agents on any of your devices can then connect
@@ -275,7 +326,9 @@ The security of LabMon rests on these points. Read them before you install it.
    projects, tasks and notes. With a policy, the hub asks its own `tailscaled`
    (`tailscale whois`) who each caller is, and gives them only the role that
    the policy names (`read`, `propose` or `write`). Nothing the client sends
-   can change who it is. Either way, use
+   can change who it is. The installer writes a policy that gives only your
+   own login `write`; a hub without one says "Open to your whole tailnet" in
+   the header and warns in its log. Either way, use
    [Tailscale ACLs/grants](https://tailscale.com/kb/1018/acls) to limit who can
    reach `hub:8187` and the nodes' collector port.
 2. **The dashboard binds only to the Tailscale IP.** With `"bind": "tailscale"`
@@ -307,7 +360,10 @@ The security of LabMon rests on these points. Read them before you install it.
    offered only by `labmon` on the hub, or by `labmon mcp` over stdio there
    (for example through `ssh hub labmon mcp`). The server enforces this, so a
    remote agent cannot skip your approval even if it is told to. The `write`
-   role can still edit projects, tasks and notes directly. The spec is plain
+   role can still edit projects, tasks and notes directly; every change is in
+   the activity feed with who made it, and a changed project link is listed
+   in full (added and removed URLs), so a link swapped by a misled agent shows
+   up. At most 50 proposals can be open at once. The spec is plain
    data checked against a fixed widget catalog: it cannot contain HTML or
    scripts, links must be http(s), and all text is escaped when shown. Remote
    MCP at `/mcp` is off unless an `access` policy names who may use it, and it
@@ -335,14 +391,41 @@ The security of LabMon rests on these points. Read them before you install it.
      its name is self-chosen.
    - The listener drops a client that stalls for 10 seconds and serves at most
      32 connections at once, so a flood cannot exhaust the hub.
-8. **Enrollment is verified and approved by a person.** Bundles hold no
+8. **Health checks and the device list stay inside what you trust.** Checks
+   (HTTP, TCP and TLS) run only for the applied layout, which only you can
+   apply, and only against registered nodes and hosts in `check_hosts`. Only
+   the status, timing and certificate dates are kept; bodies are never read.
+   The tailnet page comes from the hub's own `tailscale status`; LabMon needs
+   no Tailscale API key and changes nothing.
+9. **Alert targets are secrets.** Topic URLs and bot tokens live only in the
+   config file (keep it at mode 0600). They are never logged, shown in the
+   dashboard or returned by the CLI or MCP tools, and notifications never
+   follow redirects.
+10. **Enrollment is verified and approved by a person.** Bundles hold no
    secrets, expire after 24 hours by default, and carry a one-time nonce.
    Identity is checked against Tailscale and `known_hosts`, not against what
    the node reports. The registry, backups and receipts are written with mode
-   `0600`.
+   `0600`. Glances and every one of its dependencies are pinned to exact
+   versions. Compare the bundle's SHA-256 (printed by `bundle`) on the node
+   when you copy it by hand, and run `prepare_node.py remove-key` there after
+   approval if you want the hub's key gone.
 
 Report security issues privately to the maintainer before you disclose them
 publicly.
+
+## Operations
+
+Alerts and notification targets, upgrades, backup and restore (`labmon
+backup`, `labmon export`), uninstalling and troubleshooting are in
+[docs/operations.md](docs/operations.md). For a quick look from the hub's
+shell:
+
+```sh
+labmon status          # every node: reachable, CPU, memory, disk, failed services
+labmon alerts list     # firing, waiting and recently resolved alerts
+labmon checks          # health checks with uptime
+labmon tailnet         # every device on the tailnet
+```
 
 ## Development
 
@@ -351,7 +434,8 @@ python3 -m unittest discover -s tests -v    # Python 3.9+, standard library only
 node --test tests/js/*.test.mjs             # front-end logic (Node 18+)
 ```
 
-For a local run with an empty registry:
+`labmon demo` is the quickest way to see a change in the browser. For a local
+run with an empty registry:
 
 ```sh
 mkdir -p /tmp/labmon && cat > /tmp/labmon/config.json <<'JSON'

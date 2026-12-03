@@ -4,7 +4,7 @@ import { esc, pct, bytes, rate, ago, uptime, num, isNum, dateTime } from "./form
 import { nodeLevel, NODE_TEXT, serviceLevel, serviceText, nodeIssues, serviceCounts } from "./health.js";
 import { dot, pill, meter, sparkline, empty, sectionHead, linkButtons, projectPill, NO_NODES_HINT, environmentRow, sortEnvironments, envLevel } from "./ui.js";
 
-export const RANGES = [["1h", "1 hour"], ["6h", "6 hours"], ["24h", "24 hours"]];
+export const RANGES = [["1h", "1 hour"], ["6h", "6 hours"], ["24h", "24 hours"], ["7d", "7 days"], ["30d", "30 days"], ["90d", "90 days"]];
 const SERVICE_ORDER = { problem: 0, unknown: 1, ok: 2, idle: 3 };
 
 function rail(nodes, selected) {

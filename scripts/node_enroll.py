@@ -41,7 +41,35 @@ except ImportError:  # pragma: no cover - imported as scripts.node_enroll
 ROOT = Path(__file__).resolve().parents[1]
 AGENT_DIR = ROOT / "agent"
 BUNDLE_FILES = ("prepare_node.py", "README.md")
-GLANCES_REQUIREMENT = "glances[web]==4.4.1\n"  # newest Glances 4.x that supports Python 3.9
+# Glances and every dependency, pinned. Newest Glances 4.x that supports Python 3.9; these exact
+# versions have wheels for Python 3.9 to 3.14 on Linux (x86_64, aarch64) and macOS (arm64).
+GLANCES_REQUIREMENT = """\
+glances[web]==4.4.1
+annotated-doc==0.0.5
+annotated-types==0.7.0
+anyio==4.12.1
+certifi==2026.11.20
+charset-normalizer==3.5.3
+click==8.1.8
+defusedxml==0.7.1
+exceptiongroup==1.3.2
+fastapi==0.128.8
+h11==0.16.0
+idna==3.20
+Jinja2==3.1.6
+MarkupSafe==3.0.4
+packaging==26.3
+psutil==7.2.2
+pydantic==2.13.5
+pydantic_core==2.46.5
+requests==2.32.5
+shtab==1.13.0
+starlette==0.49.3
+typing-inspection==0.4.2
+typing_extensions==4.16.0
+urllib3==2.6.3
+uvicorn==0.39.0
+"""
 REMOTE_MANIFEST = ".local/state/labmon-agent/manifest.json"
 DEFAULT_TTL_HOURS = 24
 SAFE_ID = re.compile(r"^[a-z][a-z0-9-]{0,62}$")

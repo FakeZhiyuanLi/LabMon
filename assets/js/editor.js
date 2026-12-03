@@ -26,6 +26,18 @@ function placeOptions(data) {
   return [...nodes, ...Object.entries(NON_NODE_LABELS)];
 }
 
+// Services this project depends on: its page shows their state and Home flags the project when one fails.
+function servicePicker(data, p) {
+  const chosen = new Set(p.services || []);
+  const refs = (data.nodes || []).flatMap((n) => (n.services || []).filter((s) => s.subState !== "readiness").map((s) => [`${n.id}/${s.name}`, s.name, n.name || n.id]));
+  for (const ref of chosen) if (!refs.some(([r]) => r === ref)) refs.push([ref, ref.split("/").slice(1).join("/"), ref.split("/")[0]]);
+  if (!refs.length) return "";
+  const boxes = refs
+    .map(([ref, name, node]) => `<label><input type="checkbox" name="service-ref" value="${esc(ref)}"${chosen.has(ref) ? " checked" : ""}> ${esc(name)} <small>${esc(node)}</small></label>`)
+    .join("");
+  return `<details class="more-fields"${chosen.size ? " open" : ""}><summary>Services it depends on</summary><div class="service-pick">${boxes}</div></details>`;
+}
+
 function projectForm(data, p) {
   return (
     field("Name", "name", p.name, 'required maxlength="120"') +
@@ -33,6 +45,7 @@ function projectForm(data, p) {
     `${select("Runs on", "node", placeOptions(data), p.node)}</div>` +
     `<fieldset class="field"><legend>Links</legend><div id="link-rows">${(p.links || []).map(linkRow).join("") || linkRow()}</div>` +
     `<button class="btn ghost small" type="button" data-add-link>Add link</button></fieldset>` +
+    servicePicker(data, p) +
     area("Description", "description", p.description, 'maxlength="4000"') +
     area("Next action", "nextAction", p.nextAction, 'maxlength="500" rows="2"') +
     `<details class="more-fields"${p.owner || p.dueDate || isNum(p.progress) || (p.priority && p.priority !== "medium") ? " open" : ""}><summary>Planning details</summary>` +
@@ -76,8 +89,10 @@ function payload(kind, form, editing) {
   const v = Object.fromEntries(new FormData(form));
   delete v["link-label"];
   delete v["link-url"];
+  delete v["service-ref"];
   if (kind === "project") {
     v.links = collectLinks(form);
+    if ($$('input[name="service-ref"]', form).length) v.services = $$('input[name="service-ref"]:checked', form).map((i) => i.value);
     v.progress = v.progress === "" || v.progress == null ? null : Number(v.progress);
   }
   if (editing) v.revision = editing.revision;

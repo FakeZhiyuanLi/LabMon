@@ -1,0 +1,365 @@
+"""Alert rules, alert state and notifications (ntfy, webhook, Telegram).
+
+After every poll the hub turns what it observed into a set of conditions
+(a node is unreachable, a disk is full, a service failed, a health check is
+down, a certificate or a Tailscale key expires soon). A condition must hold
+for its rule's waiting time before it fires, so one missed poll is not an
+alert. Firing and resolving are written to the activity feed and sent to the
+configured notification targets. State lives in the tracker's SQLite file,
+so a restart neither forgets nor repeats an alert.
+
+Config (all optional; alerts are on with these defaults and no targets)::
+
+    "alerts": {
+      "enabled": true,
+      "rules": {"node_offline_minutes": 5, "disk_percent": 90, "memory_percent": null,
+                "service_failed": true, "check_down_minutes": 2, "tls_expiry_days": 14,
+                "key_expiry_days": 14},
+      "repeat_hours": 0,
+      "notify": [{"type": "ntfy", "url": "https://ntfy.sh/your-topic"},
+                 {"type": "webhook", "url": "https://example.com/hook"},
+                 {"type": "telegram", "bot_token": "123:ABC...", "chat_id": "42"}]
+    }
+
+A rule set to null (or false) is off. Notification targets hold secrets
+(topic URLs, bot tokens): keep the config file private (mode 0600). They are
+never logged or shown in the dashboard.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import datetime as dt
+import http.client
+import json
+import queue
+import re
+import sys
+import threading
+import time
+from urllib.parse import urlsplit
+
+DEFAULT_RULES = {
+    "node_offline_minutes": 5,
+    "disk_percent": 90,
+    "memory_percent": None,
+    "service_failed": True,
+    "check_down_minutes": 2,
+    "tls_expiry_days": 14,
+    "key_expiry_days": 14,
+}
+RULE_LIMITS = {
+    "node_offline_minutes": (1, 1440), "disk_percent": (1, 100), "memory_percent": (1, 100),
+    "check_down_minutes": (1, 1440), "tls_expiry_days": (1, 365), "key_expiry_days": (1, 365),
+}
+SERVICE_HOLD_SECONDS = 60  # a unit restarting once should not page anyone
+RESOURCE_HOLD_SECONDS = 120
+MAX_TARGETS = 5
+SEND_TIMEOUT_SECONDS = 10
+TELEGRAM_TOKEN = re.compile(r"^\d{3,20}:[A-Za-z0-9_-]{20,100}$")
+RECENT_LIMIT = 50
+
+
+class AlertConfigError(ValueError):
+    pass
+
+
+@dataclass(frozen=True)
+class AlertConfig:
+    enabled: bool = True
+    rules: dict = field(default_factory=lambda: dict(DEFAULT_RULES))
+    repeat_hours: int = 0
+    targets: tuple = ()
+
+
+def _https_url(value, where, allow_http=False):
+    try:
+        parsed = urlsplit(value) if isinstance(value, str) else None
+    except ValueError:
+        parsed = None
+    schemes = {"https", "http"} if allow_http else {"https"}
+    if not parsed or parsed.scheme not in schemes or not parsed.hostname or parsed.username or parsed.password or len(value) > 500:
+        raise AlertConfigError(f"{where} must be an {'http(s)' if allow_http else 'https'} URL without credentials")
+    return value
+
+
+def parse_alerts(value):
+    """Validate the config's "alerts" object; None means the defaults."""
+    if value is None:
+        return AlertConfig()
+    if not isinstance(value, dict) or set(value) - {"enabled", "rules", "repeat_hours", "notify"}:
+        raise AlertConfigError("alerts may contain enabled, rules, repeat_hours and notify")
+    enabled = value.get("enabled", True)
+    if not isinstance(enabled, bool):
+        raise AlertConfigError("alerts.enabled must be true or false")
+    rules = dict(DEFAULT_RULES)
+    given = value.get("rules", {})
+    if not isinstance(given, dict) or set(given) - set(DEFAULT_RULES):
+        raise AlertConfigError("alerts.rules may contain " + ", ".join(DEFAULT_RULES))
+    for name, rule in given.items():
+        if name == "service_failed":
+            if rule is not None and not isinstance(rule, bool):
+                raise AlertConfigError("alerts.rules.service_failed must be true, false or null")
+            rules[name] = bool(rule)
+            continue
+        low, high = RULE_LIMITS[name]
+        if rule is None or rule is False:
+            rules[name] = None
+        elif type(rule) is not int or not low <= rule <= high:
+            raise AlertConfigError(f"alerts.rules.{name} must be null or an integer from {low} to {high}")
+        else:
+            rules[name] = rule
+    repeat = value.get("repeat_hours", 0)
+    if type(repeat) is not int or not 0 <= repeat <= 168:
+        raise AlertConfigError("alerts.repeat_hours must be an integer from 0 (never) to 168")
+    targets = value.get("notify", [])
+    if not isinstance(targets, list) or len(targets) > MAX_TARGETS:
+        raise AlertConfigError(f"alerts.notify must be a list of at most {MAX_TARGETS} targets")
+    checked = []
+    for index, target in enumerate(targets):
+        where = f"alerts.notify[{index}]"
+        kind = target.get("type") if isinstance(target, dict) else None
+        if kind == "ntfy":
+            if set(target) - {"type", "url", "token"}:
+                raise AlertConfigError(f"{where}: ntfy takes url and optional token")
+            token = target.get("token")
+            if token is not None and (not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,200}", token)):
+                raise AlertConfigError(f"{where}.token must be an ntfy access token")
+            checked.append({"type": "ntfy", "url": _https_url(target.get("url"), where + ".url", allow_http=True), "token": token})
+        elif kind == "webhook":
+            if set(target) - {"type", "url"}:
+                raise AlertConfigError(f"{where}: webhook takes url")
+            checked.append({"type": "webhook", "url": _https_url(target.get("url"), where + ".url", allow_http=True)})
+        elif kind == "telegram":
+            if set(target) != {"type", "bot_token", "chat_id"}:
+                raise AlertConfigError(f"{where}: telegram needs bot_token and chat_id")
+            if not isinstance(target["bot_token"], str) or not TELEGRAM_TOKEN.fullmatch(target["bot_token"]):
+                raise AlertConfigError(f"{where}.bot_token is not a Telegram bot token")
+            chat = target["chat_id"]
+            if isinstance(chat, bool) or not isinstance(chat, (int, str)) or not re.fullmatch(r"-?\d{1,20}|@[A-Za-z0-9_]{5,32}", str(chat)):
+                raise AlertConfigError(f"{where}.chat_id must be a chat id or @channel")
+            checked.append({"type": "telegram", "bot_token": target["bot_token"], "chat_id": str(chat)})
+        else:
+            raise AlertConfigError(f"{where}.type must be ntfy, webhook or telegram")
+    return AlertConfig(enabled, rules, repeat, tuple(checked))
+
+
+def describe_targets(config):
+    """Targets without their secrets, for the dashboard and the CLI."""
+    shown = []
+    for target in config.targets:
+        if target["type"] == "telegram":
+            shown.append({"type": "telegram", "to": "chat " + target["chat_id"]})
+        else:
+            shown.append({"type": target["type"], "to": urlsplit(target["url"]).hostname})
+    return shown
+
+
+# ---- conditions --------------------------------------------------------------
+
+def _service_failed(service):
+    if service.get("stale") or service.get("subState") == "readiness":
+        return False
+    return service.get("state") in {"failed", "not-found"}
+
+
+def _days_until(value, now):
+    try:
+        moment = dt.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=dt.timezone.utc)
+    return (moment.timestamp() - now) / 86400
+
+
+def conditions(rules, nodes, checks, devices, now):
+    """{key: {"severity", "text", "hold"}} for everything that is wrong right now."""
+    found = {}
+
+    def add(key, severity, text, hold):
+        found[key] = {"severity": severity, "text": text, "hold": hold}
+    for node in nodes:
+        name, metrics = node.get("name") or node["id"], node.get("metrics") or {}
+        if rules["node_offline_minutes"] and node.get("status") in {"offline", "stale"}:
+            add(f"node:{node['id']}:down", "problem", f"{name} is not reporting", rules["node_offline_minutes"] * 60)
+        if node.get("status") != "online":
+            continue
+        disk, memory = metrics.get("diskPercent"), metrics.get("memoryPercent")
+        if rules["disk_percent"] and isinstance(disk, (int, float)) and disk >= rules["disk_percent"]:
+            add(f"node:{node['id']}:disk", "problem", f"Disk on {name} is {round(disk)}% full", RESOURCE_HOLD_SECONDS)
+        if rules["memory_percent"] and isinstance(memory, (int, float)) and memory >= rules["memory_percent"]:
+            add(f"node:{node['id']}:memory", "warn", f"Memory on {name} is {round(memory)}% used", RESOURCE_HOLD_SECONDS)
+        if rules["service_failed"]:
+            for service in node.get("services") or []:
+                if _service_failed(service):
+                    verb = "is missing" if service.get("state") == "not-found" else "failed"
+                    add(f"node:{node['id']}:service:{service.get('name')}", "problem", f"{service.get('name')} on {name} {verb}", SERVICE_HOLD_SECONDS)
+    for url, result in (checks or {}).items():
+        if rules["check_down_minutes"] and result.get("status") == "down":
+            add(f"check:{url}", "problem", f"Health check {url} is down ({result.get('error') or 'failed'})", rules["check_down_minutes"] * 60)
+        days = result.get("certificateDaysLeft")
+        if rules["tls_expiry_days"] and isinstance(days, (int, float)) and days <= rules["tls_expiry_days"]:
+            add(f"tls:{url}", "warn", f"Certificate for {url} expires in {max(0, int(days))} days", 0)
+    for device in devices or []:
+        days = _days_until(device["keyExpiry"], now) if device.get("keyExpiry") else None
+        if rules["key_expiry_days"] and days is not None and days <= rules["key_expiry_days"]:
+            when = "has expired" if days < 0 else f"expires in {int(days)} days"
+            add(f"tailnet:{device['name']}:key", "warn", f"Tailscale key of {device['name']} {when}", 0)
+    return found
+
+
+# ---- notifications -----------------------------------------------------------
+
+def _post(url, body, headers):
+    """One POST with a timeout; redirects are not followed."""
+    parsed = urlsplit(url)
+    cls = http.client.HTTPSConnection if parsed.scheme == "https" else http.client.HTTPConnection
+    connection = cls(parsed.hostname, parsed.port, timeout=SEND_TIMEOUT_SECONDS)
+    try:
+        path = (parsed.path or "/") + (f"?{parsed.query}" if parsed.query else "")
+        connection.request("POST", path, body, {"User-Agent": "LabMon", **headers})
+        status = connection.getresponse().status
+        if not 200 <= status < 300:
+            raise OSError(f"HTTP {status}")
+    finally:
+        connection.close()
+
+
+def send(target, event):
+    """Deliver one event ({"status", "severity", "text", "key", "at", "hub"}) to one target."""
+    firing = event["status"] == "firing"
+    title = ("LabMon alert" if firing else "LabMon resolved") + (f" on {event['hub']}" if event.get("hub") else "")
+    line = event["text"] if firing else "Resolved: " + event["text"]
+    if target["type"] == "ntfy":
+        headers = {"Title": title, "Priority": "high" if firing and event["severity"] == "problem" else "default",
+                   "Tags": "rotating_light" if firing else "white_check_mark", "Content-Type": "text/plain; charset=utf-8"}
+        if target.get("token"):
+            headers["Authorization"] = "Bearer " + target["token"]
+        _post(target["url"], line.encode(), headers)
+    elif target["type"] == "webhook":
+        _post(target["url"], json.dumps({"title": title, **event}).encode(), {"Content-Type": "application/json"})
+    elif target["type"] == "telegram":
+        _post(f"https://api.telegram.org/bot{target['bot_token']}/sendMessage",
+              json.dumps({"chat_id": target["chat_id"], "text": f"{title}\n{line}", "disable_web_page_preview": True}).encode(),
+              {"Content-Type": "application/json"})
+
+
+class Notifier:
+    """Sends events from a background thread, so a slow target never delays a poll."""
+
+    def __init__(self, targets, sender=send):
+        self.targets, self.sender = tuple(targets), sender
+        self.queue = queue.Queue(maxsize=200)
+        self.thread = None
+
+    def notify(self, event):
+        if not self.targets:
+            return
+        if self.thread is None:
+            self.thread = threading.Thread(target=self._run, daemon=True, name="alert-notifier")
+            self.thread.start()
+        try:
+            self.queue.put_nowait(event)
+        except queue.Full:
+            print("labmon: alert queue is full; an alert was not sent", file=sys.stderr, flush=True)
+
+    def _run(self):
+        while True:
+            event = self.queue.get()
+            for target in self.targets:
+                try:
+                    self.sender(target, event)
+                except Exception as error:  # never log the URL or token
+                    print(f"labmon: alert to {target['type']} failed: {type(error).__name__}", file=sys.stderr, flush=True)
+
+    def test(self, hub=""):
+        """Send a test message to every target now; returns one result per target."""
+        event = {"status": "firing", "severity": "warn", "text": "Test alert from LabMon. Notifications work.",
+                 "key": "test", "at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "hub": hub}
+        results = []
+        for target, shown in zip(self.targets, describe_targets(AlertConfig(targets=self.targets))):
+            try:
+                self.sender(target, event)
+                results.append({**shown, "ok": True})
+            except Exception as error:
+                results.append({**shown, "ok": False, "error": type(error).__name__ + (f": {error}" if str(error).startswith("HTTP") else "")})
+        return results
+
+
+# ---- state -------------------------------------------------------------------
+
+def _iso(value):
+    return dt.datetime.fromtimestamp(value, dt.timezone.utc).isoformat(timespec="seconds") if value is not None else None
+
+
+class AlertStore:
+    """Alert state in the tracker's SQLite file."""
+
+    def __init__(self, tracker):
+        self.tracker = tracker
+        with tracker.connection() as db:
+            db.executescript("""
+                CREATE TABLE IF NOT EXISTS alerts (key TEXT PRIMARY KEY, severity TEXT NOT NULL, text TEXT NOT NULL,
+                    first_seen REAL NOT NULL, fired_at REAL, resolved_at REAL, last_notified REAL);
+                CREATE INDEX IF NOT EXISTS alerts_resolved_idx ON alerts(resolved_at);
+            """)
+
+    def evaluate(self, found, now, repeat_hours=0, keep_days=30):
+        """Advance every alert one step; returns the events to announce."""
+        events = []
+        with self.tracker.connection(True) as db:
+            rows = {r[0]: r for r in db.execute("SELECT key, severity, text, first_seen, fired_at, resolved_at, last_notified FROM alerts")}
+            for key, condition in found.items():
+                row = rows.get(key)
+                if row is None or row[5] is not None:  # new, or came back after resolving
+                    db.execute("INSERT OR REPLACE INTO alerts VALUES (?,?,?,?,NULL,NULL,NULL)", (key, condition["severity"], condition["text"], now))
+                    row = (key, condition["severity"], condition["text"], now, None, None, None)
+                else:
+                    db.execute("UPDATE alerts SET text=?, severity=? WHERE key=?", (condition["text"], condition["severity"], key))
+                fired, notified = row[4], row[6]
+                if fired is None and now - row[3] >= condition["hold"]:
+                    db.execute("UPDATE alerts SET fired_at=?, last_notified=? WHERE key=?", (now, now, key))
+                    events.append({"status": "firing", "severity": condition["severity"], "text": condition["text"], "key": key, "at": _iso(now)})
+                    self.tracker._activity(db, None, "alert", "Alert: " + condition["text"])
+                elif fired is not None and repeat_hours and now - (notified or fired) >= repeat_hours * 3600:
+                    db.execute("UPDATE alerts SET last_notified=? WHERE key=?", (now, key))
+                    events.append({"status": "firing", "severity": condition["severity"], "text": condition["text"] + " (still)", "key": key, "at": _iso(now)})
+            for key, row in rows.items():
+                if key in found or row[5] is not None:
+                    continue
+                if row[4] is None:
+                    db.execute("DELETE FROM alerts WHERE key=?", (key,))  # cleared before it fired
+                else:
+                    db.execute("UPDATE alerts SET resolved_at=? WHERE key=?", (now, key))
+                    events.append({"status": "resolved", "severity": row[1], "text": row[2], "key": key, "at": _iso(now)})
+                    self.tracker._activity(db, None, "alert", "Resolved: " + row[2])
+            db.execute("DELETE FROM alerts WHERE resolved_at IS NOT NULL AND resolved_at < ?", (now - keep_days * 86400,))
+        return events
+
+    def listing(self, limit=RECENT_LIMIT):
+        with self.tracker.connection() as db:
+            rows = db.execute("SELECT key, severity, text, first_seen, fired_at, resolved_at FROM alerts "
+                              "ORDER BY COALESCE(resolved_at, fired_at, first_seen) DESC").fetchall()
+        firing, pending, resolved = [], [], []
+        for key, severity, text, first, fired, done in rows:
+            item = {"key": key, "severity": severity, "text": text, "since": _iso(first), "firedAt": _iso(fired), "resolvedAt": _iso(done)}
+            (resolved if done is not None else firing if fired is not None else pending).append(item)
+        return {"firing": firing, "pending": pending, "resolved": resolved[:limit]}
+
+
+class AlertEngine:
+    """Ties the rules, the state and the notifier together for the hub."""
+
+    def __init__(self, config, tracker, notifier=None, hub=""):
+        self.config, self.hub = config, hub
+        self.store = AlertStore(tracker)
+        self.notifier = notifier or Notifier(config.targets)
+
+    def step(self, nodes, checks, devices, now=None):
+        now = time.time() if now is None else now
+        if not self.config.enabled:
+            return []
+        events = self.store.evaluate(conditions(self.config.rules, nodes, checks, devices, now), now, self.config.repeat_hours)
+        for event in events:
+            self.notifier.notify({**event, "hub": self.hub})
+        return events

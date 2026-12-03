@@ -26,11 +26,12 @@ from labmon_config import ConfigError, config_path, load_config, resolve_bind, t
 import mcp_server
 from node_registry import RegistryError
 from public_mcp import make_public_server
+from tailnet_devices import TailnetDevices
 from tailnet_identity import UNKNOWN, AccessPolicy, TailnetIdentifier, role_at_least
 from tracker_backend import APIError, RegistryWatcher, TrackerApp, load_node_config
 
 ROOT = Path(__file__).resolve().parent.parent
-JS_MODULES = ("app", "api", "format", "health", "ui", "editor", "dashboard", "widgets", "nodes", "services", "projects", "tasks", "activity")
+JS_MODULES = ("app", "api", "format", "health", "ui", "editor", "dashboard", "widgets", "nodes", "services", "projects", "tasks", "activity", "tailnet")
 FILES = {"/index.html", "/assets/app.css", *(f"/assets/js/{name}.js" for name in JS_MODULES)}
 MAX_BODY = 65536
 GZIP_MIN_BYTES = 1024  # smaller replies are not worth compressing
@@ -249,7 +250,8 @@ class OverviewHandler(SimpleHTTPRequestHandler):
                 raise denied
             parsed = urlsplit(self.path)
             body = self._read_json() if method in {"POST", "PATCH"} else None
-            status, document = self.server.app.route(method, parsed.path, parse_qs(parsed.query), body)
+            author = self._caller().login if self.server.access.enabled else None
+            status, document = self.server.app.route(method, parsed.path, parse_qs(parsed.query), body, author=author)
         except APIError as error:
             status, document = error.status, error.payload()
         except sqlite3.Error:
@@ -273,9 +275,10 @@ class OverviewHandler(SimpleHTTPRequestHandler):
 
 def make_server(bind, port, state_dir, asset_root=ROOT, fetcher=None, start_collector=True, node_config=(), hub_hostname=None,
                 hub_node=None, poll_seconds=15, access=AccessPolicy(), identify=None, config_path=None, watcher=None,
-                tailnet_domain="", check_hosts=(), prober=None):
+                tailnet_domain="", check_hosts=(), prober=None, history_days=90, alerts=None, tailnet=None, notifier=None):
     app = TrackerApp(state_dir, node_config=node_config, fetcher=fetcher, poll_seconds=poll_seconds, hub_node=hub_node, watcher=watcher,
-                     tailnet_domain=tailnet_domain, extra_check_hosts=check_hosts, prober=prober)
+                     tailnet_domain=tailnet_domain, extra_check_hosts=check_hosts, prober=prober, history_days=history_days,
+                     alerts=alerts, tailnet=tailnet, notifier=notifier)
     server = ThreadingHTTPServer((bind, port), OverviewHandler)
     server.app = app
     server.asset_root = Path(asset_root).resolve()
@@ -299,11 +302,25 @@ def main(argv=None):
     except (ConfigError, RegistryError) as error:
         print(f"labmon: {error}", file=sys.stderr)
         return 2
+    holder = {}
+
+    def monitored():
+        app = holder.get("app")
+        return {urlsplit(node.get("collector_url") or node["url"]).hostname for node in app.node_config} | \
+            {urlsplit(node["url"]).hostname.split(".")[0] for node in app.node_config} if app else set()
+    binary = tailscale_binary()
     server = make_server(bind, config.port, config.state_dir, node_config=node_config, hub_hostname=config.hub_hostname,
                          hub_node=config.hub_node, poll_seconds=config.poll_seconds, access=config.access,
                          config_path=config_path(args.config),
                          watcher=RegistryWatcher(config.registry, config.tailnet_domain, config.collector_port),
-                         tailnet_domain=config.tailnet_domain, check_hosts=config.check_hosts)
+                         tailnet_domain=config.tailnet_domain, check_hosts=config.check_hosts, history_days=config.history_days,
+                         alerts=config.alerts, tailnet=TailnetDevices(binary, monitored) if binary else None)
+    holder["app"] = server.app
+    if not config.access.enabled:
+        print("labmon: warning: no access policy, so anyone who can reach this port on your tailnet can change projects "
+              "and tasks. Add \"access\" to the config (see the README's security model).", file=sys.stderr, flush=True)
+    targets = len(config.alerts.targets)
+    print(f"Alerts {'on' if config.alerts.enabled else 'off'} ({targets} notification target{'s' if targets != 1 else ''})", flush=True)
     public = None
     if config.public_mcp:
         public = make_public_server(config.public_mcp.port, config.public_mcp.base_url, server.app.store, config_path(args.config))

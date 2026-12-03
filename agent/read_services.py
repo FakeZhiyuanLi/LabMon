@@ -35,6 +35,50 @@ TYPES = {"systemd": "unit", "docker": "container", "pm2": "app", "command": "com
 ABSOLUTE_RE = re.compile(r"^/[A-Za-z0-9_./-]{1,255}$")
 
 
+# Units every machine runs: not what a homelab owner wants on a dashboard.
+BASE_UNITS = re.compile(
+    r"^(systemd-|dbus|getty@|serial-getty@|user@|user-runtime-dir@|polkit|rtkit|udisks|upower|accounts-daemon|avahi|"
+    r"bluetooth|colord|cron|crond|irqbalance|ModemManager|NetworkManager|networkd-dispatcher|rsyslog|snapd|switcheroo|"
+    r"thermald|unattended-upgrades|wpa_supplicant|packagekit|power-profiles|fwupd|multipathd|chronyd|auditd|gdm|lightdm|"
+    r"cups|firewalld|kerneloops|atd|lvm2|mdmonitor|smartd|abrt|sssd|gssproxy|qemu-guest|fprintd|geoclue|gnome-|xdg-|"
+    r"pipewire|wireplumber|at-spi|dconf|evolution|tracker-|gvfs|obex|pulseaudio|dirmngr|gpg-agent|ssh-agent|keyboxd|"
+    r"p11-kit|plymouth|kmod|ldconfig|blk-availability|iscsid|open-iscsi|packagekit|rpc-|nfs-|udev|haveged|uuidd|"
+    r"labmon-agent|glances|xdg-|dbus-|app-|session-|org\.|tuned|low-memory-monitor|alsa-|switcheroo-|bolt|"
+    r"inputplumber|ubuntu-|apport|whoopsie|motd|landscape|cloud-|google-|walinuxagent|hv-|vmtoolsd|open-vm)",
+)
+
+
+def suggest(runner=subprocess.run):
+    """A draft service list from what is running now: systemd services (system and user), Docker containers, pm2 apps."""
+    entries = []
+    systemctl = find_command("systemctl")
+    for scope, extra in (("system", []), ("user", ["--user"])):
+        result = run([systemctl, *extra, "list-units", "--type=service", "--state=running", "--no-legend", "--plain", "--no-pager"], runner) if systemctl else None
+        for line in (result.stdout if result else "").splitlines():
+            unit = line.split()[0] if line.split() else ""
+            if UNIT_RE.fullmatch(unit) and unit.endswith(".service") and not BASE_UNITS.match(unit):
+                entry = {"type": "systemd", "unit": unit, "label": unit[: -len(".service")]}
+                if scope == "user":
+                    entry["scope"] = "user"
+                entries.append(entry)
+    docker = find_command("docker")
+    result = run([docker, "ps", "--format", "{{.Names}}"], runner) if docker else None
+    for name in (result.stdout if result and result.returncode == 0 else "").split():
+        if NAME_RE.fullmatch(name):
+            entries.append({"type": "docker", "container": name, "label": name})
+    pm2 = find_command("pm2")
+    result = run([pm2, "jlist"], runner) if pm2 else None
+    try:
+        apps = json.loads(result.stdout or "[]") if result and result.returncode == 0 else []
+    except ValueError:
+        apps = []
+    for app in apps if isinstance(apps, list) else []:
+        name = app.get("name") if isinstance(app, dict) else None
+        if isinstance(name, str) and NAME_RE.fullmatch(name):
+            entries.append({"type": "pm2", "app": name, "label": name})
+    return {"services": entries[:MAX_ENTRIES]}
+
+
 class ServicesConfigError(ValueError):
     pass
 
@@ -192,7 +236,12 @@ def render(rows, now=None):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--config", default=os.environ.get(CONFIG_ENV, str(DEFAULT_CONFIG)))
+    parser.add_argument("--suggest", action="store_true",
+                        help="print a draft services.json from what is running now, then exit (review it before use)")
     args = parser.parse_args(argv)
+    if args.suggest:
+        print(json.dumps(suggest(), indent=2))
+        return 0
     try:
         config = load_config(args.config)
     except ServicesConfigError as error:

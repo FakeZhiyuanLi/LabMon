@@ -11,8 +11,36 @@ on the hub:
 
 Every applied change becomes a version that you can roll back.
 
-Phase 1 covers the layout (pages, navigation, widgets) and the existing data
-(nodes, services, projects, tasks, notes). New data sources come later.
+The agent can also look things up without changing anything: node status,
+metric history, health checks, alerts and the tailnet's devices.
+
+## Try it in 10 minutes
+
+1. On the hub, print the setup for your agent and a few prompts:
+
+   ```sh
+   labmon mcp-config
+   ```
+
+2. Paste the command it shows, for example in Claude Code:
+
+   ```sh
+   claude mcp add --scope user labmon -- ssh hub.your-tailnet.ts.net labmon mcp
+   ```
+
+3. Start a new agent session and ask, one at a time:
+
+   - *"What is the state of my homelab right now? Anything I should look at?"*
+   - *"Why is the NAS slow? Check its CPU, memory and history for the last 6 hours."*
+   - *"Add a 7-day disk chart for the NAS to the home page and give me the preview link."*
+   - *"Which alerts fired this week, and are any still open?"*
+   - *"Create a project for the photo backup on the NAS with three starter tasks."*
+
+4. Open the preview link from the third prompt. If you like it, run the apply
+   command it gives you on the hub, or tell the agent to apply it (over SSH).
+
+No hub yet? `labmon demo` serves made-up nodes on `127.0.0.1:8190`; it is the
+same dashboard without the MCP tools.
 
 ## Where the agent runs
 
@@ -61,6 +89,17 @@ The tools are `describe`, `dashboard_get`, `dashboard_validate`,
 `dashboard_discard`, `dashboard_history`, `dashboard_rollback`,
 `dashboard_reset`, `projects_list`, `tasks_list`, `project_add`,
 `project_update`, `task_add`, `task_update`, `task_delete` and `note_add`.
+
+For diagnosis there are six read-only tools, which every role may use:
+
+| Tool | Returns |
+|---|---|
+| `nodes_status` | Every node: reachable or not, CPU, memory, disk, load, uptime, temperature, failed services, container counts |
+| `node_detail` | One node's metrics, services and containers in full |
+| `node_history` | A metric history: `1h`, `6h`, `24h` at poll resolution; `7d`, `30d`, `90d` as hourly averages |
+| `checks_status` | Each health check's latest result, uptime (24 h, 7 and 30 days) and certificate days left |
+| `alerts_list` | Alerts firing, waiting and recently resolved, with the rules in effect (never the notification targets' secrets) |
+| `tailnet_devices` | Every device on the tailnet: online, last seen, key expiry, tags, exit nodes |
 
 - Read-only tools are marked read-only. `dashboard_apply`, `dashboard_rollback`,
   `dashboard_reset` and `task_delete` are marked destructive, so clients that

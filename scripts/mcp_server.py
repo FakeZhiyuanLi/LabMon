@@ -34,7 +34,8 @@ INSTRUCTIONS = (
     "call describe and dashboard_get first, edit the current spec, call dashboard_propose with a short note, "
     "and give the user the preview URL. Over remote MCP the user applies it on the hub (`labmon dashboard apply ID`); "
     "over stdio on the hub, call dashboard_apply only after the user approves (or told you to apply directly). "
-    "If apply returns stale_proposal, get the current spec again and propose again. Use only widgets "
+    "If apply returns stale_proposal, get the current spec again and propose again. To diagnose, use nodes_status, "
+    "node_detail, node_history, checks_status and alerts_list; they only read. Use only widgets "
     "listed by describe; the spec is plain data and never contains HTML."
 )
 
@@ -89,6 +90,19 @@ TOOLS = [
     _tool("dashboard_rollback", "Roll back the dashboard", "Re-apply an older version as a new version. History is kept.",
           ops.dashboard_rollback, {"version": {"type": "integer", "minimum": 0}}, ["version"], REPLACE),
     _tool("dashboard_reset", "Reset the dashboard", "Return to the built-in default layout as a new version.", ops.dashboard_reset, annotations=REPLACE),
+    _tool("nodes_status", "Status of every node", "From the hub's last poll: reachable or not, CPU, memory, disk, load, "
+          "uptime, temperature, failed services and container counts. Start here when asked how the homelab is doing.", ops.nodes_status),
+    _tool("node_detail", "One node in detail", "Every metric, service and container (environment) the hub knows for one node.",
+          ops.node_detail, {"node_id": {"type": "string", "description": "Node id from nodes_status"}}, ["node_id"]),
+    _tool("node_history", "Metric history of a node", "CPU, memory, disk and network over a window (1h, 6h, 24h at poll "
+          "resolution; 7d, 30d, 90d as hourly averages). Use it to explain trends, e.g. why a node is slow.",
+          ops.node_history, {"node_id": {"type": "string"},
+                             "range": {"type": "string", "enum": ["1h", "6h", "24h", "7d", "30d", "90d"]}}, ["node_id"]),
+    _tool("checks_status", "Health checks", "Latest result of each health check with uptime over 24 hours, 7 and 30 days "
+          "and certificate days left.", ops.checks_status),
+    _tool("alerts_list", "Alerts", "Alerts firing now, waiting to fire, and recently resolved, with the rules in effect.", ops.alerts_list),
+    _tool("tailnet_devices", "Tailnet devices", "Every device on the tailnet: online, last seen, Tailscale key expiry, tags, "
+          "exit nodes, and whether LabMon monitors it.", ops.tailnet_list),
     _tool("projects_list", "List projects", "All projects with status, place, links and task progress.", ops.projects_list),
     _tool("tasks_list", "List tasks", "All tasks across projects.", ops.tasks_list),
     _tool("project_add", "Add a project", "Create a project. Fields: name (required), node, status, priority, description, owner, "

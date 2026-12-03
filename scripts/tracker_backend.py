@@ -24,11 +24,13 @@ from urllib.parse import urlsplit
 import uuid
 
 try:
+    from alerts import AlertConfig, AlertEngine, describe_targets
     from dashboard_store import DashboardError, DashboardStore
     from health_checks import CheckRunner, check_hosts, spec_checks
     from node_inventory import AMP_NAME as ENVIRONMENTS_AMP, mark_stale, parse_environments, with_kind
     from node_registry import is_monitored, load_registry
 except ImportError:  # pragma: no cover - imported as scripts.tracker_backend
+    from scripts.alerts import AlertConfig, AlertEngine, describe_targets
     from scripts.dashboard_store import DashboardError, DashboardStore
     from scripts.health_checks import CheckRunner, check_hosts, spec_checks
     from scripts.node_inventory import AMP_NAME as ENVIRONMENTS_AMP, mark_stale, parse_environments, with_kind
@@ -46,6 +48,11 @@ NODE_DEADLINE_SECONDS = 10
 MAX_RESPONSE = 2 * 1024 * 1024
 HISTORY_RETENTION_SECONDS = 86400
 HISTORY_MAX_POINTS = 6000
+DEFAULT_HISTORY_DAYS = 90  # hourly averages kept for long chart ranges
+HOUR = 3600
+RANGE_SECONDS = {"1h": 3600, "6h": 6 * 3600, "24h": 86400, "7d": 7 * 86400, "30d": 30 * 86400, "90d": 90 * 86400}
+MAX_CHART_POINTS = 720
+HISTORY_KEYS = ("cpuPercent", "memoryPercent", "diskPercent", "networkRxBytesPerSec", "networkTxBytesPerSec")
 PROJECT_STATUSES = {"planned", "active", "review", "blocked", "paused", "done"}
 TASK_STATUSES = {"todo", "in_progress", "review", "done"}
 PRIORITIES = {"low", "medium", "high", "urgent"}
@@ -217,7 +224,7 @@ def validate_fields(data, kind, creating=False, places=frozenset(NON_NODE_PLACES
     text_limits = {"name": 120, "description": 4000, "owner": 120, "nextAction": 500} if kind == "project" else {"title": 200, "description": 4000, "owner": 120, "projectId": 80}
     allowed = set(text_limits) | {"status", "priority", "dueDate", "revision"}
     if kind == "project":
-        allowed |= {"node", "progress", "links"}
+        allowed |= {"node", "progress", "links", "services"}
     if set(data) - allowed:
         raise APIError(400, "unknown_field", "Request contains unsupported fields")
     out = {field: bounded_text(data[field], field, limit, field in {"name", "title", "projectId"}) for field, limit in text_limits.items() if field in data}
@@ -241,12 +248,29 @@ def validate_fields(data, kind, creating=False, places=frozenset(NON_NODE_PLACES
         out["progress"] = p
     if "links" in data:
         out["links"] = checked_links(data["links"])
+    if "services" in data:
+        out["services"] = checked_services(data["services"], places)
     return out
+
+
+SERVICE_REF = re.compile(r"^([a-z][a-z0-9-]{0,62})/([^\x00-\x1f/][^\x00-\x1f]{0,119})$")
+
+
+def checked_services(value, places):
+    """Services a project depends on, as "node/service" references to registered nodes."""
+    if not isinstance(value, list) or len(value) > 20 or len(set(map(str, value))) != len(value):
+        raise APIError(400, "invalid_field", "services must be at most 20 distinct node/service references")
+    for ref in value:
+        match = SERVICE_REF.fullmatch(ref) if isinstance(ref, str) else None
+        if not match or match[1] not in places or match[1] in NON_NODE_PLACES:
+            raise APIError(400, "invalid_field", f"{ref!r} is not a node/service reference to a registered node")
+    return list(value)
 
 
 class TrackerStore:
     """Connections are per transaction so HTTP and collector threads are isolated."""
-    def __init__(self, state_dir, clock=time.time, node_ids=()):
+    def __init__(self, state_dir, clock=time.time, node_ids=(), history_days=DEFAULT_HISTORY_DAYS):
+        self.history_days = history_days
         self.state_dir = Path(state_dir).expanduser()
         self.state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.path = self.state_dir / "tracker.sqlite3"
@@ -261,6 +285,12 @@ class TrackerStore:
                 CREATE TABLE IF NOT EXISTS history (node TEXT NOT NULL, at REAL NOT NULL, document TEXT NOT NULL, PRIMARY KEY(node,at));
                 CREATE INDEX IF NOT EXISTS tasks_project_idx ON tasks(project_id);
                 CREATE INDEX IF NOT EXISTS history_time_idx ON history(at);
+                CREATE TABLE IF NOT EXISTS history_hourly (node TEXT NOT NULL, at REAL NOT NULL, document TEXT NOT NULL, PRIMARY KEY(node,at));
+                CREATE INDEX IF NOT EXISTS history_hourly_time_idx ON history_hourly(at);
+                CREATE TABLE IF NOT EXISTS node_latest (node TEXT PRIMARY KEY, at REAL NOT NULL, document TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS check_latest (url TEXT PRIMARY KEY, document TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS check_hourly (url TEXT NOT NULL, hour REAL NOT NULL, up INTEGER NOT NULL, total INTEGER NOT NULL,
+                    PRIMARY KEY(url,hour));
             """)
         os.chmod(self.path, 0o600)
 
@@ -303,8 +333,11 @@ class TrackerStore:
         with self.connection() as db:
             projects = [json.loads(row[0]) for row in db.execute("SELECT document FROM projects ORDER BY rowid")]
             tasks = [json.loads(row[0]) for row in db.execute("SELECT document FROM tasks")]
+        by_project = {}
+        for task in tasks:
+            by_project.setdefault(task["projectId"], []).append(task)
         for project in projects:
-            matches = [task for task in tasks if task["projectId"] == project["id"]]
+            matches = by_project.get(project["id"], [])
             done = sum(task["status"] == "done" for task in matches)
             project["taskCount"] = len(matches)
             project["completedTaskCount"] = done
@@ -319,15 +352,16 @@ class TrackerStore:
         with self.connection() as db:
             return [{"id": str(row[0]), "projectId": row[1], "kind": row[2], "text": row[3], "createdAt": row[4]} for row in db.execute("SELECT id,project_id,kind,text,created_at FROM activity ORDER BY id DESC LIMIT ?", (min(max(limit, 1), 500),))]
 
-    def create_project(self, data):
+    def create_project(self, data, author=None):
         fields = validate_fields(data, "project", True, self.places)
         project = self._project(fields)
         with self.connection(True) as db:
             db.execute("INSERT INTO projects VALUES (?,?)", (project["id"], json.dumps(project)))
-            self._activity(db, project["id"], "project", "Created project: " + project["name"])
+            text = "Created project: " + project["name"] + _by(author) + _link_changes([], project.get("links", []))
+            self._activity(db, project["id"], "project", text)
         return project
 
-    def update(self, kind, ident, data):
+    def update(self, kind, ident, data, author=None):
         fields = validate_fields(data, kind, places=self.places)
         revision = data.get("revision")
         if type(revision) is not int or revision < 1:
@@ -345,7 +379,10 @@ class TrackerStore:
             else:
                 db.execute("UPDATE tasks SET document=?,project_id=? WHERE id=?", (json.dumps(updated), updated["projectId"], ident))
             label = updated["name"] if kind == "project" else updated["title"]
-            self._activity(db, updated["id"] if kind == "project" else updated["projectId"], kind, "Updated " + kind + ": " + label)
+            # Record who changed what, and every link that was added or removed: a link swapped for a
+            # look-alike by a misled agent should be visible in the activity feed.
+            changes = _link_changes(current.get("links", []), updated.get("links", [])) if kind == "project" else ""
+            self._activity(db, updated["id"] if kind == "project" else updated["projectId"], kind, "Updated " + kind + ": " + label + _by(author) + changes)
         return updated
 
     def create_task(self, data):
@@ -380,37 +417,116 @@ class TrackerStore:
     def save_history(self, node, metrics, timestamp):
         self.save_history_many([(node, metrics, timestamp)])
 
-    def save_history_many(self, samples):
-        """Store one poll's points for every node in one transaction, then prune."""
-        if not samples:
+    def save_history_many(self, samples, latest=()):
+        """Store one poll in one transaction: every node's point and its latest snapshot.
+
+        Also prunes the 24-hour table, rolls finished hours into hourly averages
+        for the long ranges, and drops hourly rows older than ``history_days``.
+        """
+        if not samples and not latest:
             return
         rows = []
         for node, metrics, timestamp in samples:
-            point = {key: metrics.get(key) for key in ("cpuPercent", "memoryPercent", "diskPercent", "networkRxBytesPerSec", "networkTxBytesPerSec")}
+            point = {key: metrics.get(key) for key in HISTORY_KEYS}
             point["at"] = iso(timestamp)
             rows.append((node, timestamp, json.dumps(point)))
-        newest = max(timestamp for _, _, timestamp in samples)
+        newest = max([timestamp for _, _, timestamp in samples] + [at for _, at, _ in latest])
         with self.connection(True) as db:
             db.executemany("INSERT OR REPLACE INTO history VALUES (?,?,?)", rows)
+            db.executemany("INSERT OR REPLACE INTO node_latest VALUES (?,?,?)",
+                           [(node, at, json.dumps(document)) for node, at, document in latest])
             db.execute("DELETE FROM history WHERE at < ?", (newest - HISTORY_RETENTION_SECONDS,))
-            # The point cap only matters with polls faster than retention / cap. Find the oldest point
-            # to keep through the (node, at) key and delete below it, instead of a NOT IN scan.
+            db.execute("DELETE FROM history_hourly WHERE at < ?", (newest - self.history_days * 86400,))
             for node in {node for node, _, _ in samples}:
+                # The point cap only matters with polls faster than retention / cap. Find the oldest point
+                # to keep through the (node, at) key and delete below it, instead of a NOT IN scan.
                 cutoff = db.execute("SELECT at FROM history WHERE node=? ORDER BY at DESC LIMIT 1 OFFSET ?", (node, HISTORY_MAX_POINTS - 1)).fetchone()
                 if cutoff:
                     db.execute("DELETE FROM history WHERE node=? AND at < ?", (node, cutoff[0]))
+                self._roll_up(db, node, newest)
+
+    @staticmethod
+    def _roll_up(db, node, now):
+        """Average each finished hour of raw points into history_hourly (at most the last day's hours)."""
+        this_hour = math.floor(now / HOUR) * HOUR
+        last = db.execute("SELECT MAX(at) FROM history_hourly WHERE node=?", (node,)).fetchone()[0]
+        start = last + HOUR if last is not None else None
+        if start is None:
+            first = db.execute("SELECT MIN(at) FROM history WHERE node=?", (node,)).fetchone()[0]
+            start = math.floor(first / HOUR) * HOUR if first is not None else this_hour
+        start = max(start, this_hour - 25 * HOUR)
+        for hour in range(int(start), int(this_hour), HOUR):
+            points = [json.loads(row[0]) for row in db.execute("SELECT document FROM history WHERE node=? AND at>=? AND at<?", (node, hour, hour + HOUR))]
+            if not points:
+                continue
+            average = {"at": iso(hour)}
+            for key in HISTORY_KEYS:
+                values = [p[key] for p in points if isinstance(p.get(key), (int, float))]
+                average[key] = round(sum(values) / len(values), 2) if values else None
+            db.execute("INSERT OR REPLACE INTO history_hourly VALUES (?,?,?)", (node, hour, json.dumps(average)))
 
     def history(self, node, range_name):
-        if node not in self.node_ids or range_name not in {"1h", "6h", "24h"}:
-            raise APIError(400, "invalid_range", "Choose a known node and range 1h, 6h or 24h")
-        hours = int(range_name[:-1])
+        if node not in self.node_ids or range_name not in RANGE_SECONDS:
+            raise APIError(400, "invalid_range", "Choose a known node and range " + ", ".join(RANGE_SECONDS))
+        span = RANGE_SECONDS[range_name]
+        table = "history" if span <= HISTORY_RETENTION_SECONDS else "history_hourly"
+        since = self.clock() - span
         with self.connection() as db:
-            rows = [json.loads(row[0]) for row in db.execute("SELECT document FROM history WHERE node=? AND at>=? ORDER BY at", (node, self.clock() - hours * 3600))]
-        step = max(1, math.ceil(len(rows) / 719))
-        points = rows[::step]
-        if rows and points[-1] != rows[-1]:
-            points.append(rows[-1])
-        return {"node": node, "range": range_name, "points": points, "retentionHours": HISTORY_RETENTION_SECONDS // 3600}
+            count = db.execute(f"SELECT COUNT(*) FROM {table} WHERE node=? AND at>=?", (node, since)).fetchone()[0]
+            if count <= MAX_CHART_POINTS:
+                query, params = f"SELECT document FROM {table} WHERE node=? AND at>=? ORDER BY at", (node, since)
+            else:
+                # One point per time bucket, chosen in SQL: only about MAX_CHART_POINTS rows are decoded.
+                query = f"SELECT document, MAX(at) AS last FROM {table} WHERE node=? AND at>=? GROUP BY CAST(at / ? AS INTEGER) ORDER BY last"
+                params = (node, since, span / MAX_CHART_POINTS)
+            points = [json.loads(row[0]) for row in db.execute(query, params)]
+        return {"node": node, "range": range_name, "points": points, "retentionHours": HISTORY_RETENTION_SECONDS // 3600,
+                "retentionDays": self.history_days, "hourly": table == "history_hourly"}
+
+    def latest(self):
+        """The last stored snapshot of every registered node (written by the hub each poll)."""
+        with self.connection() as db:
+            rows = db.execute("SELECT node, at, document FROM node_latest").fetchall()
+        return {node: {**json.loads(document), "storedAt": iso(at)} for node, at, document in rows if node in self.node_ids}
+
+    # ---- health check results --------------------------------------------------
+
+    def record_checks(self, results, now):
+        """Keep the latest result of each check and count up/total per hour for uptime."""
+        hour = math.floor(now / HOUR) * HOUR
+        counted = [(url, hour, int(r["status"] == "up")) for url, r in results.items() if r.get("status") in {"up", "down"}]
+        with self.connection(True) as db:
+            db.execute("DELETE FROM check_latest")
+            db.executemany("INSERT INTO check_latest VALUES (?,?)", [(url, json.dumps(r)) for url, r in results.items()])
+            db.executemany("INSERT INTO check_hourly VALUES (?,?,?,1) ON CONFLICT(url,hour) DO UPDATE SET up=up+excluded.up, total=total+1",
+                           counted)
+            db.execute("DELETE FROM check_hourly WHERE hour < ?", (now - self.history_days * 86400,))
+
+    def check_uptime(self, now=None):
+        """{url: {"24h": percent, "7d": percent, "30d": percent}} from the hourly counts."""
+        now = self.clock() if now is None else now
+        result = {}
+        with self.connection() as db:
+            for window, seconds in (("24h", 86400), ("7d", 7 * 86400), ("30d", 30 * 86400)):
+                for url, up, total in db.execute("SELECT url, SUM(up), SUM(total) FROM check_hourly WHERE hour >= ? GROUP BY url",
+                                                 (math.floor((now - seconds) / HOUR) * HOUR,)):
+                    result.setdefault(url, {})[window] = round(up * 100 / total, 2) if total else None
+        return result
+
+    def latest_checks(self):
+        with self.connection() as db:
+            return {url: json.loads(document) for url, document in db.execute("SELECT url, document FROM check_latest")}
+
+
+def _by(author):
+    return f" (by {clean_text(author, 120)})" if author else ""
+
+
+def _link_changes(old, new):
+    before, after = {link["url"] for link in old}, {link["url"] for link in new}
+    added, removed = sorted(after - before), sorted(before - after)
+    parts = [f"added link {url[:120]}" for url in added] + [f"removed link {url[:120]}" for url in removed]
+    return ("; " + "; ".join(parts)) if parts else ""
 
 
 class CollectorUnreachable(OSError):
@@ -639,7 +755,9 @@ class ClusterCollector:
             return
         with concurrent.futures.ThreadPoolExecutor(max_workers=len(self.node_config), thread_name_prefix="cluster-node") as executor:
             points = list(executor.map(self._collect, self.node_config))
-        self.store.save_history_many(points)
+        # The snapshot is stored too, so `labmon` and MCP tools can read live state without the hub's memory.
+        latest = [(node["id"], self.clock(), node) for node in self.snapshot()]
+        self.store.save_history_many(points, latest)
 
     def _run(self):
         while not self.stop_event.is_set():
@@ -689,12 +807,19 @@ class ClusterCollector:
 
 class TrackerApp:
     def __init__(self, state_dir, node_config=(), fetcher=None, clock=time.time, poll_seconds=POLL_SECONDS, hub_node=None, watcher=None,
-                 tailnet_domain="", extra_check_hosts=(), prober=None):
+                 tailnet_domain="", extra_check_hosts=(), prober=None, history_days=DEFAULT_HISTORY_DAYS,
+                 alerts=None, tailnet=None, notifier=None):
         self.clock = clock
         self.poll_seconds = poll_seconds
         self.node_config = tuple(node_config)
         self.collector_source = hub_node or "hub"
-        self.store = TrackerStore(state_dir, clock, node_ids=(node["id"] for node in self.node_config))
+        self.store = TrackerStore(state_dir, clock, node_ids=(node["id"] for node in self.node_config), history_days=history_days)
+        self.uptime = {}
+        self.after_poll = []  # extra steps after checks, e.g. alerts
+        self.tailnet = tailnet  # TailnetDevices, or None when tailscale is not available
+        self.alert_config = alerts or AlertConfig()
+        self.alerts = AlertEngine(self.alert_config, self.store, notifier, hub=self.collector_source)
+        self.after_poll.append(self.run_alerts)
         self.dashboard = DashboardStore(self.store)
         self.default_fetcher = fetcher is None
         fetcher = fetcher or functools.partial(fetch_glances, node_config=self.node_config)
@@ -709,8 +834,27 @@ class TrackerApp:
         return check_hosts(self.node_config, self.tailnet_domain, self.extra_check_hosts)
 
     def run_checks(self):
-        """Probe the live layout's http-check targets (called after each poll)."""
-        return self.checks.run(spec_checks(self.dashboard.current()["spec"]))
+        """Probe the live layout's check targets, then run the other after-poll steps (called after each poll)."""
+        results = self.checks.run(spec_checks(self.dashboard.current()["spec"]))
+        now = self.clock()
+        self.store.record_checks(results, now)
+        self.uptime = self.store.check_uptime(now)
+        for step in self.after_poll:
+            try:
+                step()
+            except Exception as error:  # one failing step must not stop collection
+                print(f"labmon: {getattr(step, '__name__', 'after-poll step')} failed: {type(error).__name__}", file=sys.stderr, flush=True)
+        return results
+
+    def run_alerts(self):
+        devices = self.tailnet.devices() if self.tailnet else []
+        return self.alerts.step(self.collector.snapshot(), self.checks_view(), devices, self.clock())
+
+    def alerts_view(self):
+        return {"enabled": self.alert_config.enabled, "targets": describe_targets(self.alert_config), **self.alerts.store.listing()}
+
+    def checks_view(self):
+        return {url: {**result, "uptime": self.uptime.get(url, {})} for url, result in self.checks.results().items()}
 
     def reload_nodes(self):
         """Apply a changed registry (called by the collector before each poll)."""
@@ -737,7 +881,9 @@ class TrackerApp:
             "sources": [{"node": node["id"], "url": node["source"]["url"], "status": node["status"], "checkedAt": node["checkedAt"], "lastSuccess": node["lastSuccess"], "servicesCheckedAt": node.get("servicesCheckedAt")} for node in nodes],
             "pollSeconds": self.poll_seconds, "staleAfterSeconds": STALE_SECONDS,
             "dashboard": self.dashboard.current(),
-            "checks": self.checks.results(),
+            "checks": self.checks_view(),
+            "alerts": self.alerts.store.listing(limit=10),
+            "tailnet": self.tailnet.view(refresh=False) if self.tailnet else None,
         }
 
     def dashboard_view(self, query):
@@ -751,7 +897,7 @@ class TrackerApp:
         except DashboardError as error:
             raise APIError(error.status, error.code, error.message)
 
-    def route(self, method, path, query, body=None):
+    def route(self, method, path, query, body=None, author=None):
         if method == "GET":
             if path == "/api/overview":
                 return 200, self.overview()
@@ -765,9 +911,15 @@ class TrackerApp:
                 return 200, self.dashboard_view(query)
             if path == "/api/history":
                 return 200, self.store.history(query.get("node", [""])[0], query.get("range", ["1h"])[0])
+            if path == "/api/alerts":
+                return 200, self.alerts_view()
+            if path == "/api/tailnet":
+                if not self.tailnet:
+                    raise APIError(404, "tailnet_unavailable", "The tailscale command was not found on the hub")
+                return 200, self.tailnet.view(refresh=False)
         if method == "POST":
             if path == "/api/projects":
-                return 201, {"project": self.store.create_project(body)}
+                return 201, {"project": self.store.create_project(body, author=author)}
             if path == "/api/tasks":
                 return 201, {"task": self.store.create_task(body)}
             if path == "/api/notes":
@@ -775,7 +927,7 @@ class TrackerApp:
         match = re.fullmatch(r"/api/(projects|tasks)/([a-zA-Z0-9_-]{1,80})", path)
         if match and method == "PATCH":
             kind = "project" if match[1] == "projects" else "task"
-            return 200, {kind: self.store.update(kind, match[2], body)}
+            return 200, {kind: self.store.update(kind, match[2], body, author=author)}
         if match and match[1] == "tasks" and method == "DELETE":
             try:
                 revision = int(query.get("revision", [""])[0])

@@ -1,0 +1,152 @@
+# Running LabMon
+
+How to set up alerts, upgrade, back up, restore and remove LabMon, and where
+to look when something is wrong. Commands run on the hub unless a step says
+otherwise.
+
+## Alerts and notifications
+
+Alerts are on by default. After every poll the hub checks these rules:
+
+| Rule | Default | Fires when |
+|---|---|---|
+| `node_offline_minutes` | 5 | a node has not reported for this many minutes |
+| `disk_percent` | 90 | a node's root disk is at least this full (for 2 minutes) |
+| `memory_percent` | off | memory use is at least this high (for 2 minutes) |
+| `service_failed` | on | a listed service has failed or is missing (for 1 minute) |
+| `check_down_minutes` | 2 | a health check has been down this long |
+| `tls_expiry_days` | 14 | an HTTPS or `tls://` certificate expires within this many days |
+| `key_expiry_days` | 14 | a tailnet device's Tailscale key expires within this many days |
+
+Firing and resolved alerts appear in the activity feed, in `labmon alerts
+list`, in the `alert-list` widget and in the `alerts_list` MCP tool. To be
+told on your phone, add notification targets to the hub config:
+
+```json
+"alerts": {
+  "rules": {"disk_percent": 85, "memory_percent": 95},
+  "repeat_hours": 12,
+  "notify": [
+    {"type": "ntfy", "url": "https://ntfy.sh/pick-a-long-random-topic"},
+    {"type": "webhook", "url": "https://example.com/labmon-hook"},
+    {"type": "telegram", "bot_token": "123456:ABC...", "chat_id": "123456789"}
+  ]
+}
+```
+
+- **ntfy** sends a push notification (install the ntfy app and subscribe to
+  the topic). Anyone who knows a public ntfy.sh topic can read it, so use a
+  long random name, your own ntfy server, or `"token"` for an access token.
+- **webhook** POSTs JSON: `title`, `status` (`firing` or `resolved`),
+  `severity`, `text`, `key`, `at` and `hub`.
+- **telegram** sends a message from your bot to a chat.
+
+A rule set to `null` is off; `"enabled": false` turns alerts off. With
+`repeat_hours` above 0 a firing alert is sent again at that interval.
+Restart the hub after changing the config, then check every target:
+
+```sh
+labmon alerts test
+```
+
+The config now holds secrets (topic URLs, bot tokens). Keep it at mode 0600.
+LabMon never logs targets or shows them in the dashboard.
+
+## Upgrade
+
+Each release is a folder; `current` points at the one that runs, so you can go
+back at once.
+
+```sh
+cd ~/LabMon && git pull                      # or check out a release tag
+python3 -m unittest discover -s tests        # optional: run the tests
+```
+
+If you installed from a git checkout with `deploy/install-hub.sh`, restart the
+hub to load the new code:
+
+```sh
+systemctl --user restart labmon-hub          # Linux
+launchctl kickstart -k gui/$(id -u)/local.labmon.hub   # macOS
+```
+
+To keep the previous version ready for a rollback, unpack each version into
+its own folder and switch a symlink instead:
+
+```sh
+git -C ~/LabMon archive --prefix=labmon-$(git -C ~/LabMon rev-parse --short HEAD)/ HEAD \
+  | tar -x -C ~/.local/share/labmon/releases
+ln -sfn releases/labmon-<rev> ~/.local/share/labmon/current.new && mv -T ~/.local/share/labmon/current.new ~/.local/share/labmon/current
+systemctl --user restart labmon-hub
+```
+
+The database upgrades itself: new tables are added on start, and nothing is
+removed. Back up first anyway.
+
+Node agents rarely need an upgrade. To pick up a newer agent, build a new
+bundle for the node (`scripts/node_enroll.py bundle <id> ...`) and run
+`python3 prepare_node.py install` there; its service list is kept.
+
+## Back up and restore
+
+```sh
+labmon backup                         # ~/labmon-backup-<time>.tar.gz, mode 0600
+labmon backup --output /mnt/nas/labmon.tar.gz
+labmon export > labmon-export.json    # projects, tasks, notes, layouts as JSON
+```
+
+A backup holds a consistent copy of the database (safe while the hub runs),
+the config and the node registry. It includes notification secrets, so store
+it privately. Metric history older than the backup is kept in it too.
+
+To restore on the same or a new hub:
+
+```sh
+systemctl --user stop labmon-hub
+tar -xzf labmon-backup-<time>.tar.gz
+cp labmon-backup-<time>/tracker.sqlite3 ~/.local/state/labmon/tracker.sqlite3
+cp labmon-backup-<time>/config.json ~/.config/labmon/config.json
+cp labmon-backup-<time>/nodes.json ~/.config/labmon/nodes.json
+chmod 600 ~/.local/state/labmon/tracker.sqlite3 ~/.config/labmon/*.json
+systemctl --user start labmon-hub
+```
+
+On a new machine, also change `hub_node` in the config if the hub's Tailscale
+name changed, and give the new hub's address access to the nodes' collector
+port in your Tailscale ACLs.
+
+## Uninstall
+
+On the hub:
+
+```sh
+systemctl --user disable --now labmon-hub && rm ~/.config/systemd/user/labmon-hub.service   # Linux
+launchctl bootout gui/$(id -u)/local.labmon.hub && rm ~/Library/LaunchAgents/local.labmon.hub.plist   # macOS
+rm ~/.local/bin/labmon
+```
+
+Then remove `~/.config/labmon` and `~/.local/state/labmon` when you no longer
+need the data (take a backup first).
+
+On each node:
+
+```sh
+systemctl --user disable --now labmon-agent && rm ~/.config/systemd/user/labmon-agent.service   # Linux
+launchctl bootout gui/$(id -u)/local.labmon.agent && rm ~/Library/LaunchAgents/local.labmon.agent.plist   # macOS
+python3 prepare_node.py remove-key   # from the node's bundle, or delete the hub's line in ~/.ssh/authorized_keys
+rm -r ~/.local/share/labmon-agent ~/.config/labmon-agent ~/.local/state/labmon-agent
+```
+
+Retire the node in the registry first (`scripts/node_registry.py retire <id>
+--apply`) so the hub stops polling it.
+
+## When something is wrong
+
+| What you see | Look at |
+|---|---|
+| The hub does not start | `journalctl --user -u labmon-hub -n 50` (Linux) or `~/Library/Logs/labmon-hub.log` (macOS). Config errors name the key. |
+| A node is "not reporting" | `labmon node <id>` shows the last error: `timeout` or `unreachable` means the hub cannot reach the collector port (Tailscale ACLs, or the agent is stopped: `systemctl --user status labmon-agent` on the node). |
+| A node's services say "Unknown" | The service list is older than 90 seconds. Run `python3 ~/.local/share/labmon-agent/read_services.py` on the node to see the reader's output. |
+| A health check says "Not allowed" | The host is neither a registered node nor in `check_hosts` in the hub config. |
+| No alerts arrive | `labmon alerts test` reports each target's result. |
+| "Open to your whole tailnet" in the header | The hub has no access policy; see the README's security model. |

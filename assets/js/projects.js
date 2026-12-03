@@ -2,6 +2,7 @@
 
 import { esc, label, ago, shortDate, isOverdue, isNum } from "./format.js";
 import { dot, projectPill, linkButtons, placeChip, empty, sectionHead, NON_NODE_LABELS } from "./ui.js";
+import { serviceLevel, serviceText } from "./health.js";
 import { collapseRepeats, repeatBadge } from "./activity.js";
 
 const GROUPS = [
@@ -105,6 +106,21 @@ function history(project, activity) {
   return `<section class="panel">${sectionHead("Notes & history", { action })}${body}</section>`;
 }
 
+// The services a project depends on, with their live state from the nodes.
+function linkedServices(p, nodes) {
+  if (!(p.services || []).length) return "";
+  const rows = p.services.map((ref) => {
+    const [nodeId, ...rest] = ref.split("/");
+    const name = rest.join("/");
+    const node = nodes.find((n) => n.id === nodeId);
+    const s = node && (node.services || []).find((x) => x.name === name);
+    const level = !node || !s ? "unknown" : node.status === "offline" ? "problem" : serviceLevel(s);
+    const state = !node ? "Node not found" : !s ? "Not in the node's service list" : node.status === "offline" ? "Node unreachable" : serviceText(s);
+    return `<li class="svc-row level-${level}">${dot(level)}<span class="svc-name">${esc(name)}<small>${esc(node?.name || nodeId)}</small></span><span class="svc-state">${esc(state)}</span></li>`;
+  });
+  return `<h3 class="sub-head">Depends on</h3><ul class="svc-rows linked-services">${rows.join("")}</ul>`;
+}
+
 export function renderProjectDetail(data, id) {
   const p = (data.projects || []).find((x) => x.id === id);
   if (!p) return `<a class="back" href="#projects">← Projects</a>` + empty("Project not found", "It may have been removed.");
@@ -123,7 +139,9 @@ export function renderProjectDetail(data, id) {
     (p.nextAction ? `<div class="callout callout-info"><strong>Next:</strong> ${esc(p.nextAction)}</div>` : "") +
     `<div class="split split-wide"><section class="panel">${sectionHead("About")}` +
     (p.description ? `<p class="prose">${esc(p.description)}</p>` : empty("No description", "", `<button class="btn small" type="button" data-action="edit-project" data-id="${esc(p.id)}">Add one</button>`)) +
-    `<dl class="facts">${facts.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl></section>` +
+    `<dl class="facts">${facts.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>` +
+    linkedServices(p, data.nodes || []) +
+    `</section>` +
     `<div>${taskList(p, data.tasks || [])}${history(p, data.activity || [])}</div></div>`
   );
 }

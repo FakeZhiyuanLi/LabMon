@@ -12,7 +12,7 @@ All of it goes in your own home directory. It needs no root access.
 | The hub operator's **public** SSH key, restricted to `cat` of the manifest (`restrict,command=...`) | `~/.ssh/authorized_keys` | so the hub can read the evidence manifest, and nothing else; remove the line after enrollment if you like |
 | Glances (pinned version) in a venv | `~/.local/share/labmon-agent/venv` | CPU, memory, disk and network readings |
 | `read_services.py` | `~/.local/share/labmon-agent/` | reports the services you list |
-| Service list | `~/.config/labmon-agent/services.json` | which services the hub may see; kept if it already exists |
+| Service list | `~/.config/labmon-agent/services.json` | which services the hub may see; on first install it lists what is running now (review it); kept if it already exists |
 | Background service | systemd user unit `labmon-agent.service` (Linux) or LaunchAgent `local.labmon.agent` (macOS) | keeps Glances running |
 
 Glances listens **only on this machine's Tailscale IPv4 address**. Its web UI,
@@ -42,7 +42,29 @@ Tell the hub operator when the steps are done. The operator then runs
 `node_enroll.py enroll <id>`, which compares your manifest against what the
 hub observes and asks the operator to approve.
 
+Before you run anything, check that the bundle is the one the operator built:
+`node_enroll.py bundle` prints the archive's SHA-256, and `shasum -a 256
+onboard-<id>.tar.gz` here must show the same value. Inside the bundle,
+`prepare_node.py` checks every payload file against `enrollment.json`.
+
+After the operator has approved the node, the hub never needs SSH again. You
+can take its key away, or (on a node prepared by an older agent, whose key line
+has no restrictions) limit it to reading the manifest:
+
+```sh
+python3 prepare_node.py remove-key     # delete the hub's key line
+python3 prepare_node.py restrict-key   # or keep it, allowed only to read the manifest
+```
+
 ## Choosing which services appear
+
+On first install the list is filled with what is running now: systemd services
+(system and user, without the ones every machine runs), Docker containers and
+pm2 apps. To see that suggestion again, for example after you add a service:
+
+```sh
+python3 ~/.local/share/labmon-agent/read_services.py --suggest
+```
 
 Edit `~/.config/labmon-agent/services.json`. Only the entries in this file are
 reported:

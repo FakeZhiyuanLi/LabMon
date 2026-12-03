@@ -10,10 +10,12 @@ import { renderProjectList, renderProjectDetail, defaultProjectFilters } from ".
 import { renderTasks, defaultTaskFilters } from "./tasks.js";
 import { renderActivity, defaultActivityFilters } from "./activity.js";
 import { renderServices, defaultServiceFilters, failedServiceCount } from "./services.js";
+import { renderTailnet } from "./tailnet.js";
 import { createEditor } from "./editor.js";
 
 const POLL_SECONDS = 15;
-const HISTORY_MAX_AGE_MS = 30000;
+// Longer windows change slowly, so their history is fetched less often.
+const HISTORY_MAX_AGE_MS = { "1h": 30000, "6h": 60000, "24h": 120000, "7d": 600000, "30d": 1800000, "90d": 3600000 };
 
 const state = {
   data: null,
@@ -28,6 +30,7 @@ const state = {
   history: new Map(), // "node|range" -> { at, points }
   filters: { projects: defaultProjectFilters(), tasks: defaultTaskFilters(), activity: defaultActivityFilters(), services: defaultServiceFilters() },
   pendingRender: false,
+  lastHTML: "",
 };
 
 let toastTimer = null;
@@ -63,6 +66,7 @@ function viewHTML() {
   if (route.view === "services") return renderServices(data, filters.services);
   if (route.view === "tasks") return renderTasks(data, filters.tasks);
   if (route.view === "activity") return renderActivity(data, filters.activity);
+  if (route.view === "tailnet") return renderTailnet(data);
   const page = pageOf(state.dashboard.spec, route.view);
   return page ? renderPage(page, data, { history: historyPoints }) : "";
 }
@@ -71,7 +75,12 @@ function render() {
   const root = $("#view");
   const active = document.activeElement;
   const keep = active && root.contains(active) && active.id ? { id: active.id, start: active.selectionStart, end: active.selectionEnd } : null;
-  root.innerHTML = previewBanner(state.preview) + viewHTML();
+  const html = previewBanner(state.preview) + viewHTML();
+  // Most polls change nothing on pages without live numbers: leave the DOM (and scroll, selection) alone.
+  if (html !== state.lastHTML || !root.firstChild) {
+    root.innerHTML = html;
+    state.lastHTML = html;
+  }
   if (keep) {
     const el = document.getElementById(keep.id);
     if (el) {
@@ -130,6 +139,14 @@ function renderViewer(viewer) {
   const el = $("#viewer");
   const readOnly = Boolean(viewer?.identified) && viewer.role !== "write";
   document.body.classList.toggle("is-readonly", readOnly);
+  el.classList.toggle("is-open", Boolean(viewer) && !viewer.identified);
+  if (viewer && !viewer.identified) {
+    // No access policy: say so, since anyone on the tailnet can change projects and tasks.
+    el.hidden = false;
+    el.textContent = "Open to your whole tailnet";
+    el.title = "This hub has no access policy, so any device that can reach it can edit. Add \"access\" to the hub config.";
+    return;
+  }
   el.hidden = !viewer?.identified;
   if (el.hidden) return;
   el.textContent = `${viewer.name || viewer.login || "Unknown"} · ${viewer.role || "no access"}`;
@@ -178,7 +195,7 @@ async function loadHistory() {
   const view = state.route.view;
   const due = historyWanted().filter(([node, range]) => {
     const cached = state.history.get(node + "|" + range);
-    return !cached || Date.now() - cached.at >= HISTORY_MAX_AGE_MS;
+    return !cached || Date.now() - cached.at >= (HISTORY_MAX_AGE_MS[range] || 30000);
   });
   if (!due.length) return;
   await Promise.all(

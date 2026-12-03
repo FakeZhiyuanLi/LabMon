@@ -79,6 +79,17 @@ export function attentionItems(data) {
     if (result.status === "down") items.push({ level: "problem", check: url, text: `Health check failed: ${hostOf(url)}`, detail: result.error || "" });
     if (result.status === "blocked") items.push({ level: "warn", check: url, text: `Health check not allowed: ${hostOf(url)}`, detail: "Add the host to check_hosts or register it" });
   }
+  const services = new Map();
+  for (const node of data.nodes || []) for (const s of node.services || []) services.set(`${node.id}/${s.name}`, { node, s });
+  for (const project of data.projects || []) {
+    if (project.status === "done") continue;
+    for (const ref of project.services || []) {
+      const found = services.get(ref);
+      if (found && (serviceLevel(found.s) === "problem" || found.node.status === "offline")) {
+        items.push({ level: "problem", project: project.id, text: `${project.name} is affected: ${ref.split("/").slice(1).join("/")} on ${found.node.name || found.node.id} is down` });
+      }
+    }
+  }
   for (const project of data.projects || []) {
     if (project.status === "blocked") {
       items.push({ level: "warn", project: project.id, text: `${project.name} is blocked`, detail: project.nextAction || "" });

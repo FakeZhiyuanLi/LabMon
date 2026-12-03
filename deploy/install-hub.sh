@@ -19,8 +19,11 @@ umask 077
 mkdir -p "$CONFIG_DIR" "$STATE_DIR"
 fresh_config=0
 if [ ! -e "$CONFIG_DIR/config.json" ]; then
-  cp "$LABMON_DIR/config/labmon.example.json" "$CONFIG_DIR/config.json"
-  fresh_config=1
+  # Fill the config from `tailscale status`; fall back to the example when that is not possible.
+  if ! "$PYTHON" "$LABMON_DIR/scripts/labmon_config.py" init "$CONFIG_DIR/config.json"; then
+    cp "$LABMON_DIR/config/labmon.example.json" "$CONFIG_DIR/config.json"
+    fresh_config=1
+  fi
 fi
 [ -e "$CONFIG_DIR/nodes.json" ] || cp "$LABMON_DIR/config/nodes.example.json" "$CONFIG_DIR/nodes.json"
 
@@ -71,4 +74,6 @@ if [ "$fresh_config" -eq 1 ]; then
   echo "Created $CONFIG_DIR/config.json from the example."
   echo "Edit tailnet_domain, hub_node and node_user, then start the hub:"
   echo "  $start"
+else
+  echo "Next: add a node with scripts/node_enroll.py (see the README), or try 'labmon demo' first."
 fi

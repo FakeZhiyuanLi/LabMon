@@ -8,6 +8,7 @@ import { attentionItems, nodeLevel, NODE_TEXT, serviceCounts, serviceLevel, serv
 import { dot, pill, meter, sparkline, empty, sectionHead, linkButtons, placeChip, projectPill, NO_NODES_HINT, environmentRow, sortEnvironments, envLevel } from "./ui.js";
 import { collapseRepeats, repeatBadge } from "./activity.js";
 import { clusterTotals, totalsStrip, nodeTable } from "./nodes.js";
+import { deviceTable, keyState } from "./tailnet.js";
 
 const PROJECT_ORDER = { active: 0, review: 1, blocked: 2, planned: 3, paused: 4, done: 5 };
 const PRIORITY_ORDER = { urgent: 0, high: 1, medium: 2, low: 3 };
@@ -19,7 +20,7 @@ export const METRICS = {
   networkRxBytesPerSec: { text: "Network in", percent: false },
   networkTxBytesPerSec: { text: "Network out", percent: false },
 };
-const RANGE_TEXT = { "1h": "last hour", "6h": "last 6 hours", "24h": "last 24 hours" };
+const RANGE_TEXT = { "1h": "last hour", "6h": "last 6 hours", "24h": "last 24 hours", "7d": "last 7 days, hourly", "30d": "last 30 days, hourly", "90d": "last 90 days, hourly" };
 
 const panel = (title, body, opts = {}) => `<section class="panel">${title ? sectionHead(title, opts) : ""}${body}</section>`;
 const pickNodes = (data, ids) => (data.nodes || []).filter((n) => !ids || ids.includes(n.id));
@@ -205,7 +206,7 @@ function recentActivity(data, w) {
       items
         .map(
           (a) =>
-            `<li><span class="feed-text">${a.kind === "note" ? '<span class="tag">Note</span>' : ""}${esc(a.text)}${repeatBadge(a)}</span>` +
+            `<li><span class="feed-text">${a.kind === "note" ? '<span class="tag">Note</span>' : a.kind === "alert" ? '<span class="tag tag-alert">Alert</span>' : ""}${esc(a.text)}${repeatBadge(a)}</span>` +
             `<span class="feed-meta">${esc([names[a.projectId], ago(a.createdAt)].filter(Boolean).join(" · "))}</span></li>`,
         )
         .join("") +
@@ -237,20 +238,49 @@ function httpCheck(data, w) {
   const rows = (w.checks || []).map((check) => {
     const r = results[check.url];
     const level = !r ? "unknown" : r.status === "up" ? "ok" : r.status === "blocked" ? "warn" : "problem";
+    const cert = r && isNum(r.certificateDaysLeft) ? `certificate ${Math.floor(r.certificateDaysLeft)} days` : "";
     const detail = !r
       ? "Waiting for the first check"
       : r.status === "up"
-        ? [r.httpStatus, isNum(r.latencyMs) ? `${num(r.latencyMs)} ms` : ""].filter(Boolean).join(" · ")
+        ? [r.httpStatus, isNum(r.latencyMs) ? `${num(r.latencyMs)} ms` : "", cert].filter(Boolean).join(" · ")
         : r.error || "";
+    const up = r?.uptime || {};
+    const uptime = ["24h", "30d"].filter((k) => isNum(up[k])).map((k) => `${up[k]}% ${k}`).join(", ");
     const href = safeURL(check.url);
     const name = href ? `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${esc(check.label)}</a>` : esc(check.label);
+    const where = /^(tcp|tls):/.test(check.url) ? check.url : hostOf(check.url);
     return (
-      `<li class="svc-row level-${level}">${dot(level)}<span class="svc-name">${name}<small>${esc(hostOf(check.url))}</small></span>` +
+      `<li class="svc-row level-${level}">${dot(level)}<span class="svc-name">${name}<small>${esc(where)}${uptime ? ` · <span class="uptime">uptime ${esc(uptime)}</span>` : ""}</small></span>` +
       `<span class="svc-state${level === "problem" ? " text-problem" : ""}">${esc(r ? CHECK_TEXT[r.status] || r.status : "Waiting")}` +
       `${detail ? `<small>${esc(detail)}</small>` : ""}</span></li>`
     );
   });
   return panel(w.title || "Health checks", `<ul class="svc-rows">${rows.join("")}</ul>`);
+}
+
+const ALERT_LEVEL = { problem: "problem", warn: "warn" };
+
+function alertList(data, w) {
+  const a = data.alerts || {};
+  const open = [...(a.firing || []).map((x) => ({ ...x, state: "Firing" })), ...(a.pending || []).map((x) => ({ ...x, state: "Waiting" }))];
+  const done = (a.resolved || []).slice(0, Math.max(0, (w.limit || 10) - open.length));
+  const row = (x, level, state, when) =>
+    `<li class="svc-row level-${level}">${dot(level)}<span class="svc-name">${esc(x.text)}<small>${esc(when)}</small></span>` +
+    `<span class="svc-state">${esc(state)}</span></li>`;
+  const rows = [
+    ...open.map((x) => row(x, x.state === "Firing" ? ALERT_LEVEL[x.severity] || "warn" : "unknown", x.state, `since ${ago(x.since)}`)),
+    ...done.map((x) => row(x, "ok", "Resolved", `resolved ${ago(x.resolvedAt)}`)),
+  ];
+  const body = rows.length ? `<ul class="svc-rows">${rows.join("")}</ul>` : `<p class="muted-note">No alerts. Rules and notification targets are in the hub config.</p>`;
+  return panel(w.title || "Alerts", body, { action: '<a class="text-link" href="#activity">History</a>' });
+}
+
+function tailnetDevices(data, w) {
+  const devices = data.tailnet?.devices || [];
+  if (!devices.length) return panel(w.title || "Tailnet", `<p class="muted-note">No tailnet devices to show.</p>`);
+  const rank = (d) => ({ problem: 0, warn: 1 })[keyState(d).level] ?? 2;
+  const sorted = [...devices].sort((a, b) => rank(a) - rank(b) || Number(b.online) - Number(a.online));
+  return panel(w.title || "Tailnet", deviceTable(sorted, w.limit || 10), { action: '<a class="text-link" href="#tailnet">All devices</a>' });
 }
 
 export const WIDGETS = {
@@ -269,6 +299,8 @@ export const WIDGETS = {
   text,
   "http-check": httpCheck,
   "environment-list": environmentList,
+  "alert-list": alertList,
+  "tailnet-devices": tailnetDevices,
 };
 
 export function renderWidget(widget, data, ctx) {

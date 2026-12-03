@@ -18,8 +18,10 @@ import subprocess
 from urllib.parse import urlsplit
 
 try:
+    from alerts import AlertConfig, AlertConfigError, parse_alerts
     from tailnet_identity import ANYONE, LOCAL, ROLES, AccessPolicy
 except ImportError:  # pragma: no cover - imported as scripts.labmon_config
+    from scripts.alerts import AlertConfig, AlertConfigError, parse_alerts
     from scripts.tailnet_identity import ANYONE, LOCAL, ROLES, AccessPolicy
 
 DEFAULT_CONFIG = Path("~/.config/labmon/config.json")
@@ -32,6 +34,7 @@ TAILSCALE_CANDIDATES = ("tailscale", "/Applications/Tailscale.app/Contents/MacOS
 KNOWN_KEYS = {
     "tailnet_domain", "hub_node", "bind", "port", "state_dir", "node_user",
     "registry", "collector_port", "poll_seconds", "access", "check_hosts", "public_mcp",
+    "history_days", "alerts",
 }
 MAX_CHECK_HOSTS = 50
 LOGIN = re.compile(r"^[^\s@]{1,128}@[^\s@]{1,125}$")
@@ -62,6 +65,8 @@ class LabMonConfig:
     access: AccessPolicy = AccessPolicy()
     check_hosts: tuple = ()
     public_mcp: Optional[PublicMcp] = None
+    history_days: int = 90
+    alerts: AlertConfig = AlertConfig()
 
     @property
     def hub_hostname(self) -> str:
@@ -178,6 +183,13 @@ def parse_config(document, base: Path) -> LabMonConfig:
     poll = document.get("poll_seconds", 15)
     if type(poll) is not int or not 5 <= poll <= 3600:
         raise ConfigError("poll_seconds must be an integer from 5 to 3600")
+    days = document.get("history_days", 90)
+    if type(days) is not int or not 1 <= days <= 400:
+        raise ConfigError("history_days must be an integer from 1 to 400")
+    try:
+        alerts = parse_alerts(document.get("alerts"))
+    except AlertConfigError as error:
+        raise ConfigError(str(error)) from error
     return LabMonConfig(
         tailnet_domain=_domain(document.get("tailnet_domain")),
         hub_node=hub,
@@ -191,6 +203,8 @@ def parse_config(document, base: Path) -> LabMonConfig:
         access=_access(document.get("access")),
         check_hosts=_check_hosts(document.get("check_hosts")),
         public_mcp=_public_mcp(document.get("public_mcp"), document.get("port", 8187)),
+        history_days=days,
+        alerts=alerts,
     )
 
 
@@ -203,6 +217,47 @@ def load_config(explicit: str | os.PathLike | None = None) -> LabMonConfig:
     except (OSError, json.JSONDecodeError) as error:
         raise ConfigError(f"config is not readable JSON: {path}: {error}") from error
     return parse_config(document, path.resolve().parent)
+
+
+def draft_config(status: dict, user: str) -> dict:
+    """A first config from ``tailscale status --json``: this machine as hub, its owner with write access."""
+    me = status.get("Self") or {}
+    dns = str(me.get("DNSName") or "").rstrip(".").lower()
+    suffix = str(status.get("MagicDNSSuffix") or dns.partition(".")[2]).strip(".").lower()
+    hub = dns.partition(".")[0]
+    if not hub or not suffix or not NODE_ID.fullmatch(hub):
+        raise ConfigError("could not read this machine's Tailscale name; is Tailscale up with MagicDNS on?")
+    document = {"tailnet_domain": _domain(suffix), "hub_node": hub, "bind": BIND_TAILSCALE, "port": 8187,
+                "state_dir": "~/.local/state/labmon", "node_user": user if POSIX_USER.fullmatch(user or "") else "labmon",
+                "registry": "nodes.json", "collector_port": 61208, "poll_seconds": 15}
+    owner = (status.get("User") or {}).get(str(me.get("UserID")), {}).get("LoginName")
+    if owner and LOGIN.fullmatch(owner) and not me.get("Tags"):
+        # Only the owner may change things; add more logins (or "*": "read") later.
+        document["access"] = {"users": {owner: "write"}}
+    parse_config(document, Path("/"))  # never write a config the hub would refuse
+    return document
+
+
+def init_config(path: Path, runner=subprocess.run) -> dict:
+    """Write a first config for this machine, unless one exists."""
+    if path.exists():
+        raise ConfigError(f"{path} already exists; not overwriting it")
+    binary = tailscale_binary()
+    if not binary:
+        raise ConfigError("the tailscale command was not found")
+    try:
+        result = runner([binary, "status", "--json"], capture_output=True, text=True, timeout=8, check=False)
+        status = json.loads(result.stdout) if result.returncode == 0 else None
+    except (OSError, subprocess.TimeoutExpired, ValueError) as error:
+        raise ConfigError(f"tailscale status failed: {error}") from error
+    if not isinstance(status, dict):
+        raise ConfigError("tailscale status failed; is Tailscale up?")
+    document = draft_config(status, os.environ.get("USER", ""))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        handle.write(json.dumps(document, indent=2) + "\n")
+    return document
 
 
 def tailscale_binary() -> str | None:
@@ -233,3 +288,18 @@ def tailscale_ipv4(runner=subprocess.run) -> str:
 
 def resolve_bind(config: LabMonConfig, runner=subprocess.run) -> str:
     return tailscale_ipv4(runner) if config.bind == BIND_TAILSCALE else config.bind
+
+
+if __name__ == "__main__":  # deploy/install-hub.sh: python3 labmon_config.py init PATH
+    import sys
+    if len(sys.argv) != 3 or sys.argv[1] != "init":
+        print("usage: labmon_config.py init CONFIG_PATH", file=sys.stderr)
+        raise SystemExit(2)
+    try:
+        written = init_config(Path(sys.argv[2]).expanduser())
+    except ConfigError as error:
+        print(f"labmon: {error}", file=sys.stderr)
+        raise SystemExit(1)
+    owner = next(iter(written.get("access", {}).get("users", {})), None)
+    print(f"Wrote {sys.argv[2]}: hub {written['hub_node']}.{written['tailnet_domain']}, node user {written['node_user']}"
+          + (f", write access for {owner} only" if owner else ", no access policy (tagged device)"))

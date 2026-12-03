@@ -57,3 +57,13 @@ Use `project_add`, `project_update`, `task_add`, `task_update`, `task_delete`
 and `note_add`. They take effect immediately, without a proposal, so confirm
 first if the request is ambiguous. Look up ids with `projects_list` and
 `tasks_list`.
+
+## Diagnosing
+
+To answer questions about the homelab ("is everything OK?", "why is X slow?"),
+read before you suggest anything: `nodes_status` first, then `node_detail` and
+`node_history` for the node in question, `checks_status` for health checks and
+`alerts_list` for alerts (CLI: `labmon status`, `labmon node ID`,
+`labmon history ID --range 6h`, `labmon checks`, `labmon alerts list`). These
+tools change nothing. Quote the numbers you saw, and say how old the sample is
+(`secondsSinceLastSample`).

@@ -1,0 +1,185 @@
+#!/usr/bin/env python3
+"""A LabMon hub with made-up nodes, for trying LabMon in a minute: ``labmon demo``.
+
+Needs no tailnet, no config and no nodes. Five invented machines report
+changing numbers; there are projects, tasks, health checks, alerts and a
+tailnet list to click through, plus 30 days of history so the long charts
+are full. Everything lives in a temporary folder that is deleted on exit,
+and nothing is contacted over the network. By default it listens on
+127.0.0.1 only.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+from pathlib import Path
+import random
+import sys
+import tempfile
+import time
+import types
+
+from dashboard_spec import default_spec
+from serve import make_server
+from tailnet_devices import TailnetDevices
+from tailnet_identity import AccessPolicy, Identity
+from tracker_backend import HOUR, build_node_config, iso
+
+TAILNET = "demo-tailnet.ts.net"
+VIEWER = "demo@example.com"
+NODES = [
+    # id, role, octet, base cpu, memory %, disk %, services [(label, state)]
+    ("nas", "Storage and backups", 11, 9, 41, 91, [("Samba", "active"), ("Restic backup", "inactive"), ("ZFS scrub", "inactive")]),
+    ("media", "Jellyfin and downloads", 12, 22, 63, 58, [("Jellyfin", "active"), ("qBittorrent", "failed"), ("Sonarr", "active")]),
+    ("pi", "Home Assistant", 13, 14, 52, 33, [("Home Assistant", "active"), ("Mosquitto", "active")]),
+    ("gpu", "Model training", 14, 71, 78, 64, [("Jupyter", "active"), ("Ollama", "active")]),
+    ("vps", "Public website", 15, 6, 35, 27, [("Caddy", "active"), ("Postgres", "active"), ("Website", "active")]),
+]
+PROJECTS = [
+    ({"name": "Family photo backup", "node": "nas", "status": "active", "description": "Nightly Restic backup of the photo library to the NAS and an offsite bucket.",
+      "nextAction": "Test a full restore of one album", "links": [{"label": "Restic docs", "url": "https://restic.net/"}]},
+     [("Test a full restore", "todo", "high"), ("Add offsite copy", "in_progress", "medium"), ("Set up retention policy", "done", "medium")]),
+    ({"name": "Media server", "node": "media", "status": "active", "description": "Jellyfin for the living room and phones.",
+      "links": [{"label": "Jellyfin", "url": "https://jellyfin.org/"}]},
+     [("Fix the downloader after the update", "todo", "urgent"), ("Move library to the NAS", "todo", "low")]),
+    ({"name": "Local LLM experiments", "node": "gpu", "status": "review", "description": "Compare small models for the home assistant.",
+      "links": [{"label": "Ollama", "url": "https://ollama.com/"}]},
+     [("Benchmark three models", "review", "medium"), ("Write up results", "todo", "medium")]),
+    ({"name": "Personal website", "node": "vps", "status": "active", "description": "Static site behind Caddy with a small Postgres app.",
+      "links": [{"label": "Caddy", "url": "https://caddyserver.com/"}]},
+     [("Renew the domain", "todo", "high")]),
+    ({"name": "Zigbee sensors", "node": "pi", "status": "planned", "description": "Temperature sensors in every room."}, []),
+]
+
+
+def registry():
+    return {"schema": 1, "nodes": [{"id": n, "hostname": n, "role": role, "tailscale_ipv4": f"192.0.2.{octet}", "managed": True,
+                                    "monitoring": {"enabled": True}} for n, role, octet, *_ in NODES]}
+
+
+def wave(seed, now, period, amplitude):
+    return amplitude * math.sin(now / period + seed)
+
+
+def reading(node, now):
+    """A plausible Glances /api/4/all document for one demo node."""
+    ident, _, octet, cpu, memory, disk, services = node
+    cpu_now = max(1, min(99, cpu + wave(octet, now, 900, cpu * 0.4) + random.uniform(-3, 3)))
+    mem_now = max(5, min(97, memory + wave(octet * 2, now, 3600, 4)))
+    total_mem, total_disk = 32 * 2**30, 4 * 2**40
+    rx = max(0, 2_000_000 + wave(octet, now, 600, 1_500_000) + random.uniform(-2e5, 2e5))
+    lines = "\n".join(f"{label}|{state}|{'running' if state == 'active' else state}" for label, state in services)
+    return {
+        "cpu": {"total": round(cpu_now, 1), "cpucore": 8, "time_since_update": 5},
+        "mem": {"used": total_mem * mem_now / 100, "total": total_mem, "percent": round(mem_now, 1)},
+        "load": {"min1": round(cpu_now / 12, 2)},
+        "uptime": f"{octet} days, 4:12:09",
+        "fs": [{"mnt_point": "/", "used": total_disk * disk / 100, "size": total_disk, "percent": disk}],
+        "network": [{"interface_name": "eth0", "bytes_recv_rate_per_sec": rx, "bytes_sent_rate_per_sec": rx / 4, "time_since_update": 5}],
+        "sensors": [{"label": "CPU", "unit": "C", "value": round(38 + cpu_now / 3, 1)}],
+        "amps": [{"name": "Services", "result": f"checked_at|{iso(now)}\n{lines}"}],
+    }
+
+
+def fetcher(url):
+    octet = int(url.split("//")[1].split(":")[0].rsplit(".", 1)[1])
+    node = next(n for n in NODES if n[2] == octet)
+    return reading(node, time.time())
+
+
+def prober(url, expect=None):
+    if "media" in url and ":8096" not in url:
+        return {"status": "down", "httpStatus": None, "latencyMs": None, "error": "timeout"}
+    http = url.startswith("http")
+    return {"status": "up", "httpStatus": 200 if http else None, "latencyMs": round(random.uniform(8, 40), 1), "error": None,
+            **({"certificateDaysLeft": 61.0} if url.startswith(("https", "tls")) else {})}
+
+
+def status_runner(argv, **kwargs):
+    now = time.time()
+    peers = {f"k{i}": {"HostName": n, "DNSName": f"{n}.{TAILNET}.", "OS": "linux", "Online": True, "UserID": 1,
+                       "TailscaleIPs": [f"192.0.2.{octet}"], "KeyExpiry": iso(now + (9 if n == "pi" else 120) * 86400),
+                       "ExitNodeOption": n == "vps"} for i, (n, _, octet, *_r) in enumerate(NODES)}
+    peers["phone"] = {"HostName": "phone", "DNSName": f"phone.{TAILNET}.", "OS": "iOS", "Online": False, "UserID": 1,
+                      "LastSeen": iso(now - 7200), "TailscaleIPs": ["192.0.2.40"], "KeyExpiry": iso(now + 150 * 86400)}
+    peers["laptop"] = {"HostName": "laptop", "DNSName": f"laptop.{TAILNET}.", "OS": "macOS", "Online": True, "UserID": 1,
+                       "TailscaleIPs": ["192.0.2.41"]}
+    document = {"Self": {"HostName": "hub", "DNSName": f"hub.{TAILNET}.", "OS": "linux", "Online": True, "UserID": 1,
+                         "TailscaleIPs": ["192.0.2.10"]}, "Peer": peers, "User": {"1": {"LoginName": VIEWER}}}
+    return types.SimpleNamespace(returncode=0, stdout=json.dumps(document), stderr="")
+
+
+def demo_spec():
+    spec = default_spec()
+    home = spec["pages"][0]["widgets"]
+    home[2:2] = [{"type": "alert-list", "title": "Alerts", "width": "half", "limit": 5},
+                 {"type": "http-check", "title": "Health checks", "width": "half", "checks": [
+                     {"label": "Jellyfin", "url": "http://media:8096/health"},
+                     {"label": "Downloader", "url": "http://media:8080/"},
+                     {"label": "Website", "url": "https://vps/"},
+                     {"label": "Postgres", "url": "tcp://vps:5432"}]},
+                 {"type": "metric-chart", "title": "GPU box CPU, 7 days", "node": "gpu", "metric": "cpuPercent", "range": "7d", "width": "half"},
+                 {"type": "metric-chart", "title": "NAS disk, 30 days", "node": "nas", "metric": "diskPercent", "range": "30d", "width": "half"}]
+    return spec
+
+
+def seed(app, now):
+    store = app.store
+    for fields, tasks in PROJECTS:
+        project = store.create_project(fields, author=VIEWER)
+        for title, status, priority in tasks:
+            store.create_task({"projectId": project["id"], "title": title, "status": status, "priority": priority})
+    first = store.projects()[0]["id"]
+    store.add_note({"projectId": first, "text": "Restore of the 2023 album worked; 41 GB in 12 minutes."})
+    # History: a day at poll resolution and 30 days of hourly averages, so every chart range has data.
+    with store.connection(True) as db:
+        for node in NODES:
+            ident, _, octet, cpu, memory, disk = node[:6]
+            for step in range(0, 86400, 60):
+                at = now - 86400 + step
+                r = reading(node, at)
+                point = {"cpuPercent": r["cpu"]["total"], "memoryPercent": r["mem"]["percent"], "diskPercent": disk,
+                         "networkRxBytesPerSec": r["network"][0]["bytes_recv_rate_per_sec"],
+                         "networkTxBytesPerSec": r["network"][0]["bytes_sent_rate_per_sec"], "at": iso(at)}
+                db.execute("INSERT OR REPLACE INTO history VALUES (?,?,?)", (ident, at, json.dumps(point)))
+            for hours in range(30 * 24, 0, -1):
+                at = math.floor((now - hours * HOUR) / HOUR) * HOUR
+                growth = disk - (hours / (30 * 24)) * 6 if ident == "nas" else disk
+                point = {"cpuPercent": round(min(97, max(1, cpu + wave(octet, at, 40000, cpu * 0.3))), 1), "memoryPercent": memory,
+                         "diskPercent": round(growth, 1), "networkRxBytesPerSec": 2_000_000, "networkTxBytesPerSec": 500_000, "at": iso(at)}
+                db.execute("INSERT OR REPLACE INTO history_hourly VALUES (?,?,?)", (ident, at, json.dumps(point)))
+    proposal = app.dashboard.propose(demo_spec(), note="Demo layout", author=VIEWER)
+    app.dashboard.apply(proposal["id"])
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="labmon demo", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--bind", default="127.0.0.1", help="address to listen on (default 127.0.0.1)")
+    parser.add_argument("--port", type=int, default=8190)
+    parser.add_argument("--hostname", help="also accept this host name in the address bar")
+    args = parser.parse_args(argv)
+    random.seed(7)
+    with tempfile.TemporaryDirectory(prefix="labmon-demo-") as state:
+        doc = registry()
+        node_config = build_node_config(doc, TAILNET, 61208)
+        devices = TailnetDevices("tailscale", lambda: {f"192.0.2.{n[2]}" for n in NODES}, runner=status_runner)
+        server = make_server(args.bind, args.port, Path(state), fetcher=fetcher, node_config=node_config, hub_hostname=args.hostname,
+                             hub_node="hub", poll_seconds=5, access=AccessPolicy(((VIEWER, "write"),)),
+                             identify=lambda address: Identity(VIEWER, "Demo user", "laptop"),
+                             tailnet_domain=TAILNET, check_hosts=("media", "vps"), prober=prober, tailnet=devices)
+        seed(server.app, time.time())
+        host = args.hostname or args.bind
+        print(f"LabMon demo on http://{host}:{server.server_address[1]}/  (made-up data; Ctrl-C to stop)", flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            server.app.collector.stop()
+            server.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

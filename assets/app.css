@@ -314,7 +314,7 @@ select { padding: 7px 10px; border: 1px solid var(--line-strong); border-radius:
 .task-lines { list-style: none; margin: 0; padding: 0; }
 .task-line { width: 100%; display: flex; align-items: center; gap: 10px; padding: 8px 4px; border: 0; border-top: 1px solid var(--line); background: none; text-align: left; cursor: pointer; }
 .task-lines li:first-child .task-line { border-top: 0; }
-.task-line span { flex: 1; }
+.task-line span:not(.dot) { flex: 1; }
 .task-line small { color: var(--text-3); }
 .task-line:hover span { color: var(--accent); }
 .done-text { text-decoration: line-through; color: var(--text-3); }
@@ -415,3 +415,14 @@ fieldset.field .btn { align-self: flex-start; margin-top: 6px; }
 .is-readonly [data-action^="new-"], .is-readonly [data-action^="edit-"], .is-readonly .move { display: none; }
 .sidebar-foot { flex-wrap: wrap; }
 .sidebar-foot .viewer { flex: 1 0 100%; }
+
+.device-table tbody tr { cursor: default; }
+.device-table td.level-warn { color: var(--warn); }
+.device-table td.level-problem { color: var(--problem); }
+.tag-alert { color: var(--problem); }
+.viewer.is-open { color: var(--warn); }
+.uptime { color: var(--text-3); font-size: 12px; }
+.linked-services { margin: 0; padding: 0; list-style: none; }
+.service-pick { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 4px 12px; max-height: 220px; overflow: auto; }
+.service-pick label { display: flex; gap: 6px; align-items: center; font-size: 13px; }
+.sub-head { margin: 16px 0 6px; font-size: 13px; color: var(--text-2); }

@@ -6,18 +6,28 @@ Each operation takes an open Context and plain values, and returns a dict.
 """
 from __future__ import annotations
 
+import contextlib
+import datetime as dt
 import difflib
+import io
 import ipaddress
 import json
 import os
+from pathlib import Path
+import sqlite3
+import tarfile
+import tempfile
+import time
 
+from alerts import AlertStore, Notifier, describe_targets
 from dashboard_spec import SpecError, describe as describe_catalog, validate
 from health_checks import check_hosts as allowed_check_hosts
 from dashboard_store import DashboardError, DashboardStore
-from labmon_config import ConfigError, load_config
+from labmon_config import ConfigError, config_path, load_config, tailscale_binary
 from node_registry import RegistryError
 from oauth_store import OAuthError, OAuthStore
-from tracker_backend import APIError, TrackerStore, load_node_config
+from tailnet_devices import TailnetDevices
+from tracker_backend import APIError, TrackerStore, load_node_config, parse_time
 
 WORKFLOW = (
     "1. describe (or dashboard_get) to see what exists",
@@ -36,9 +46,10 @@ class Context:
     """Opens the hub's stores the same way the server does."""
 
     def __init__(self, config_path=None, author=None):
+        self.config_file = config_path
         self.config = load_config(config_path)
         self.nodes = load_node_config(self.config.registry, self.config.tailnet_domain, self.config.collector_port)
-        self.store = TrackerStore(self.config.state_dir, node_ids=[n["id"] for n in self.nodes])
+        self.store = TrackerStore(self.config.state_dir, node_ids=[n["id"] for n in self.nodes], history_days=self.config.history_days)
         self.dashboard = DashboardStore(self.store)
         self.author = author or os.environ.get("LABMON_AUTHOR") or "cli"
 
@@ -156,11 +167,11 @@ def _update_current(ctx, kind, ident, fields):
     current = next((row for row in table if row["id"] == ident), None)
     if current is None:
         raise OpError(f"no {kind} with id {ident}")
-    return ctx.store.update(kind, ident, {**_fields(fields), "revision": current["revision"]})
+    return ctx.store.update(kind, ident, {**_fields(fields), "revision": current["revision"]}, author=ctx.author)
 
 
 def project_add(ctx, fields):
-    return {"project": ctx.store.create_project(_fields(fields))}
+    return {"project": ctx.store.create_project(_fields(fields), author=ctx.author)}
 
 
 def project_update(ctx, project_id, fields):
@@ -204,3 +215,132 @@ def connect_deny(ctx, code):
 
 def connect_revoke(ctx, client_id):
     return OAuthStore(ctx.store).revoke(client_id)
+
+
+# ---- live state, read only (diagnostics for agents and people) -----------------
+
+FRESH_SECONDS = 90
+
+
+def _age(node, now):
+    last = parse_time(node.get("lastSuccess"))
+    return round(now - last, 1) if last is not None else None
+
+
+def nodes_status(ctx):
+    """One line per node: reachable or not, key metrics, failed services. From the hub's last poll."""
+    latest, now, rows = ctx.store.latest(), time.time(), []
+    for config in ctx.nodes:
+        node = latest.get(config["id"])
+        if node is None:
+            rows.append({"id": config["id"], "name": config["name"], "status": "no data yet"})
+            continue
+        age = _age(node, now)
+        status = node.get("status")
+        if age is None or age > FRESH_SECONDS:
+            status = "offline" if node.get("error") else "stale"
+        metrics = node.get("metrics") or {}
+        rows.append({"id": node["id"], "name": node.get("name"), "role": node.get("role"), "status": status, "error": node.get("error"),
+                     "secondsSinceLastSample": age,
+                     "cpuPercent": metrics.get("cpuPercent"), "memoryPercent": metrics.get("memoryPercent"),
+                     "diskPercent": metrics.get("diskPercent"), "load1": metrics.get("load1"), "cpuCores": metrics.get("cpuCores"),
+                     "uptimeSeconds": metrics.get("uptimeSeconds"), "temperatureC": metrics.get("temperatureC"),
+                     "failedServices": [s.get("name") for s in node.get("services") or [] if s.get("state") in {"failed", "not-found"}],
+                     "servicesStale": node.get("servicesStale"),
+                     "environments": {"running": sum(e.get("state") == "running" for e in node.get("environments") or []),
+                                      "total": len(node.get("environments") or [])}})
+    return {"nodes": rows, "checkedAt": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")}
+
+
+def node_detail(ctx, node_id):
+    """Everything the hub knows about one node: metrics, services and environments."""
+    node = ctx.store.latest().get(node_id)
+    if node is None:
+        raise OpError(f"no data for node {node_id}; known nodes: " + ", ".join(ctx.node_ids))
+    return {"node": {**node, "secondsSinceLastSample": _age(node, time.time())}}
+
+
+def node_history(ctx, node_id, range_name="1h"):
+    return ctx.store.history(node_id, range_name)
+
+
+def checks_status(ctx):
+    uptime = ctx.store.check_uptime()
+    return {"checks": [{"url": url, **result, "uptime": uptime.get(url, {})} for url, result in sorted(ctx.store.latest_checks().items())]}
+
+
+def alerts_list(ctx):
+    return {"enabled": ctx.config.alerts.enabled, "rules": ctx.config.alerts.rules, "targets": describe_targets(ctx.config.alerts),
+            **AlertStore(ctx.store).listing()}
+
+
+def tailnet_list(ctx):
+    binary = tailscale_binary()
+    if not binary:
+        raise OpError("the tailscale command was not found on this machine")
+    addresses = {n["collector_url"].split("//")[1].split(":")[0] for n in ctx.nodes}
+    return TailnetDevices(binary, lambda: addresses | {n["url"].split("//")[1].split(".")[0] for n in ctx.nodes}).view()
+
+
+# ---- owner commands: notifications, backup and export (CLI only) -------------------
+
+def alerts_test(ctx):
+    if not ctx.config.alerts.targets:
+        raise OpError("no notification targets; add alerts.notify to the config (see docs/operations.md)")
+    results = Notifier(ctx.config.alerts.targets).test(ctx.config.hub_node)
+    return {"sent": results, "allOk": all(r["ok"] for r in results)}
+
+
+def export(ctx):
+    """Projects, tasks, notes and layout history as one JSON document (no metrics, no secrets)."""
+    with ctx.store.connection() as db:
+        versions = [{"version": r[0], "createdAt": r[1], "author": r[2], "note": r[3], "source": r[4], "spec": json.loads(r[5])}
+                    for r in db.execute("SELECT id, created_at, author, note, source, document FROM dashboard_versions ORDER BY id")]
+    return {"exportedAt": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "projects": ctx.store.projects(),
+            "tasks": ctx.store.tasks(), "activity": ctx.store.activity(limit=500), "dashboardVersions": versions}
+
+
+def backup(ctx, output=None):
+    """A consistent copy of the database plus the config and registry, as a private .tar.gz."""
+    stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+    target = Path(output).expanduser() if output else Path.home() / f"labmon-backup-{stamp}.tar.gz"
+    if target.exists():
+        raise OpError(f"{target} already exists")
+    with tempfile.TemporaryDirectory() as temp:
+        copy = Path(temp) / "tracker.sqlite3"
+        with contextlib.closing(sqlite3.connect(ctx.store.path)) as source, contextlib.closing(sqlite3.connect(copy)) as dest:
+            source.backup(dest)  # safe while the hub is writing
+        files = {"tracker.sqlite3": copy, "config.json": config_path(ctx.config_file), "nodes.json": ctx.config.registry}
+        old_umask = os.umask(0o077)
+        try:
+            with tarfile.open(target, "w:gz") as archive:
+                for name, path in files.items():
+                    if Path(path).exists():
+                        archive.add(str(path), arcname=f"labmon-backup-{stamp}/{name}")
+                manifest = json.dumps({"createdAt": stamp, "files": [n for n, p in files.items() if Path(p).exists()],
+                                       "restore": "see docs/operations.md"}).encode()
+                info = tarfile.TarInfo(f"labmon-backup-{stamp}/MANIFEST.json")
+                info.size, info.mode = len(manifest), 0o600
+                archive.addfile(info, io.BytesIO(manifest))
+        finally:
+            os.umask(old_umask)
+    os.chmod(target, 0o600)
+    return {"backup": str(target), "bytes": target.stat().st_size,
+            "note": "Contains your config, which may hold notification secrets. Keep it private."}
+
+
+def mcp_config(ctx):
+    """Ready-to-paste MCP settings for common agents, for this hub."""
+    host = ctx.config.hub_hostname
+    return {"over_ssh": {
+                "claude_code": f"claude mcp add labmon -- ssh {host} labmon mcp",
+                "codex": f"codex mcp add labmon -- ssh {host} labmon mcp",
+                "json": {"mcpServers": {"labmon": {"command": "ssh", "args": [host, "labmon", "mcp"]}}}},
+            "over_tailnet": ({"url": ctx.base_url() + "/mcp", "claude_code": f"claude mcp add --transport http labmon {ctx.base_url()}/mcp",
+                              "note": "Needs an access policy that names your Tailscale login."}
+                             if ctx.config.access.enabled else {"note": "Off: add an access policy to the config to serve /mcp."}),
+            "try_these": ["What is the state of my homelab right now? Anything I should look at?",
+                          "Why is <node> slow? Check its CPU, memory and history for the last 6 hours.",
+                          "Add a 7-day disk chart for <node> to the home page and give me the preview link.",
+                          "Which alerts fired this week, and are any still open?",
+                          "Create a project for <idea> on <node> with three starter tasks."]}

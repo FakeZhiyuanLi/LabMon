@@ -1,4 +1,9 @@
-"""HTTP health checks: a widget data source the hub measures itself.
+"""Health checks: a widget data source the hub measures itself.
+
+Three kinds, chosen by the URL scheme: ``http://`` and ``https://`` (a GET,
+judged by its status code), ``tcp://host:port`` (the port accepts a
+connection) and ``tls://host:port`` (a verified TLS handshake). HTTPS and TLS
+checks also report how many days the certificate has left.
 
 Checks are declared in the dashboard spec (``http-check`` widgets), but the
 hub only probes hosts it already trusts: registered nodes (by id, Tailscale
@@ -12,6 +17,7 @@ from __future__ import annotations
 import concurrent.futures
 import datetime as dt
 import http.client
+import socket
 import ssl
 import threading
 import time
@@ -52,9 +58,47 @@ def spec_checks(spec):
     return dict(list(found.items())[:MAX_CHECKS])
 
 
-def probe(url, expect=None, timeout=CHECK_TIMEOUT_SECONDS, clock=time.monotonic):
-    """One GET; returns status, HTTP code and latency. Never reads the body."""
+def _days_left(certificate):
+    try:
+        return round((ssl.cert_time_to_seconds(certificate["notAfter"]) - time.time()) / 86400, 1)
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def _down(error):
+    return {"status": "down", "httpStatus": None, "latencyMs": None, "error": error}
+
+
+def probe_socket(url, timeout=CHECK_TIMEOUT_SECONDS, clock=time.monotonic):
+    """tcp://host:port accepts a connection; tls://host:port also completes a verified handshake."""
     parsed = urlsplit(url)
+    started = clock()
+    try:
+        with socket.create_connection((parsed.hostname, parsed.port), timeout=timeout) as sock:
+            days = None
+            if parsed.scheme == "tls":
+                with ssl.create_default_context().wrap_socket(sock, server_hostname=parsed.hostname) as tls:
+                    days = _days_left(tls.getpeercert())
+            latency = round((clock() - started) * 1000, 1)
+        result = {"status": "up", "httpStatus": None, "latencyMs": latency, "error": None}
+        if days is not None:
+            result["certificateDaysLeft"] = days
+            if days <= 0:
+                result.update(status="down", error="certificate expired")
+        return result
+    except ssl.SSLError:
+        return _down("TLS error")
+    except TimeoutError:
+        return _down("timeout")
+    except OSError:
+        return _down("unreachable")
+
+
+def probe(url, expect=None, timeout=CHECK_TIMEOUT_SECONDS, clock=time.monotonic):
+    """One GET (never reading the body), or a TCP/TLS connection for tcp:// and tls:// URLs."""
+    parsed = urlsplit(url)
+    if parsed.scheme in {"tcp", "tls"}:
+        return probe_socket(url, timeout, clock)
     path = (parsed.path or "/") + (f"?{parsed.query}" if parsed.query else "")
     if parsed.scheme == "https":
         connection = http.client.HTTPSConnection(parsed.hostname, parsed.port, timeout=timeout, context=ssl.create_default_context())
@@ -63,10 +107,14 @@ def probe(url, expect=None, timeout=CHECK_TIMEOUT_SECONDS, clock=time.monotonic)
     started = clock()
     try:
         connection.request("GET", path, headers={"User-Agent": "LabMon health check", "Connection": "close"})
+        days = _days_left(connection.sock.getpeercert()) if parsed.scheme == "https" and connection.sock else None
         code = connection.getresponse().status
         latency = round((clock() - started) * 1000, 1)
         ok = code == expect if expect else 200 <= code < 400
-        return {"status": "up" if ok else "down", "httpStatus": code, "latencyMs": latency, "error": None if ok else f"HTTP {code}"}
+        result = {"status": "up" if ok else "down", "httpStatus": code, "latencyMs": latency, "error": None if ok else f"HTTP {code}"}
+        if days is not None:
+            result["certificateDaysLeft"] = days
+        return result
     except ssl.SSLError:
         return {"status": "down", "httpStatus": None, "latencyMs": None, "error": "TLS error"}
     except TimeoutError:

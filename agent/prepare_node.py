@@ -38,8 +38,10 @@ LAUNCHD_LABEL = "local.labmon.agent"
 SYSTEMD_UNIT = "labmon-agent.service"
 TAILSCALE_CANDIDATES = ("tailscale", "/Applications/Tailscale.app/Contents/MacOS/Tailscale")
 NODEKEY = re.compile(r"^nodekey:[a-f0-9]{64}$")
-GLANCES_PLUGINS = "cpu,percpu,mem,memswap,load,network,diskio,fs,sensors,gpu,uptime,system,quicklook,version,amps"
-SERVICES_REFRESH_SECONDS = 15
+# Only what the hub reads (system answers the enrollment probe); every other plugin stays off.
+GLANCES_PLUGINS = "cpu,mem,load,network,fs,sensors,uptime,system,amps"
+# The hub marks service states stale after 90 seconds, so 30 is fresh enough at half the cost.
+SERVICES_REFRESH_SECONDS = 30
 COMMAND_TIMEOUT = 30
 PIP_TIMEOUT = 600
 
@@ -203,11 +205,53 @@ def install_authorized_key(enrollment):
     return "added"
 
 
-def default_services():
-    """A first service list: the collector itself. Edit it on the node later."""
-    if is_macos():
-        return {"services": []}
-    return {"services": [{"type": "systemd", "unit": SYSTEMD_UNIT, "scope": "user", "label": "LabMon agent"}]}
+def _key_lines(pubkey):
+    path = HOME / ".ssh/authorized_keys"
+    lines = path.read_text().splitlines() if path.exists() else []
+    wanted = pubkey.split()[:2]
+    return path, lines, [i for i, line in enumerate(lines) if not line.lstrip().startswith("#") and _has_key(line, wanted)]
+
+
+def restrict_existing_key(enrollment):
+    """Rewrite an earlier, unrestricted copy of the hub's key so it can only read the manifest."""
+    pubkey = enrollment["coordinator_pubkey"].strip()
+    path, lines, found = _key_lines(pubkey)
+    if not found:
+        return {"ok": True, "key": "absent"}
+    changed = 0
+    for index in found:
+        if not lines[index].lstrip().startswith("restrict,command="):
+            lines[index] = restricted_key_line(pubkey)
+            changed += 1
+    if changed:
+        write_private(path, "\n".join(lines) + "\n")
+    return {"ok": True, "key": "restricted" if changed else "already restricted", "lines": changed}
+
+
+def remove_key(enrollment):
+    """Remove the hub's key once enrollment is done; the hub never needs SSH again."""
+    pubkey = enrollment["coordinator_pubkey"].strip()
+    path, lines, found = _key_lines(pubkey)
+    if found:
+        write_private(path, "".join(line + "\n" for i, line in enumerate(lines) if i not in found))
+    return {"ok": True, "removed": len(found)}
+
+
+def default_services(reader=None):
+    """A first service list: the collector itself plus what is running here now (see read_services --suggest).
+
+    Review it on the node afterwards; nothing is listed that the reader did not find running.
+    """
+    services = [] if is_macos() else [{"type": "systemd", "unit": SYSTEMD_UNIT, "scope": "user", "label": "LabMon agent"}]
+    if reader is not None:
+        found = run([sys.executable, str(reader), "--suggest"])
+        try:
+            suggested = json.loads(found.stdout).get("services", []) if found.returncode == 0 else []
+        except ValueError:
+            suggested = []
+        known = {(s["type"], s.get("unit") or s.get("container") or s.get("app")) for s in services}
+        services += [s for s in suggested if (s["type"], s.get("unit") or s.get("container") or s.get("app")) not in known]
+    return {"services": services}
 
 
 def install_service_reader(bundle=BUNDLE):
@@ -217,7 +261,7 @@ def install_service_reader(bundle=BUNDLE):
     write_private(AGENT_DIR / "read_environments.py", (bundle / "payload/read_environments.py").read_text(), mode=0o700)
     created = not SERVICES_CONFIG.exists()
     if created:
-        write_private(SERVICES_CONFIG, json.dumps(default_services(), indent=2) + "\n")
+        write_private(SERVICES_CONFIG, json.dumps(default_services(reader), indent=2) + "\n")
     probe = run([sys.executable, str(reader), "--config", str(SERVICES_CONFIG)])
     if probe.returncode != 0 or not probe.stdout.startswith("checked_at|"):
         raise PrepareError("Service reader failed: " + probe.stderr.strip()[:300])
@@ -385,7 +429,7 @@ def manifest(enrollment):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=("check", "install", "manifest", "all"))
+    parser.add_argument("command", choices=("check", "install", "manifest", "all", "restrict-key", "remove-key"))
     args = parser.parse_args(argv)
     os.umask(0o077)
     try:
@@ -396,6 +440,10 @@ def main(argv=None):
             result = install(enrollment)
         elif args.command == "manifest":
             result = manifest(enrollment)
+        elif args.command == "restrict-key":
+            result = restrict_existing_key(enrollment)
+        elif args.command == "remove-key":
+            result = remove_key(enrollment)
         else:
             result = {"install": install(enrollment), "manifest": manifest(enrollment)}
             result["ok"] = True

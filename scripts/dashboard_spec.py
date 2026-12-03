@@ -29,7 +29,8 @@ BUILTIN_PAGES = {
     "services": "Every listed service on every node, with filters",
     "projects": "Project tracker: list and project detail pages",
     "tasks": "Task board across projects",
-    "activity": "Changes and notes feed",
+    "activity": "Changes, notes and alerts feed",
+    "tailnet": "Every device on the tailnet: online state, last seen, key expiry, tags and exit nodes",
 }
 METRICS = {
     "cpuPercent": "CPU use (%)",
@@ -38,7 +39,7 @@ METRICS = {
     "networkRxBytesPerSec": "Network in (bytes/s)",
     "networkTxBytesPerSec": "Network out (bytes/s)",
 }
-RANGES = ("1h", "6h", "24h")
+RANGES = ("1h", "6h", "24h", "7d", "30d", "90d")
 PROJECT_STATUSES = ("planned", "active", "review", "blocked", "paused", "done")
 TASK_STATUSES = ("todo", "in_progress", "review", "done")
 SERVICE_STATUSES = ("all", "problem", "ok", "idle")
@@ -94,10 +95,16 @@ CATALOG = {
     "environment-list": {"description": "Containers and VMs the nodes report (Incus, Podman, Docker) with state, memory and links",
                          "options": {"nodes": NODES, "state": _opt("enum", "Which ones (default all)", values=("all", "running", "stopped")),
                                      "limit": LIMIT}},
-    "http-check": {"description": "HTTP health checks the hub runs every poll: up/down, status code and response time. "
-                                  "Targets must be registered nodes or hosts listed in the hub's check_hosts (see describe).",
+    "http-check": {"description": "Health checks the hub runs every poll: up/down, response time, uptime over 24 hours, 7 and "
+                                  "30 days, and certificate days left. url is http(s)://... (a GET), tcp://host:port (the port "
+                                  "accepts connections) or tls://host:port (a verified TLS handshake). Targets must be "
+                                  "registered nodes or hosts listed in the hub's check_hosts (see describe).",
                    "options": {"checks": _opt("checks", "Checks: [{label, url, expect?}]; expect is the HTTP status that "
-                                                        "means up (default: any 2xx or 3xx)", required=True)}},
+                                                        "means up (default: any 2xx or 3xx; http(s) only)", required=True)}},
+    "alert-list": {"description": "Alerts that are firing or waiting to fire, then recently resolved ones",
+                   "options": {"limit": LIMIT}},
+    "tailnet-devices": {"description": "Devices on the tailnet with online state, last seen and Tailscale key expiry",
+                        "options": {"limit": LIMIT}},
 }
 COMMON_OPTIONS = {
     "title": _opt("string", "Heading shown above the widget"),
@@ -107,7 +114,7 @@ COMMON_OPTIONS = {
 DEFAULT_SPEC = {
     "schema": SCHEMA,
     "title": "LabMon",
-    "nav": ["home", "nodes", "services", "projects", "tasks", "activity"],
+    "nav": ["home", "nodes", "services", "projects", "tasks", "activity", "tailnet"],
     "pages": [{
         "id": "home",
         "title": "Home",
@@ -145,6 +152,20 @@ def _safe_url(value):
     try:
         parsed = urlsplit(value)
         return parsed.scheme in {"http", "https"} and bool(parsed.hostname) and not parsed.username and not parsed.password
+    except ValueError:
+        return False
+
+
+def _check_url(value):
+    """http(s) URLs as links are, or tcp:// and tls:// with a host and port and nothing else."""
+    if _safe_url(value):
+        return True
+    if not isinstance(value, str) or len(value) > 300:
+        return False
+    try:
+        parsed = urlsplit(value)
+        return (parsed.scheme in {"tcp", "tls"} and bool(parsed.hostname) and parsed.port is not None and not parsed.username
+                and not parsed.password and parsed.path in {"", "/"} and not parsed.query and not parsed.fragment)
     except ValueError:
         return False
 
@@ -211,12 +232,14 @@ class _Checker:
             if not _clean_text(check.get("label"), MAX_TITLE):
                 self.error(where + ".label", f"must be 1-{MAX_TITLE} characters of plain text")
             url = check.get("url")
-            if not _safe_url(url):
-                self.error(where + ".url", "must be an http(s) URL without credentials")
+            if not _check_url(url):
+                self.error(where + ".url", "must be http(s)://host/... without credentials, or tcp://host:port or tls://host:port")
             elif self.check_hosts is not None and (urlsplit(url).hostname or "").lower() not in self.check_hosts:
                 self.error(where + ".url", "host is not a registered node or in the hub's check_hosts")
             expect = check.get("expect")
-            if expect is not None and (type(expect) is not int or not 100 <= expect <= 599):
+            if expect is not None and _check_url(url) and urlsplit(url).scheme in {"tcp", "tls"}:
+                self.error(where + ".expect", "applies only to http(s) checks")
+            elif expect is not None and (type(expect) is not int or not 100 <= expect <= 599):
                 self.error(where + ".expect", "must be an HTTP status code from 100 to 599")
 
     def links(self, path, value):
