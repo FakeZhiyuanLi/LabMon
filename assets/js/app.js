@@ -5,7 +5,7 @@ import { ago, esc, pct, rate, temp, num, isNum } from "./format.js";
 import { icon } from "./icons.js";
 import { searchEntities, resultsHTML } from "./jump.js";
 import { attentionItems } from "./health.js";
-import { $, $$ } from "./ui.js";
+import { $, $$, sparkReadout } from "./ui.js";
 import { BUILTIN_PAGES, resolveRoute, pageOf, pageTitle, navHTML, renderPage, historyNeeds, previewBanner, landingId } from "./dashboard.js";
 import { renderNodes, selectedNodeId } from "./nodes.js";
 import { renderProjectList, renderProjectDetail, defaultProjectFilters } from "./projects.js";
@@ -47,6 +47,8 @@ const state = {
   settings: { data: null, draft: null, error: "", saving: false, testing: false, testResult: null }, // the Settings page
   processes: defaultProcessView(), // the process view of the node being looked at
   breakdown: null, // the total whose breakdown is open: { kind, nodeIds, processes: Map }
+  chartHover: null, // the chart under the pointer, whose readout a poll should not redraw away
+  breakdownPending: false, // a breakdown update held back while a chart in it is read
   detailBack: null, // the breakdown to return to from a service's history
   pointerDown: false,
   pendingRender: false,
@@ -236,7 +238,9 @@ function renderConnection() {
 function renderSoon() {
   const active = document.activeElement;
   const busy = active && $("#view").contains(active) && /^(INPUT|SELECT|TEXTAREA)$/.test(active.tagName) && active.type !== "checkbox";
-  if (busy || $("#editor").open) state.pendingRender = true;
+  // A redraw under a resting pointer would hide a chart's readout: wait until it leaves the chart.
+  const reading = state.chartHover && $("#view").contains(state.chartHover);
+  if (busy || reading || $("#editor").open) state.pendingRender = true;
   else render();
 }
 
@@ -490,6 +494,11 @@ function breakdownNodes() {
 function renderBreakdownBody() {
   const view = state.breakdown;
   if (!view || !$("#detail").open) return;
+  if (state.chartHover && $("#detail").contains(state.chartHover)) {
+    state.breakdownPending = true;
+    return;
+  }
+  state.breakdownPending = false;
   const html = renderBreakdown(view.kind, breakdownNodes(), {
     processes: view.processes,
     history: (id) => state.history.get(id + "|24h")?.points || [],
@@ -855,6 +864,7 @@ document.addEventListener(
 );
 
 window.addEventListener("hashchange", () => {
+  if ($("#detail").open) $("#detail").close(); // the side panel belongs to the page it was opened on
   state.route = parseRoute();
   render();
   window.scrollTo(0, 0);
@@ -954,30 +964,44 @@ document.addEventListener("keydown", (event) => {
   }
 });
 
-// Hovering a chart shows the value and time under the pointer.
-const SPARK_TEXT = { pct: (v) => pct(v, 1), rate: (v) => rate(v), temp: (v) => temp(v, 1), count: (v) => num(v), num: (v) => num(v, 2) };
-$("#view").addEventListener("pointermove", (event) => {
+// Hovering a chart (on a page or in the side panel) shows the value under the pointer, when it was,
+// and what else was happening then (ui.js sparkReadout). Touch works by dragging along the chart.
+document.addEventListener("pointermove", (event) => {
   const wrap = event.target.closest?.(".spark-wrap");
   if (!wrap) return;
-  const values = wrap.dataset.values.split(",").map(Number);
-  const times = wrap.dataset.times.split(",").map(Number);
+  state.chartHover = wrap;
+  const count = wrap.dataset.values.split(",").length;
   const box = wrap.getBoundingClientRect();
   const fraction = Math.min(1, Math.max(0, (event.clientX - box.left) / box.width));
-  const i = Math.round(fraction * (values.length - 1));
-  const x = (i / (values.length - 1)) * box.width;
+  const i = Math.round(fraction * (count - 1));
+  const html = sparkReadout(wrap.dataset, i);
+  if (!html) return;
   const cursor = wrap.querySelector(".spark-cursor");
+  const dot = wrap.querySelector(".spark-dot");
   const tip = wrap.querySelector(".spark-tip");
-  if (!isNum(values[i])) return;
-  const when = times[i] ? new Date(times[i] * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false }) : "";
-  tip.innerHTML = `<b>${esc((SPARK_TEXT[wrap.dataset.sparkFormat] || SPARK_TEXT.num)(values[i]))}</b>${when ? `<small>${esc(when)}</small>` : ""}`;
+  const x = (i / (count - 1)) * box.width;
+  const value = Number(wrap.dataset.values.split(",")[i]);
+  const top = Number(wrap.dataset.top) || 1;
+  const height = Number(wrap.dataset.height) || 44;
+  tip.innerHTML = html;
+  tip.hidden = cursor.hidden = false;
   cursor.style.left = `${x}px`;
-  tip.style.left = `${Math.min(Math.max(x, 50), box.width - 50)}px`;
-  cursor.hidden = tip.hidden = false;
+  if (dot) {
+    dot.style.left = `${x}px`;
+    dot.style.top = `${height - 2 - (Math.min(value, top) / top) * (height - 4)}px`;
+    dot.hidden = false;
+  }
+  const half = tip.offsetWidth / 2;
+  tip.style.left = `${Math.min(Math.max(x, half), Math.max(half, box.width - half))}px`;
 });
-$("#view").addEventListener("pointerout", (event) => {
+document.addEventListener("pointerout", (event) => {
   const wrap = event.target.closest?.(".spark-wrap");
   if (!wrap || wrap.contains(event.relatedTarget)) return;
-  wrap.querySelector(".spark-cursor").hidden = wrap.querySelector(".spark-tip").hidden = true;
+  for (const part of wrap.querySelectorAll(".spark-cursor, .spark-dot, .spark-tip")) part.hidden = true;
+  if (state.chartHover !== wrap) return;
+  state.chartHover = null;
+  if (state.breakdownPending) renderBreakdownBody(); // catch up on what arrived while reading
+  if (state.pendingRender) renderSoon();
 });
 
 start();

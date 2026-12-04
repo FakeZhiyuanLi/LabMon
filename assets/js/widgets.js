@@ -5,7 +5,7 @@
 
 import { esc, pct, rate, ago, label, shortDate, isOverdue, isNum, num, safeURL, hostOf, temp } from "./format.js";
 import { attentionItems, nodeLevel, NODE_TEXT, serviceCounts, serviceLevel, serviceText } from "./health.js";
-import { dot, pill, meter, sparkline, empty, sectionHead, linkButtons, placeChip, projectPill, NO_NODES_HINT, environmentRow, sortEnvironments, envLevel, historyAttrs } from "./ui.js";
+import { dot, pill, meter, sparkline, isHourlyRange, empty, sectionHead, linkButtons, placeChip, projectPill, NO_NODES_HINT, environmentRow, sortEnvironments, envLevel, historyAttrs } from "./ui.js";
 import { collapseRepeats, repeatBadge } from "./activity.js";
 import { clusterTotals, totalsStrip, nodeTable } from "./nodes.js";
 import { deviceTable, keyState } from "./tailnet.js";
@@ -111,7 +111,7 @@ function metricChart(data, w, ctx) {
   return (
     `<section class="panel metric-widget"><div class="tile-head"><span>${esc(w.title || `${node.name || node.id} · ${metric.text}`)}</span>` +
     `<strong class="num">${esc(shown)}</strong></div><small>${esc(RANGE_TEXT[range] || range)}</small>` +
-    sparkline(points, w.metric, { height: 64, max: metric.percent ? 100 : metric.max ?? null }) +
+    sparkline(points, w.metric, { height: 64, max: metric.percent ? 100 : metric.max ?? null, node, hourly: isHourlyRange(range) }) +
     `</section>`
   );
 }

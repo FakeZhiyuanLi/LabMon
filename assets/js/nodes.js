@@ -4,7 +4,7 @@ import { esc, pct, bytes, rate, ago, uptime, num, isNum, dateTime, temp } from "
 import { nodeLevel, NODE_TEXT, serviceLevel, serviceText, nodeIssues, serviceCounts, temperatureLevel } from "./health.js";
 import { prefs, NODE_COLUMNS } from "./prefs.js";
 import { renderProcesses } from "./processes.js";
-import { dot, pill, meter, sparkline, empty, sectionHead, linkButtons, projectPill, NO_NODES_HINT, environmentRow, sortEnvironments, envLevel, lifeNote, historyAttrs } from "./ui.js";
+import { dot, pill, meter, sparkline, isHourlyRange, empty, sectionHead, linkButtons, projectPill, NO_NODES_HINT, environmentRow, sortEnvironments, envLevel, lifeNote, historyAttrs } from "./ui.js";
 
 export const RANGES = [["1h", "1 hour"], ["6h", "6 hours"], ["24h", "24 hours"], ["7d", "7 days"], ["30d", "30 days"], ["90d", "90 days"]];
 const SERVICE_ORDER = { problem: 0, unknown: 1, ok: 2, idle: 3 };
@@ -47,36 +47,37 @@ function tile(title, value, sub, chart) {
 
 function metrics(node, points, range) {
   const m = node.metrics || {};
+  const chart = { node, hourly: isHourlyRange(range) }; // for the hover readout
   const toggle =
     `<div class="segmented" role="group" aria-label="History range">` +
     RANGES.map(([id, text]) => `<button type="button" data-range="${id}" aria-pressed="${id === range}">${text}</button>`).join("") +
     `</div>`;
   return (
     `<section class="panel">${sectionHead("Resources", { action: toggle })}<div class="tiles">` +
-    tile("CPU", pct(m.cpuPercent, 1), isNum(m.load1) ? `Load ${num(m.load1, 2)}` : "", sparkline(points, "cpuPercent", { max: 100 })) +
-    tile("Memory", pct(m.memoryPercent, 1), `${bytes(m.memoryUsedBytes)} of ${bytes(m.memoryTotalBytes)}`, sparkline(points, "memoryPercent", { max: 100 })) +
-    tile("Disk", pct(m.diskPercent, 1), `${bytes(m.diskUsedBytes)} of ${bytes(m.diskTotalBytes)}${m.diskMount ? " on " + m.diskMount : ""}`, sparkline(points, "diskPercent", { max: 100 })) +
-    tile("Network in", rate(m.networkRxBytesPerSec), `Out ${rate(m.networkTxBytesPerSec)}`, sparkline(points, "networkRxBytesPerSec")) +
-    thermalTiles(m, points) +
+    tile("CPU", pct(m.cpuPercent, 1), isNum(m.load1) ? `Load ${num(m.load1, 2)}` : "", sparkline(points, "cpuPercent", { max: 100, ...chart })) +
+    tile("Memory", pct(m.memoryPercent, 1), `${bytes(m.memoryUsedBytes)} of ${bytes(m.memoryTotalBytes)}`, sparkline(points, "memoryPercent", { max: 100, ...chart })) +
+    tile("Disk", pct(m.diskPercent, 1), `${bytes(m.diskUsedBytes)} of ${bytes(m.diskTotalBytes)}${m.diskMount ? " on " + m.diskMount : ""}`, sparkline(points, "diskPercent", { max: 100, ...chart })) +
+    tile("Network in", rate(m.networkRxBytesPerSec), `Out ${rate(m.networkTxBytesPerSec)}`, sparkline(points, "networkRxBytesPerSec", chart)) +
+    thermalTiles(m, points, chart) +
     `</div></section>`
   );
 }
 
 // Temperature, CPU clock and throttling; tiles appear only when the node reports them.
-function thermalTiles(m, points) {
+function thermalTiles(m, points, chart = {}) {
   let html = "";
   if (isNum(m.temperatureC)) {
-    html += tile("Temperature", temp(m.temperatureC), m.temperatureLabel || "CPU", sparkline(points, "temperatureC", { max: 110 }));
+    html += tile("Temperature", temp(m.temperatureC), m.temperatureLabel || "CPU", sparkline(points, "temperatureC", { max: 110, ...chart }));
   }
   const clock = isNum(m.cpuFreqMhz) && isNum(m.cpuMaxFreqMhz) ? `${num(m.cpuFreqMhz / 1000, 1)} of ${num(m.cpuMaxFreqMhz / 1000, 1)} GHz` : "";
   const total = points.reduce((sum, p) => sum + (isNum(p.throttleEvents) ? p.throttleEvents : 0), 0);
   if (isNum(m.throttleCount) || isNum(m.throttleEvents)) {
     const sub = [clock && `clock ${clock}`, `${num(m.throttleCount ?? 0)} since boot`].filter(Boolean).join(" · ");
-    html += tile("Throttling", total ? `${num(total)} in range` : "None in range", sub, sparkline(points, "throttleEvents"));
+    html += tile("Throttling", total ? `${num(total)} in range` : "None in range", sub, sparkline(points, "throttleEvents", chart));
   } else if (isNum(m.cpuSpeedLimitPercent)) {
     html += tile("CPU speed limit", pct(m.cpuSpeedLimitPercent), m.cpuSpeedLimitPercent < 100 ? "limited by heat" : "not limited", "");
   } else if (clock) {
-    html += tile("CPU clock", pct(m.cpuFreqPercent), `${clock} (no throttle counter on this CPU)`, sparkline(points, "cpuFreqPercent", { max: 100 }));
+    html += tile("CPU clock", pct(m.cpuFreqPercent), `${clock} (no throttle counter on this CPU)`, sparkline(points, "cpuFreqPercent", { max: 100, ...chart }));
   }
   return html;
 }

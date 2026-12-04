@@ -2,7 +2,7 @@
 // services, environments): what makes up the number, node by node, from live data.
 
 import { esc, isNum, num, pct, bytes, rate, ago, temp } from "./format.js";
-import { dot, meter, sparkline, empty, envLevel, environmentRow, sortEnvironments, historyAttrs, lifeNote } from "./ui.js";
+import { dot, meter, sparkline, sparkSummary, empty, envLevel, environmentRow, sortEnvironments, historyAttrs, lifeNote } from "./ui.js";
 import { nodeLevel, nodeIssues, NODE_TEXT, serviceLevel, serviceText, serviceCounts, temperatureLevel } from "./health.js";
 import { groupByName } from "./processes.js";
 
@@ -43,7 +43,9 @@ const unreachableRow = (node) =>
 
 const trendOf = (history, node, key, max) => {
   const points = history(node.id);
-  return points.length ? sparkline(points, key, { height: 28, max }) : `<div class="spark-empty">Loading 24 hours…</div>`;
+  if (!points.length) return `<div class="spark-empty">Loading 24 hours…</div>`;
+  const summary = sparkSummary(points, key);
+  return sparkline(points, key, { height: 28, max, node }) + (summary ? `<p class="bd-summary">24 h · ${esc(summary)}</p>` : "");
 };
 
 // The busiest programs across the given nodes, grouped by name on each node.
