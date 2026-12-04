@@ -66,15 +66,15 @@ export function renderDetail(record) {
     .map((a) => `<li class="svc-row">${dot(a.resolvedAt ? "idle" : a.severity === "problem" ? "problem" : "warn")}<span class="svc-name">${esc(a.text)}<small>${esc(a.resolvedAt ? `resolved ${ago(a.resolvedAt)}` : a.firedAt ? `firing since ${ago(a.firedAt)}` : `waiting since ${ago(a.since)}`)}</small></span></li>`)
     .join("");
   return (
-    `<header class="detail-head">${dot(level)}<div><h2 id="detail-title">${esc(record.name)}</h2><p>${pill(level, stateText)} ${life.text ? `<span class="age">${esc(life.text)}</span>` : ""}</p></div></header>` +
+    `<header class="detail-head">${dot(level)}<div><h2 id="detail-title">${esc(record.name)}</h2><p>${pill(level, stateText)}${life.text ? `<span class="detail-since">${esc(life.text)}</span>` : ""}</p></div></header>` +
     `<div class="stats detail-stats">` +
     stat("Uptime 24h", uptimeText("24h"), "of the hours observed") +
-    stat("Uptime 7 days", uptimeText("7d")) +
-    stat("Uptime 30 days", uptimeText("30d")) +
+    stat("Uptime 7 days", uptimeText("7d"), "of the hours observed") +
+    stat("Uptime 30 days", uptimeText("30d"), "of the hours observed") +
     stat(running ? "Running" : "Last ran", running ? life.text.replace(/^for /, "") || "—" : record.lastRunningAt ? ago(record.lastRunningAt) : "never seen", record.stateSinceExact ? `since ${dateTime(record.stateSince)}` : "since tracking began") +
     `</div>` +
     `<section class="detail-section"><h3 class="sub-head">Last 7 days, by hour</h3>${hourStrip(record.hours || [])}</section>` +
-    `<section class="detail-section"><h3 class="sub-head">Details</h3><dl class="facts settings-facts">${facts.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${v}</dd>`).join("")}</dl></section>` +
+    `<section class="detail-section"><h3 class="sub-head">Details</h3><dl class="facts drawer-facts">${facts.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${v}</dd>`).join("")}</dl></section>` +
     `<section class="detail-section"><h3 class="sub-head">State changes <span class="count">${(record.events || []).length}</span></h3>` +
     (events ? `<ul class="svc-rows">${events}</ul>` : `<p class="muted-note">No changes recorded yet.</p>`) + `</section>` +
     (projects ? `<section class="detail-section"><h3 class="sub-head">Projects that depend on it</h3><ul class="svc-rows">${projects}</ul></section>` : "") +

@@ -2,9 +2,9 @@
 
 import { projectCards } from "./catalog.js";
 import { esc, label, ago, shortDate, isOverdue, isNum, daysSince, dateTime } from "./format.js";
-import { dot, projectPill, linkButtons, placeChip, empty, sectionHead, NON_NODE_LABELS } from "./ui.js";
+import { dot, projectPill, linkButtons, placeChip, empty, sectionHead, NON_NODE_LABELS, historyAttrs } from "./ui.js";
 import { serviceLevel, serviceText } from "./health.js";
-import { collapseRepeats, repeatBadge } from "./activity.js";
+import { collapseRepeats, repeatBadge, activityTag } from "./activity.js";
 
 const GROUPS = [
   ["active", "Live"],
@@ -53,8 +53,8 @@ function extras(p, tasks) {
 
 function row(p, data) {
   return (
-    `<article class="project-row${p.status === "archived" ? " is-archived" : ""}">` +
-    `<div class="project-main"><div class="project-title"><a href="#projects/${encodeURIComponent(p.id)}">${esc(p.name)}</a>${placeChip(p.node, data.nodes || [])}${quietTag(quietness(p, data.lifecycle))}</div>` +
+    `<article class="project-row${p.status === "archived" ? " is-archived" : ""}" data-project-open="${esc(p.id)}">` +
+    `<div class="project-main"><div class="project-title"><a href="#projects/${encodeURIComponent(p.id)}" data-project-link>${esc(p.name)}</a>${placeChip(p.node, data.nodes || [])}${quietTag(quietness(p, data.lifecycle))}</div>` +
     (p.description ? `<p class="clamp">${esc(p.description)}</p>` : "") +
     (p.nextAction ? `<p class="next"><span>Next</span>${esc(p.nextAction)}</p>` : "") +
     extras(p, data.tasks || []) +
@@ -138,7 +138,7 @@ function history(project, activity) {
   const mine = collapseRepeats(activity.filter((a) => a.projectId === project.id)).slice(0, 15);
   const action = `<button class="btn small" type="button" data-action="new-note" data-project="${esc(project.id)}">Add note</button>`;
   const body = mine.length
-    ? `<ul class="feed">${mine.map((a) => `<li><span class="feed-text">${a.kind === "note" ? '<span class="tag">Note</span>' : ""}${esc(a.text)}${repeatBadge(a)}</span><span class="feed-meta">${a.repeat > 1 ? "latest " : ""}${esc(ago(a.createdAt))}</span></li>`).join("")}</ul>`
+    ? `<ul class="feed">${mine.map((a) => `<li><span class="feed-text">${activityTag(a)}${esc(a.text)}${repeatBadge(a)}</span><span class="feed-meta">${a.repeat > 1 ? "latest " : ""}${esc(ago(a.createdAt))}</span></li>`).join("")}</ul>`
     : empty("No notes or changes yet");
   return `<section class="panel">${sectionHead("Notes & history", { action })}${body}</section>`;
 }
@@ -153,22 +153,75 @@ function linkedServices(p, nodes) {
     const s = node && (node.services || []).find((x) => x.name === name);
     const level = !node || !s ? "unknown" : node.status === "offline" ? "problem" : serviceLevel(s);
     const state = !node ? "Node not found" : !s ? "Not in the node's service list" : node.status === "offline" ? "Node unreachable" : serviceText(s);
-    return `<li class="svc-row level-${level}">${dot(level)}<span class="svc-name">${esc(name)}<small>${esc(node?.name || nodeId)}</small></span><span class="svc-state">${esc(state)}</span></li>`;
+    return `<li class="svc-row level-${level}"${s ? historyAttrs("service", nodeId, name) : ""}>${dot(level)}<span class="svc-name">${esc(name)}<small>${esc(node?.name || nodeId)}</small></span><span class="svc-state">${esc(state)}</span></li>`;
   });
   return `<h3 class="sub-head">Depends on</h3><ul class="svc-rows linked-services">${rows.join("")}</ul>`;
 }
 
-export function renderProjectDetail(data, id) {
-  const p = (data.projects || []).find((x) => x.id === id);
-  if (!p) return `<a class="back" href="#projects">← Projects</a>` + empty("Project not found", "It may have been removed.");
-  const facts = [
+const projectFacts = (p) =>
+  [
     ["Priority", p.priority && p.priority !== "medium" ? label(p.priority) : ""],
     ["Owner", p.owner],
     ["Due", p.dueDate ? shortDate(p.dueDate) : ""],
     ["Progress", isNum(p.progress) ? Math.round(p.progress) + "%" : ""],
     ["Last activity", p.lastActivityAt ? `${ago(p.lastActivityAt)} (${dateTime(p.lastActivityAt)})` : ""],
-    ["Record updated", ago(p.updatedAt)],
+    ["Record updated", p.updatedAt ? ago(p.updatedAt) : ""],
   ].filter(([, v]) => v);
+
+// The side panel a project card opens: everything on the project's page, without leaving the list.
+export function renderProjectPanel(data, id) {
+  const p = (data.projects || []).find((x) => x.id === id);
+  if (!p) return empty("Project not found", "It may have been removed.");
+  const q = quietness(p, data.lifecycle);
+  const facts = projectFacts(p);
+  const tasks = (data.tasks || []).filter((t) => t.projectId === p.id);
+  const order = { in_progress: 0, review: 1, todo: 2, done: 3 };
+  const open = tasks.filter((t) => t.status !== "done").sort((a, b) => order[a.status] - order[b.status]);
+  const done = tasks.length - open.length;
+  const notes = collapseRepeats((data.activity || []).filter((a) => a.projectId === p.id)).slice(0, 6);
+  const section = (title, body, { count = null, action = "" } = {}) =>
+    `<section class="detail-section"><div class="detail-section-head"><h3 class="sub-head">${esc(title)}${count !== null ? ` <span class="count">${count}</span>` : ""}</h3>${action}</div>${body}</section>`;
+  const taskRows = open
+    .map(
+      (t) =>
+        `<li><button class="task-line" type="button" data-action="edit-task" data-id="${esc(t.id)}">${dot(t.status === "todo" ? "neutral" : "info")}` +
+        `<span>${esc(t.title)}</span><small>${esc(label(t.status))}${t.dueDate ? " · due " + esc(shortDate(t.dueDate)) : ""}</small></button></li>`,
+    )
+    .join("");
+  const services = linkedServices(p, data.nodes || []);
+  const cards = projectCards(data.catalog, p.id);
+  return (
+    `<header class="detail-head"><div><h2 id="detail-title">${esc(p.name)}</h2>` +
+    `<p>${projectPill(p.status)}${placeChip(p.node, data.nodes || [])}${quietTag(q)}</p></div></header>` +
+    ((p.links || []).length ? `<div class="detail-links">${linkButtons(p.links, { max: 12 })}</div>` : "") +
+    (p.nextAction ? `<div class="callout callout-info"><strong>Next:</strong> ${esc(p.nextAction)}</div>` : "") +
+    (q && q.level === "warn" ? `<div class="callout callout-warn">${dot("warn")}No activity for ${q.days} days. If it is finished or abandoned, archive it.</div>` : "") +
+    section("About", (p.description ? `<p class="prose">${esc(p.description)}</p>` : `<p class="muted-note">No description yet.</p>`) +
+      (facts.length ? `<dl class="facts drawer-facts">${facts.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>` : "")) +
+    (services ? `<section class="detail-section">${services}</section>` : "") +
+    (cards ? `<section class="detail-section">${cards}</section>` : "") +
+    section(
+      "Open tasks",
+      (taskRows ? `<ul class="task-lines">${taskRows}</ul>` : `<p class="muted-note">No open tasks.</p>`) +
+        (done ? `<p class="muted-note">${done} done.</p>` : ""),
+      { count: open.length, action: `<button class="btn small" type="button" data-action="new-task" data-project="${esc(p.id)}">Add task</button>` },
+    ) +
+    section(
+      "Notes & history",
+      notes.length
+        ? `<ul class="feed">${notes.map((a) => `<li><span class="feed-text">${activityTag(a)}${esc(a.text)}${repeatBadge(a)}</span><span class="feed-meta">${a.repeat > 1 ? "latest " : ""}${esc(ago(a.createdAt))}</span></li>`).join("")}</ul>`
+        : `<p class="muted-note">No notes or changes yet.</p>`,
+      { action: `<button class="btn small" type="button" data-action="new-note" data-project="${esc(p.id)}">Add note</button>` },
+    ) +
+    `<div class="detail-actions"><a class="btn" href="#projects/${encodeURIComponent(p.id)}">Open project page</a>` +
+    `<button class="btn" type="button" data-action="edit-project" data-id="${esc(p.id)}">Edit</button></div>`
+  );
+}
+
+export function renderProjectDetail(data, id) {
+  const p = (data.projects || []).find((x) => x.id === id);
+  if (!p) return `<a class="back" href="#projects">← Projects</a>` + empty("Project not found", "It may have been removed.");
+  const facts = projectFacts(p);
   const q = quietness(p, data.lifecycle);
   return (
     `<a class="back" href="#projects">← Projects</a>` +

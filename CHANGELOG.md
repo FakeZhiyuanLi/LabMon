@@ -37,6 +37,20 @@ Dashboard:
   warnings and Needs-attention items, alerts, chart widgets, the trends and
   named nodes in a total's breakdown, and monitored devices on the Tailnet
   page now open the matching chart, service history, task or node.
+- **Projects open in a side panel.** Select a project card (or its name) on
+  the Projects page or a node's page for its status, links, next step,
+  description, dependent services, open tasks and recent notes, with Edit and
+  a link to the full page. A dependent service opens its history, with a way
+  back to the project. A modified click on the name still opens the page.
+- **Resolved alerts are green.** On Activity and the activity widget, an alert
+  that cleared is tagged Resolved in green instead of a red Alert.
+- **Layout fixes.** A node page with nothing for the side column gives its
+  services the full width, and the side-by-side panels stack when the page is
+  narrow instead of squeezing logins to a letter per line. Service lists keep
+  room for the name next to a long status. In the history panel the status dot
+  sits centred in its badge, the "for …" text uses the regular font, every
+  uptime has the same caption, and the details line up. Activity tags fit their
+  text instead of filling the row, and section headings wrap on small screens.
 
 ## 0.4.1 (2026-12-03)
 

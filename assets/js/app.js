@@ -8,7 +8,7 @@ import { attentionItems } from "./health.js";
 import { $, $$, sparkReadout } from "./ui.js";
 import { BUILTIN_PAGES, resolveRoute, pageOf, pageTitle, navHTML, renderPage, historyNeeds, previewBanner, landingId } from "./dashboard.js";
 import { renderNodes, selectedNodeId } from "./nodes.js";
-import { renderProjectList, renderProjectDetail, defaultProjectFilters } from "./projects.js";
+import { renderProjectList, renderProjectDetail, renderProjectPanel, defaultProjectFilters } from "./projects.js";
 import { renderTasks, defaultTaskFilters } from "./tasks.js";
 import { renderActivity, defaultActivityFilters } from "./activity.js";
 import { renderServices, defaultServiceFilters, failedServiceCount } from "./services.js";
@@ -51,7 +51,8 @@ const state = {
   chartHover: null, // the chart under the pointer, whose readout a poll should not redraw away
   metric: null, // the node resource whose panel is open: { kind, node, range, processes, loading }
   breakdownPending: false, // a side panel update held back while a chart in it is read
-  detailBack: null, // the breakdown to return to from a service's history
+  detailBack: null, // the breakdown or project to return to from a service's history
+  project: null, // the project open in the side panel
   pointerDown: false,
   pendingRender: false,
   lastHTML: "",
@@ -134,6 +135,7 @@ function render() {
   }
   state.pendingRender = false;
   renderChrome();
+  renderProjectBody();
 }
 
 function renderNav() {
@@ -475,14 +477,20 @@ function forgetDrawerHover() {
   if (state.chartHover && $("#detail").contains(state.chartHover)) state.chartHover = null;
   state.breakdownPending = false;
 }
+function backLabel(back) {
+  if (back.project) return (state.data?.projects || []).find((p) => p.id === back.project)?.name || "the project";
+  return TOTAL_TITLES[back.kind] || "the totals";
+}
 const backButton = () =>
-  state.detailBack ? `<button type="button" class="btn ghost small detail-back" data-total-back>← Back to ${esc(TOTAL_TITLES[state.detailBack.kind] || "the totals")}</button>` : "";
+  state.detailBack ? `<button type="button" class="btn ghost small detail-back" data-total-back>← Back to ${esc(backLabel(state.detailBack))}</button>` : "";
 async function openDetail(key) {
   const target = parseHistoryKey(key);
   if (!target) return;
   if (state.breakdown) state.detailBack = { kind: state.breakdown.kind, nodeIds: state.breakdown.nodeIds };
+  else if (state.project) state.detailBack = { project: state.project };
   state.breakdown = null;
   state.metric = null;
+  state.project = null;
   forgetDrawerHover();
   $("#detail").classList.remove("drawer-wide");
   $("#detail-kind").textContent = "History";
@@ -551,6 +559,7 @@ function openTotal(kind, nodeIds = null) {
   if (!TOTAL_KINDS.includes(kind)) return;
   state.breakdown = { kind, nodeIds, processes: new Map() };
   state.metric = null;
+  state.project = null;
   state.detailBack = null;
   forgetDrawerHover();
   $("#detail").classList.remove("drawer-wide");
@@ -562,6 +571,35 @@ function openTotal(kind, nodeIds = null) {
   renderBreakdownBody();
   $("#detail-body").scrollTop = 0;
   loadBreakdown();
+}
+
+// A project, opened from its card (projects.js), kept current while open.
+let projectHTML = "";
+function renderProjectBody() {
+  if (!state.project || !state.data || !$("#detail").open) return;
+  const html = renderProjectPanel(state.data, state.project);
+  if (html === projectHTML) return;
+  const body = $("#detail-body");
+  const top = body.scrollTop;
+  body.innerHTML = html;
+  body.scrollTop = top;
+  projectHTML = html;
+}
+function openProject(id) {
+  if (!(state.data?.projects || []).some((p) => p.id === id)) return;
+  state.breakdown = null;
+  state.metric = null;
+  state.detailBack = null;
+  state.project = id;
+  projectHTML = "";
+  forgetDrawerHover();
+  ++detailRequest; // a history that is still loading must not replace this
+  $("#detail").classList.remove("drawer-wide");
+  $("#detail-kind").textContent = "Project";
+  const dialog = $("#detail");
+  if (!dialog.open) dialog.showModal();
+  renderProjectBody();
+  $("#detail-body").scrollTop = 0;
 }
 
 // One node's resource, expanded (metric.js): a large chart over a chosen range, kept live while open.
@@ -613,6 +651,7 @@ function openMetric(kind, nodeId, range = null) {
   if (state.breakdown) state.detailBack = { kind: state.breakdown.kind, nodeIds: state.breakdown.nodeIds };
   else if (!state.metric) state.detailBack = null;
   state.breakdown = null;
+  state.project = null;
   const keep = state.metric && state.metric.node === nodeId ? state.metric.range : null;
   state.metric = { kind, node: nodeId, range: range || keep || (onNodePage(nodeId) ? state.range : "24h"), processes: null };
   metricHTML = "";
@@ -702,8 +741,21 @@ document.addEventListener("click", (event) => {
     return;
   }
   if (event.target.closest("[data-total-back]") && state.detailBack) {
-    openTotal(state.detailBack.kind, state.detailBack.nodeIds);
+    if (state.detailBack.project) openProject(state.detailBack.project);
+    else openTotal(state.detailBack.kind, state.detailBack.nodeIds);
     return;
+  }
+  // A project card opens its panel; its name is a real link, so a modified click still opens the page in a new tab.
+  const projectCard = event.target.closest("[data-project-open]");
+  if (projectCard && !event.defaultPrevented) {
+    const control = event.target.closest("a, button, input, select, textarea, summary");
+    const modified = event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0;
+    const selecting = !control && String(getSelection?.() || "").length > 0;
+    if ((!control || control.matches("[data-project-link]")) && !modified && !selecting) {
+      event.preventDefault();
+      openProject(projectCard.dataset.projectOpen);
+      return;
+    }
   }
   const historyRow = event.target.closest("[data-history]");
   if (historyRow && (!event.target.closest("a, button") || event.target.closest("a, button") === historyRow)) {
@@ -867,9 +919,11 @@ $("#detail").addEventListener("close", () => {
   if ($("#detail").open) return; // reopened before this queued event arrived
   state.breakdown = null;
   state.metric = null;
+  state.project = null;
   state.detailBack = null;
   breakdownHTML = "";
   metricHTML = "";
+  projectHTML = "";
   forgetDrawerHover();
   $("#detail").classList.remove("drawer-wide");
   if (state.route.view === "nodes" && state.route.sub) {

@@ -103,6 +103,9 @@ function sessionsPanel(node) {
   return `<section class="panel">${sectionHead("Logins", { count: sessions ? sessions.length : null })}${now}${recent}${failedLine}</section>`;
 }
 
+// Two columns only when both have something; otherwise the one panel takes the full width.
+const sideBySide = (main, side) => (side ? `<div class="split">${main}<div>${side}</div></div>` : main);
+
 function services(node) {
   const list = [...(node.services || [])].sort(
     (a, b) => SERVICE_ORDER[serviceLevel(a)] - SERVICE_ORDER[serviceLevel(b)] || a.name.localeCompare(b.name),
@@ -146,7 +149,7 @@ function projectsHere(node, projects) {
   const rows = here
     .map(
       (p) =>
-        `<li class="proj-line"><span class="proj-line-head"><a class="strong-link" href="#projects/${encodeURIComponent(p.id)}">${esc(p.name)}</a>${projectPill(p.status)}</span>${linkButtons(p.links, { compact: true })}</li>`,
+        `<li class="proj-line" data-project-open="${esc(p.id)}"><span class="proj-line-head"><a class="strong-link" href="#projects/${encodeURIComponent(p.id)}" data-project-link>${esc(p.name)}</a>${projectPill(p.status)}</span>${linkButtons(p.links, { compact: true })}</li>`,
     )
     .join("");
   return `<section class="panel">${sectionHead("Projects", { count: here.length })}<ul class="svc-list">${rows}</ul></section>`;
@@ -375,7 +378,7 @@ export function renderNodes(data, { nodeId, range, points, processes }) {
     `<p class="lede">${node.transport === "ssh" ? '<span class="tag" title="Read over SSH, not Tailscale">SSH</span>' : ""}${esc(node.role || "")}</p><p class="meta">${metaLine(node)}</p></div></header>` +
     banner +
     metrics(node, points, range) +
-    `<div class="split">${services(node)}<div>${environments(node)}${sessionsPanel(node)}${projectsHere(node, data.projects || [])}</div></div>` +
+    sideBySide(services(node), environments(node) + sessionsPanel(node) + projectsHere(node, data.projects || [])) +
     (processes ? renderProcesses(processes, (node.metrics || {}).cpuCores) : "") +
     diagnostics(node) +
     `</div></div>`
