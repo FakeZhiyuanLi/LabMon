@@ -302,19 +302,50 @@ class SetupTests(unittest.TestCase):
                                  {"type": "systemd", "unit": "syncthing.service", "label": "syncthing", "scope": "user"},
                                  {"type": "docker", "container": "web", "label": "web"}, {"type": "pm2", "app": "api", "label": "api"}])
 
-    def test_existing_hub_keys_can_be_restricted_or_removed(self):
+    def test_the_owners_own_login_key_is_never_removed_or_restricted_by_default(self):
+        # The bundle carries the owner's public key. Where it was already authorized (their own login),
+        # remove-key and restrict-key must leave it alone, or uninstalling would lock the owner out.
         from support import PUBKEY
+        enrollment = {"coordinator_pubkey": PUBKEY}
         with tempfile.TemporaryDirectory() as temp:
             home = Path(temp)
             (home / ".ssh").mkdir()
-            (home / ".ssh/authorized_keys").write_text("ssh-ed25519 AAAAother me\n" + PUBKEY + "\n")
+            keys = home / ".ssh/authorized_keys"
+            original = "ssh-ed25519 AAAAother me\n" + PUBKEY + "\n"
+            keys.write_text(original)
             with patch.object(prepare_node, "HOME", home):
-                self.assertEqual(prepare_node.restrict_existing_key({"coordinator_pubkey": PUBKEY})["key"], "restricted")
-                self.assertEqual(prepare_node.restrict_existing_key({"coordinator_pubkey": PUBKEY})["key"], "already restricted")
-                lines = (home / ".ssh/authorized_keys").read_text().splitlines()
-                self.assertTrue(lines[1].startswith('restrict,command="cat '))
-                self.assertEqual(prepare_node.remove_key({"coordinator_pubkey": PUBKEY})["removed"], 1)
-                self.assertEqual((home / ".ssh/authorized_keys").read_text(), "ssh-ed25519 AAAAother me\n")
+                removed = prepare_node.remove_key(enrollment)
+                self.assertEqual((removed["removed"], removed["kept"]), (0, 1))
+                self.assertIn("--login-key", removed["note"])
+                refused = prepare_node.restrict_existing_key(enrollment)
+                self.assertFalse(refused["ok"])
+                self.assertIn("--login-key", refused["error"])
+                self.assertEqual(keys.read_text(), original)
+                # Only when the owner says so.
+                self.assertEqual(prepare_node.restrict_existing_key(enrollment, login_key=True)["key"], "restricted")
+                self.assertEqual(prepare_node.restrict_existing_key(enrollment)["key"], "already restricted")
+                self.assertTrue(keys.read_text().splitlines()[1].startswith('restrict,command="cat '))
+                keys.write_text(original)
+                self.assertEqual(prepare_node.remove_key(enrollment, login_key=True)["removed"], 1)
+                self.assertEqual(keys.read_text(), "ssh-ed25519 AAAAother me\n")
+
+    def test_remove_key_takes_away_the_line_labmon_added(self):
+        from support import PUBKEY
+        enrollment = {"coordinator_pubkey": PUBKEY}
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp)
+            (home / ".ssh").mkdir()
+            keys = home / ".ssh/authorized_keys"
+            keys.write_text("ssh-ed25519 AAAAother me\n")
+            with patch.object(prepare_node, "HOME", home):
+                self.assertEqual(prepare_node.install_authorized_key(enrollment), "added")
+                self.assertEqual(prepare_node.remove_key(enrollment), {"ok": True, "removed": 1})
+                self.assertEqual(keys.read_text(), "ssh-ed25519 AAAAother me\n")
+                # Both lines present: the enrollment line goes, the login line stays.
+                keys.write_text(PUBKEY + "\n" + prepare_node.restricted_key_line(PUBKEY) + "\n")
+                result = prepare_node.remove_key(enrollment)
+                self.assertEqual((result["removed"], result["kept"]), (1, 1))
+                self.assertEqual(keys.read_text(), PUBKEY + "\n")
 
 
 if __name__ == "__main__":

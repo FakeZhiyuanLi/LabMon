@@ -31,7 +31,9 @@ On the **node**, check that:
 - it is on your tailnet, and its Tailscale machine name is the node id you
   will use (for example `nas` for `nas.<your-tailnet>.ts.net`);
 - it has Python 3.9 or newer with `venv`. On Debian and Ubuntu, run
-  `sudo apt install python3-venv`;
+  `sudo apt install python3-venv`. Python 3.10 or newer is better: with 3.9
+  the collector can only use an older Glances that has known vulnerabilities,
+  and `prepare_node.py` warns you about it;
 - an SSH server runs on it. On a Mac, turn on **Remote Login**;
 - it can reach the internet, to install Glances from PyPI;
 - it has an account with the same name as `node_user` in the hub config
@@ -131,7 +133,8 @@ On the **hub**, check that:
 </Steps>
 
 After approval, you can run `python3 prepare_node.py remove-key` on the node
-if you want the hub's enrollment key gone.
+if you want the enrollment key line gone. It removes only the line that
+enrollment added, never a key you log in to the node with.
 
 ### If a check fails
 

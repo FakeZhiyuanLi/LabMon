@@ -1,5 +1,30 @@
 # Changelog
 
+## Unreleased
+
+Security fixes found in a review before the first release.
+
+- **A Glances without known vulnerabilities.** New bundles install Glances
+  4.5.9 on Python 3.10 and newer. Glances 4.4.1, which LabMon installed
+  before, has 24 published CVEs; several are in the REST API that each node
+  serves. Python 3.9 can still only run 4.4.1, so `prepare_node.py` builds the
+  collector's venv with a newer Python when the node has one, and prints a
+  warning when it does not. Running `prepare_node.py install` again now
+  upgrades an existing collector and restarts it.
+- Every collector package is pinned by version **and hash**
+  (`agent/glances-requirements.txt`); pip refuses a file that does not match.
+  `scripts/check_pins.py` checks the pins against PyPI's advisories.
+- The collector answers only requests addressed to the node's own tailnet
+  address or name (Glances' Host check), and no longer asks PyPI whether a
+  newer Glances exists.
+- **`remove-key` can no longer lock you out.** The enrollment bundle carries
+  your own public SSH key. `prepare_node.py remove-key` used to delete every
+  line with that key, including the one you log in to the node with;
+  `restrict-key` rewrote it. Both now touch only the line that enrollment
+  added, unless you pass `--login-key`.
+- To bring a node that is already enrolled up to date, see "Upgrade Glances
+  on a node" in `docs/operations.md`.
+
 ## 0.4.1 (2026-12-03)
 
 - **Collector passwords.** Each node added from a bundle gets its own random

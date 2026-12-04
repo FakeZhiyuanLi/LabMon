@@ -1,0 +1,12 @@
+# The Glances collector that prepare_node.py installs on a Tailscale node.
+# Python 3.10+ gets a Glances release with no known advisories. Python 3.9 can
+# only run Glances 4.4.1, which has known vulnerabilities: prepare_node.py uses
+# a newer interpreter for the collector when the node has one, and warns when
+# it does not.
+#
+# After changing a version here, write the pins again (needs uv):
+#   uv pip compile --universal --python-version 3.9 --generate-hashes \
+#     --no-header --no-annotate agent/glances-requirements.in -o agent/glances-requirements.txt
+# then check them: python3 scripts/check_pins.py
+glances[web]==4.5.9 ; python_version >= "3.10"
+glances[web]==4.4.1 ; python_version < "3.10"

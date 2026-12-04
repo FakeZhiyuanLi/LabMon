@@ -224,6 +224,36 @@ An SSH node needs no restart: the hub runs the readers each time it polls.
 Copy the same files to `~/.local/share/labmon-agent/` on that node with your
 own SSH access.
 
+### Upgrade Glances on a node
+
+A Tailscale node runs Glances from its own venv, with every package pinned by
+version and hash in `agent/glances-requirements.txt`. When `CHANGELOG.md` says
+the pins changed (for example for a security fix in Glances), copy the file
+from the hub and install from it on the node:
+
+```sh
+cd ~/LabMon
+scp agent/glances-requirements.txt <user>@<node>:.local/share/labmon-agent/
+```
+
+```sh
+# On the node
+cd ~/.local/share/labmon-agent
+venv/bin/python --version
+venv/bin/pip install --require-hashes -r glances-requirements.txt
+```
+
+Then restart the collector as above. Glances releases without known
+vulnerabilities need **Python 3.10 or newer**. If `venv/bin/python --version`
+shows 3.9, the venv can only hold Glances 4.4.1: install a newer Python on the
+node, build the venv again with it, and then run the `pip install` line:
+
+```sh
+python3.12 -m venv --clear ~/.local/share/labmon-agent/venv
+```
+
+SSH nodes do not use Glances.
+
 ## Back up and restore
 
 ```sh
@@ -297,10 +327,17 @@ rm ~/Library/LaunchAgents/local.labmon.agent.plist
 ```
 
 ```sh
-# From the node's bundle folder; or delete the hub's line in ~/.ssh/authorized_keys
+# From the node's bundle folder. It removes only the line that enrollment added.
 python3 prepare_node.py remove-key
 rm -r ~/.local/share/labmon-agent ~/.config/labmon-agent ~/.local/state/labmon-agent
+rm -rf ~/labmon-onboarding   # the bundle, if `deliver` unpacked it here
 ```
+
+`remove-key` never deletes the owner's own login key: if you log in to the
+node with the key that the bundle carried, that line stays and the command
+says so. Without the bundle folder, delete the line that starts with
+`restrict,command="cat ` and ends in `labmon-agent/manifest.json" ...` from
+`~/.ssh/authorized_keys` by hand.
 
 For an SSH node, run this on the hub. It removes the hub's key and the
 readers:

@@ -158,7 +158,10 @@ installed on it.
 
 The node id must be the machine's Tailscale name (`rack1` for
 `rack1.<tailnet>`). The node needs Python 3.9+, an SSH server (Remote Login
-on a Mac) and internet access to install Glances from PyPI.
+on a Mac) and internet access to install Glances from PyPI. Python 3.10 or
+newer is better: on 3.9 the collector can only use an older Glances with known
+vulnerabilities, and `prepare_node.py` prints a `warning` that you must show
+the owner.
 
 The hub needs an SSH key pair: enrolling puts the public key on the node, so
 the hub can read the node's answer. If `setup check` reported `ssh-key`, ask

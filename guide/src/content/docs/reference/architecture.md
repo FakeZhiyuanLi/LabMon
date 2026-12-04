@@ -58,6 +58,7 @@ is visible on the tailnet is never adopted automatically.
 | `scripts/health_checks.py` | Health checks, limited to allowed hosts |
 | `scripts/tailnet_identity.py` | Identifies callers with `tailscale whois`; access roles |
 | `scripts/node_registry.py` | Registry validation, Tailscale comparison and retire |
+| `agent/glances-requirements.txt`, `scripts/check_pins.py` | The collector's pinned packages, and a check of them against PyPI's advisories |
 | `scripts/node_enroll.py` | Bundle, deliver, enroll, and SSH nodes |
 | `agent/prepare_node.py` | Node setup (Linux systemd, macOS launchd) |
 | `agent/read_services.py` | The read-only service reader |

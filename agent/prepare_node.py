@@ -11,6 +11,7 @@ Commands (all print JSON):
   install   idempotent install of SSH access, Glances collector, service list
   manifest  write the evidence manifest for the hub to pull
   all       check, install, manifest
+  remove-key    delete the enrollment key line this script added (after the hub approved the node)
 
 Python 3.9+ standard library only, so it runs on a stock macOS or Linux install.
 """
@@ -44,6 +45,12 @@ GLANCES_PLUGINS = "cpu,mem,load,network,fs,sensors,uptime,system,amps"
 SERVICES_REFRESH_SECONDS = 30
 COMMAND_TIMEOUT = 30
 PIP_TIMEOUT = 600
+# Glances releases without known vulnerabilities need Python 3.10. An older Python can only run
+# Glances 4.4.1 (see payload/glances-requirements.txt), so the collector prefers a newer interpreter.
+SAFE_PYTHON = (3, 10)
+NEWER_PYTHONS = ("python3.14", "python3.13", "python3.12", "python3.11", "python3.10")
+PYTHON_DIRS = ("~/.local/bin", "/opt/homebrew/bin", "/usr/local/bin")  # often missing from PATH over SSH
+MANIFEST_MARK = "labmon-agent/manifest.json"
 
 
 class PrepareError(Exception):
@@ -213,29 +220,55 @@ def _key_lines(pubkey):
     return path, lines, [i for i, line in enumerate(lines) if not line.lstrip().startswith("#") and _has_key(line, wanted)]
 
 
-def restrict_existing_key(enrollment):
-    """Rewrite an earlier, unrestricted copy of the hub's key so it can only read the manifest."""
+def _labmon_wrote(line):
+    """True for the line this script adds: the key limited to printing the manifest.
+
+    The bundle carries the hub owner's own public key. When that key was already in
+    authorized_keys (it is how the owner logs in here), its line is not LabMon's, and
+    removing or restricting it would take the owner's SSH access away.
+    """
+    return line.lstrip().startswith("restrict,command=") and MANIFEST_MARK in line
+
+
+def restrict_existing_key(enrollment, login_key=False):
+    """Limit the hub owner's key to reading the manifest. It can then no longer open a shell here."""
     pubkey = enrollment["coordinator_pubkey"].strip()
     path, lines, found = _key_lines(pubkey)
     if not found:
         return {"ok": True, "key": "absent"}
-    changed = 0
-    for index in found:
-        if not lines[index].lstrip().startswith("restrict,command="):
-            lines[index] = restricted_key_line(pubkey)
-            changed += 1
-    if changed:
-        write_private(path, "\n".join(lines) + "\n")
-    return {"ok": True, "key": "restricted" if changed else "already restricted", "lines": changed}
+    login = [index for index in found if not _labmon_wrote(lines[index])]
+    if not login:
+        return {"ok": True, "key": "already restricted", "lines": 0}
+    if not login_key:
+        return {"ok": False, "key": "unchanged", "error":
+                "This key is the hub owner's own login key for this machine. Restricting it means that key can no longer "
+                "open a shell or copy files here. If you can still log in another way and want that, run: "
+                "python3 prepare_node.py restrict-key --login-key"}
+    for index in login:
+        lines[index] = restricted_key_line(pubkey)
+    write_private(path, "\n".join(lines) + "\n")
+    return {"ok": True, "key": "restricted", "lines": len(login)}
 
 
-def remove_key(enrollment):
-    """Remove the hub's key once enrollment is done; the hub never needs SSH again."""
+def remove_key(enrollment, login_key=False):
+    """Remove the line LabMon added for enrollment; the hub never needs SSH again.
+
+    A line with the same key that LabMon did not write is the owner's own login and stays,
+    unless ``login_key`` is set.
+    """
     pubkey = enrollment["coordinator_pubkey"].strip()
     path, lines, found = _key_lines(pubkey)
-    if found:
-        write_private(path, "".join(line + "\n" for i, line in enumerate(lines) if i not in found))
-    return {"ok": True, "removed": len(found)}
+    login = [index for index in found if not _labmon_wrote(lines[index])]
+    drop = set(found) if login_key else set(found) - set(login)
+    if drop:
+        write_private(path, "".join(line + "\n" for i, line in enumerate(lines) if i not in drop))
+    result = {"ok": True, "removed": len(drop)}
+    if login and not login_key:
+        result["kept"] = len(login)
+        result["note"] = ("Kept the hub owner's own login key: LabMon did not add that line, and removing it would end the "
+                          "owner's SSH access to this machine. To remove it as well, make sure you can still log in another "
+                          "way, then run: python3 prepare_node.py remove-key --login-key")
+    return result
 
 
 def default_services(reader=None):
@@ -287,15 +320,19 @@ def collector_auth(enrollment):
     return username, hashed
 
 
-def glances_conf(locked=False):
+def glances_conf(locked=False, hosts=()):
     # The hub polls server-side, so no browser CORS origin is needed.
     if " " in str(AGENT_DIR) or " " in str(SERVICES_CONFIG) or " " in sys.executable:
         raise PrepareError("Glances AMP commands cannot contain spaces in paths")
     command = f"{sys.executable} {AGENT_DIR / 'read_services.py'} --config {SERVICES_CONFIG}"
     # Glances reads <username>.pwd from this folder instead of asking for a password.
     passwords = f"[passwords]\nlocal_password_path={AGENT_DIR}\n\n" if locked else ""
+    # Glances 4.5 answers only requests whose Host is one of these (the node's own tailnet address and
+    # name, which is what the hub sends), so a web page cannot reach it through DNS rebinding.
+    allowed = [host for host in hosts if host and re.fullmatch(r"[A-Za-z0-9.:-]+", host)]
+    outputs = "[outputs]\n" + (f"webui_allowed_hosts={','.join(allowed)}\n" if allowed else "")
     return (
-        "[outputs]\n\n"
+        outputs + "\n"
         + passwords +
         "[amp_services]\n"
         "enable=true\n"
@@ -325,6 +362,7 @@ def glances_command(enrollment, ipv4):
     auth = collector_auth(enrollment)
     return [str(AGENT_DIR / "venv/bin/glances"), "-C", str(AGENT_DIR / "glances.conf"), "-w", "-B", ipv4,
             "-p", str(port), "--disable-process", "--disable-webui", "--disable-autodiscover", "--disable-history",
+            "--disable-check-update",  # no request to PyPI from the node; the versions are pinned
             "--disable-plugin", "all", "--enable-plugin", GLANCES_PLUGINS, "-t", "5"] + (["-u", auth[0]] if auth else [])
 
 
@@ -379,22 +417,58 @@ WantedBy=default.target
 """
 
 
-def install_glances(enrollment, ipv4, bundle=BUNDLE):
+def python_version(executable):
+    """(major, minor) of an interpreter, or None if it does not run."""
+    result = run([str(executable), "-c", "import sys; print('%d.%d' % sys.version_info[:2])"])
+    found = re.fullmatch(r"(\d+)\.(\d+)", result.stdout.strip()) if result.returncode == 0 else None
+    return (int(found[1]), int(found[2])) if found else None
+
+
+def collector_python(current=None):
+    """(interpreter, version) for the collector's venv: this Python, or a newer one when this is older than 3.10."""
+    current = current or sys.version_info[:2]
+    if current >= SAFE_PYTHON:
+        return sys.executable, tuple(current)
+    search = os.pathsep.join([os.environ.get("PATH", ""), *(str(Path(d).expanduser()) for d in PYTHON_DIRS)])
+    for name in NEWER_PYTHONS:
+        found = shutil.which(name, path=search)
+        version = python_version(found) if found else None
+        if version and version >= SAFE_PYTHON:
+            return found, version
+    return sys.executable, tuple(current)
+
+
+def old_python_warning(version):
+    return (f"The collector runs on Python {version[0]}.{version[1]}, which can only use Glances 4.4.1. That release has known "
+            "vulnerabilities, fixed in Glances 4.5.6 and later, which need Python 3.10. Install Python 3.10 or newer on this "
+            "node and run `python3 prepare_node.py install` again. Until then, the collector's password and its "
+            "Tailscale-only address are what protect it.")
+
+
+def install_glances(enrollment, ipv4, bundle=BUNDLE, dns_name=""):
     AGENT_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
     venv = AGENT_DIR / "venv"
-    if not (venv / "bin/glances").exists():
-        made = run([sys.executable, "-m", "venv", str(venv)], timeout=PIP_TIMEOUT)
+    python, wanted = collector_python()
+    version = python_version(venv / "bin/python") if (venv / "bin/pip").exists() else None
+    if version is None or version < SAFE_PYTHON <= wanted:  # no venv yet, or one that a newer Python can replace
+        made = run([python, "-m", "venv", "--clear", str(venv)], timeout=PIP_TIMEOUT)
         if made.returncode != 0:
             raise PrepareError("Could not create the Glances venv: " + made.stderr.strip()[:300])
-        pip = run([str(venv / "bin/pip"), "install", "--disable-pip-version-check", "-r",
-                   str(bundle / "payload/glances-requirements.txt")], timeout=PIP_TIMEOUT)
-        if pip.returncode != 0:
-            raise PrepareError("Glances install failed: " + pip.stderr.strip()[-600:])
+        version = wanted
+    # On every run: pip changes nothing when the pinned versions are installed, and brings an older
+    # collector up to them. Every file must match a hash recorded in the requirements.
+    pip = run([str(venv / "bin/pip"), "install", "--disable-pip-version-check", "--require-hashes", "-r",
+               str(bundle / "payload/glances-requirements.txt")], timeout=PIP_TIMEOUT)
+    if pip.returncode != 0:
+        raise PrepareError("Glances install failed: " + pip.stderr.strip()[-600:])
     auth = collector_auth(enrollment)
     if auth:  # only the hub knows the password; this is the hash Glances compares against
         write_private(AGENT_DIR / f"{auth[0]}.pwd", auth[1])
-    write_private(AGENT_DIR / "glances.conf", glances_conf(locked=bool(auth)))
+    write_private(AGENT_DIR / "glances.conf", glances_conf(locked=bool(auth), hosts=(ipv4, dns_name)))
     argv = glances_command(enrollment, ipv4)
+    result = {"python": f"{version[0]}.{version[1]}"}
+    if version < SAFE_PYTHON:
+        result["warning"] = old_python_warning(version)
     if is_macos():
         plist = HOME / "Library/LaunchAgents" / f"{LAUNCHD_LABEL}.plist"
         write_private(plist, launchd_plist(argv), mode=0o644)
@@ -403,14 +477,16 @@ def install_glances(enrollment, ipv4, bundle=BUNDLE):
         loaded = run(["launchctl", "bootstrap", domain, str(plist)])
         if loaded.returncode != 0:
             raise PrepareError("launchctl bootstrap failed: " + loaded.stderr.strip()[:300])
-        return {"manager": "launchd", "unit": str(plist)}
+        return {"manager": "launchd", "unit": str(plist), **result}
     unit = HOME / ".config/systemd/user" / SYSTEMD_UNIT
     write_private(unit, systemd_unit(argv), mode=0o644)
-    for argv_step in (["systemctl", "--user", "daemon-reload"], ["systemctl", "--user", "enable", "--now", SYSTEMD_UNIT]):
+    # restart, not only start: a collector that was already running must pick up a new Glances or config.
+    for argv_step in (["systemctl", "--user", "daemon-reload"], ["systemctl", "--user", "enable", SYSTEMD_UNIT],
+                      ["systemctl", "--user", "restart", SYSTEMD_UNIT]):
         step = run(argv_step)
         if step.returncode != 0:
             raise PrepareError(" ".join(argv_step) + " failed: " + step.stderr.strip()[:300])
-    return {"manager": "systemd", "unit": str(unit)}
+    return {"manager": "systemd", "unit": str(unit), **result}
 
 
 def install(enrollment, bundle=BUNDLE):
@@ -421,7 +497,10 @@ def install(enrollment, bundle=BUNDLE):
     STATE_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
     steps = {"authorized_key": install_authorized_key(enrollment)}
     steps["service_reader"] = install_service_reader(bundle)
-    steps["collector"] = install_glances(enrollment, preflight["tailscale"]["ipv4"], bundle)
+    steps["collector"] = install_glances(enrollment, preflight["tailscale"]["ipv4"], bundle,
+                                         dns_name=preflight["tailscale"].get("dns_name", ""))
+    if steps["collector"].get("warning"):
+        steps["warning"] = steps["collector"]["warning"]  # where the person running this sees it
     if not is_macos():
         steps["note"] = "On a headless Linux node run `loginctl enable-linger \"$(id -un)\"` so the collector survives logout."
     return {"ok": True, "steps": steps}
@@ -469,6 +548,9 @@ def manifest(enrollment):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("command", choices=("check", "install", "manifest", "all", "restrict-key", "remove-key"))
+    parser.add_argument("--login-key", action="store_true",
+                        help="with remove-key or restrict-key: also change the hub owner's own login key, not only the line "
+                             "LabMon added. That key then loses its SSH access to this machine.")
     args = parser.parse_args(argv)
     os.umask(0o077)
     try:
@@ -480,9 +562,9 @@ def main(argv=None):
         elif args.command == "manifest":
             result = manifest(enrollment)
         elif args.command == "restrict-key":
-            result = restrict_existing_key(enrollment)
+            result = restrict_existing_key(enrollment, login_key=args.login_key)
         elif args.command == "remove-key":
-            result = remove_key(enrollment)
+            result = remove_key(enrollment, login_key=args.login_key)
         else:
             result = {"install": install(enrollment), "manifest": manifest(enrollment)}
             result["ok"] = True

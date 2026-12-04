@@ -455,6 +455,7 @@ the spec format and notes for each provider are in
 | `assets/js/dashboard.js`, `assets/js/widgets.js` | Render the navigation and pages from the spec |
 | `scripts/node_registry.py` | Registry validation, Tailscale comparison and retire |
 | `scripts/node_enroll.py`, `scripts/node_ssh.py` | Bundle, deliver and enroll; adding and removing SSH nodes |
+| `agent/glances-requirements.txt`, `scripts/check_pins.py` | The collector's pinned packages, and a check of them against PyPI's advisories |
 | `scripts/ssh_collector.py` | Reads SSH nodes with the hub's key and a pinned host key |
 | `agent/prepare_node.py` | Node setup (Linux systemd / macOS launchd) |
 | `agent/read_*.py`, `agent/macos_sensors.py` | The read-only readers: services, containers and VMs, facts, processes, a whole reading for SSH nodes |
@@ -580,10 +581,17 @@ The security of LabMon rests on these points. Read them before you install it.
    secrets, expire after 24 hours by default, and carry a one-time nonce.
    Identity is checked against Tailscale and `known_hosts`, not against what
    the node reports. The registry, backups and receipts are written with mode
-   `0600`. Glances and every one of its dependencies are pinned to exact
-   versions. Compare the bundle's SHA-256 (printed by `bundle`) on the node
+   `0600`. Glances and every one of its dependencies are pinned by version
+   and hash (`agent/glances-requirements.txt`), and pip refuses a file that
+   does not match. On Python 3.10 or newer the node gets a Glances release
+   with no known advisories; Python 3.9 can only run Glances 4.4.1, which has
+   known vulnerabilities, so `prepare_node.py` builds the collector with a
+   newer Python when the node has one and warns when it does not. The
+   collector answers only requests addressed to the node's own tailnet
+   address. Compare the bundle's SHA-256 (printed by `bundle`) on the node
    when you copy it by hand, and run `prepare_node.py remove-key` there after
-   approval if you want the hub's key gone.
+   approval if you want the enrollment key line gone (it never removes a key
+   you log in with).
 
 Report security issues privately, as [SECURITY.md](SECURITY.md) describes,
 before you disclose them publicly.

@@ -250,6 +250,78 @@ class PrepareNodeTests(EnrollTestBase):
         self.assertIn("<string>192.0.2.9</string>", plist)
         self.assertIn(prepare_node.LAUNCHD_LABEL, plist)
         self.assertIn("ProtectHome=read-only", prepare_node.systemd_unit(argv))
+        self.assertIn("--disable-check-update", argv)  # the node asks PyPI nothing
+
+    def test_collector_answers_only_to_its_own_tailnet_address(self):
+        conf = prepare_node.glances_conf(hosts=("192.0.2.9", f"nas.{TAILNET}", "", "bad host\nx=1"))
+        self.assertIn(f"[outputs]\nwebui_allowed_hosts=192.0.2.9,nas.{TAILNET}\n\n", conf)
+        self.assertTrue(prepare_node.glances_conf().startswith("[outputs]\n\n"))
+
+    def test_glances_pins_are_complete_and_safe_on_current_pythons(self):
+        text = (prepare_node.BUNDLE / "glances-requirements.txt").read_text()
+        self.assertEqual(node_enroll.payload_files()["glances-requirements.txt"], text.encode())
+        requirements = [block.split() for block in text.replace("\\\n", " ").splitlines() if block.strip() and not block.startswith("#")]
+        self.assertGreater(len(requirements), 20)
+        for words in requirements:
+            with self.subTest(requirement=words[0]):
+                self.assertRegex(words[0], r"^[A-Za-z0-9_.-]+==[0-9][A-Za-z0-9.]*$")  # an exact version
+                self.assertTrue(any(word.startswith("--hash=sha256:") for word in words))  # and its files' hashes
+        glances = {" ".join(words[1:words.index(next(w for w in words if w.startswith("--hash")))]): words[0] for words in requirements
+                   if words[0].startswith("glances==")}
+        self.assertEqual(len(glances), 2)
+        for marker, pin in glances.items():
+            version = tuple(int(part) for part in pin.split("==")[1].split("."))
+            if "< '3.10'" in marker:
+                self.assertEqual(version, (4, 4, 1))  # all that Python 3.9 can run; prepare_node warns about it
+            else:
+                self.assertIn(">= '3.10'", marker)
+                self.assertGreaterEqual(version, (4, 5, 6))  # the first release with every known advisory fixed
+
+    def test_collector_prefers_a_python_that_can_run_a_safe_glances(self):
+        with patch.object(prepare_node.shutil, "which", side_effect=lambda name, path=None: f"/opt/py/{name}" if name == "python3.12" else None), \
+             patch.object(prepare_node, "python_version", return_value=(3, 12)):
+            self.assertEqual(prepare_node.collector_python((3, 9)), ("/opt/py/python3.12", (3, 12)))
+            self.assertEqual(prepare_node.collector_python((3, 11)), (prepare_node.sys.executable, (3, 11)))
+        with patch.object(prepare_node.shutil, "which", return_value=None):
+            self.assertEqual(prepare_node.collector_python((3, 9)), (prepare_node.sys.executable, (3, 9)))
+
+    def install_collector(self, venv_python, chosen):
+        """Run install_glances with a venv on ``venv_python`` (None: no venv) while ``chosen`` is the best interpreter."""
+        agent, calls = self.root / "agent", []
+        if venv_python:
+            (agent / "venv/bin").mkdir(parents=True)
+            (agent / "venv/bin/pip").write_text("")
+
+        def run(argv, timeout=None):
+            calls.append([str(word) for word in argv])
+            return prepare_node.subprocess.CompletedProcess(argv, 0, "", "")
+        with patch.object(prepare_node, "AGENT_DIR", agent), patch.object(prepare_node, "HOME", self.root), \
+             patch.object(prepare_node, "run", run), patch.object(prepare_node, "is_macos", return_value=False), \
+             patch.object(prepare_node, "python_version", return_value=venv_python), \
+             patch.object(prepare_node, "collector_python", return_value=chosen):
+            result = prepare_node.install_glances({"tailnet": {"collector_port": 61208}}, "192.0.2.9", dns_name=f"nas.{TAILNET}")
+        return result, calls
+
+    def test_an_old_collector_is_rebuilt_on_a_newer_python_and_restarted(self):
+        result, calls = self.install_collector((3, 9), ("/opt/py/python3.12", (3, 12)))
+        self.assertEqual(calls[0][:4], ["/opt/py/python3.12", "-m", "venv", "--clear"])
+        pip = next(call for call in calls if call[0].endswith("venv/bin/pip"))
+        self.assertIn("--require-hashes", pip)
+        self.assertIn(["systemctl", "--user", "restart", prepare_node.SYSTEMD_UNIT], calls)
+        self.assertEqual(result["python"], "3.12")
+        self.assertNotIn("warning", result)
+
+    def test_a_current_collector_is_kept_and_only_brought_to_the_pins(self):
+        result, calls = self.install_collector((3, 12), ("/opt/py/python3.13", (3, 13)))
+        self.assertFalse(any("venv" in call[:3] and "-m" in call for call in calls))  # no rebuild
+        self.assertTrue(any(call[0].endswith("venv/bin/pip") for call in calls))
+        self.assertEqual(result["python"], "3.12")
+
+    def test_python_3_9_still_installs_but_says_what_is_wrong(self):
+        result, calls = self.install_collector(None, (prepare_node.sys.executable, (3, 9)))
+        self.assertEqual(calls[0][1:4], ["-m", "venv", "--clear"])
+        self.assertIn("Glances 4.4.1", result["warning"])
+        self.assertIn("Python 3.10", result["warning"])
 
     def test_preflight_reports_tailscale_name_mismatch(self):
         enrollment = {"node_id": "mac-dev", "coordinator_pubkey": PUBKEY, "tailnet": {"dns_suffix": TAILNET}}

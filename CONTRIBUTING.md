@@ -17,6 +17,10 @@ run:
   node --test tests/js/*.test.mjs
   ```
 
+- **Pins are checked.** The Glances collector is the one thing LabMon installs
+  from PyPI. After changing `agent/glances-requirements.in`, and before a
+  release, run `python3 scripts/check_pins.py`: it lists pinned versions that
+  have a known advisory.
 - **Try it.** `python3 scripts/labmon.py demo` runs a hub with made-up nodes
   on 127.0.0.1:8190.
 - **Docs.** Update the README, `docs/` and the guide (`guide/`, see its

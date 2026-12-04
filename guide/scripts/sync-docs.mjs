@@ -256,7 +256,7 @@ bundle folder. See [Add nodes](/start/add-nodes/) for the whole procedure.
 | \`python3 scripts/node_registry.py retire ID --apply\` | Stop monitoring a node and keep its record |
 | \`python3 prepare_node.py check\` | On the node: check that it can be enrolled. Changes nothing. |
 | \`python3 prepare_node.py all\` | On the node: install Glances and the readers, and write the evidence for \`enroll\` |
-| \`python3 prepare_node.py remove-key\` | On the node: remove the hub's enrollment key after approval |
+| \`python3 prepare_node.py remove-key\` | On the node: remove the key line that enrollment added (never your own login key) |
 
 Agents that speak MCP get the same operations as tools; see
 [Work with your agent](/agents/agent-guide/).
