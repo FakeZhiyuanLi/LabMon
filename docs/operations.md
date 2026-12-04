@@ -233,10 +233,12 @@ labmon export > labmon-export.json    # projects, tasks, notes, layouts as JSON
 ```
 
 A backup holds a consistent copy of the database (safe while the hub runs),
-the config and the node registry. Metric history is kept in it too.
+the config, the node registry and the collector passwords. Metric history is
+kept in it too.
 
 > [!CAUTION]
-> A backup includes your notification secrets, so store it privately.
+> A backup includes your notification secrets and collector passwords, so
+> store it privately.
 
 A backup does **not** include the hub's SSH key for SSH nodes
 (`~/.config/labmon/ssh/labmon_ed25519` and its `.pub`). Copy it yourself,
@@ -258,6 +260,7 @@ tar -xzf labmon-backup-<time>.tar.gz
 cp labmon-backup-<time>/tracker.sqlite3 ~/.local/state/labmon/tracker.sqlite3
 cp labmon-backup-<time>/config.json ~/.config/labmon/config.json
 cp labmon-backup-<time>/nodes.json ~/.config/labmon/nodes.json
+cp labmon-backup-<time>/collector-passwords.json ~/.config/labmon/  # if the backup has it
 chmod 600 ~/.local/state/labmon/tracker.sqlite3 ~/.config/labmon/*.json
 ```
 
@@ -334,7 +337,7 @@ need the data (take a backup first).
 | `origin_denied` | The address in the browser is not the hub's own. The hub accepts only its full tailnet name or its Tailscale IP, on its own port: not a short name such as `http://hub:8187/`, `localhost`, a LAN address or a proxy. |
 | `forbidden` | Your Tailscale login's role does not allow this. See the roles in [the security model](../README.md#security-model). |
 | The hub stops after you log out (Linux) | Run `loginctl enable-linger "$(id -un)"` once on the hub. |
-| A node is "not reporting" | `labmon node <id>` shows the last error. `timeout` or `unreachable` means the hub cannot reach the collector port: check your Tailscale ACLs, and whether the node's collector (`labmon-agent`) runs: `systemctl --user status labmon-agent` on the node. On a Linux node, run `loginctl enable-linger "$(id -un)"` once so it keeps running after you log out. Its log: `journalctl --user -u labmon-agent` (Linux) or `~/.local/state/labmon-agent/glances.err.log` (macOS). |
+| A node is "not reporting" | `labmon node <id>` shows the last error. `password_refused` means the node's collector has a password the hub does not have (for example after restoring an old backup): add the node again with a new bundle. `timeout` or `unreachable` means the hub cannot reach the collector port: check your Tailscale ACLs, and whether the node's collector (`labmon-agent`) runs: `systemctl --user status labmon-agent` on the node. On a Linux node, run `loginctl enable-linger "$(id -un)"` once so it keeps running after you log out. Its log: `journalctl --user -u labmon-agent` (Linux) or `~/.local/state/labmon-agent/glances.err.log` (macOS). |
 | An SSH node is "not reporting" | `labmon node <id>`: `unreachable` means SSH failed (is the machine up, is the hub's key still in its `authorized_keys`?). Run `ssh -i ~/.config/labmon/ssh/labmon_ed25519 user@host` from the hub: it should print one JSON reading. |
 | "SSH host key changed" | The node presented a different host key than the registry records, and the hub stopped reading it. If you reinstalled the machine or rotated its keys, check the new fingerprint on the machine itself, then set `ssh_host_key` in the registry to the new key (`ssh-keyscan -t ed25519 host`, compared with the fingerprint). Otherwise treat it as an attack. |
 | A node's services say "Unknown" | The service list is older than 90 seconds. Run `python3 ~/.local/share/labmon-agent/read_services.py` on the node to see the reader's output. |

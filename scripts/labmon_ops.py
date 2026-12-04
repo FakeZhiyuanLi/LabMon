@@ -410,7 +410,8 @@ def backup(ctx, output=None):
         copy = Path(temp) / "tracker.sqlite3"
         with contextlib.closing(sqlite3.connect(ctx.store.path)) as source, contextlib.closing(sqlite3.connect(copy)) as dest:
             source.backup(dest)  # safe while the hub is writing
-        files = {"tracker.sqlite3": copy, "config.json": config_path(ctx.config_file), "nodes.json": ctx.config.registry}
+        files = {"tracker.sqlite3": copy, "config.json": config_path(ctx.config_file), "nodes.json": ctx.config.registry,
+                 "collector-passwords.json": ctx.config.collector_passwords}
         old_umask = os.umask(0o077)
         try:
             with tarfile.open(target, "w:gz") as archive:
@@ -426,7 +427,7 @@ def backup(ctx, output=None):
             os.umask(old_umask)
     os.chmod(target, 0o600)
     return {"backup": str(target), "bytes": target.stat().st_size,
-            "note": "Contains your config, which may hold notification secrets. Keep it private."}
+            "note": "Contains your config and collector passwords, which are secrets. Keep it private."}
 
 
 def mcp_config(ctx):

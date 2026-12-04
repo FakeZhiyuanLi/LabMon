@@ -19,7 +19,9 @@ LabMon has no passwords or user accounts of its own.
   installer writes a policy that gives only your own login `write`.
 
 Either way, use [Tailscale ACLs or grants](https://tailscale.com/kb/1018/acls)
-to limit who can reach `hub:8187` and the nodes' collector port.
+to limit who can reach `hub:8187` and the nodes' collector port. On the hub,
+`labmon setup acl` prints grants for your hub and nodes to paste into your
+tailnet policy file. LabMon never edits it.
 
 ## Give other people access
 
@@ -61,7 +63,9 @@ another interface. Wildcard bind addresses are rejected in the config. The
 node collectors are bound the same way.
 
 Traffic is plain HTTP inside the tailnet; WireGuard encrypts it between
-devices. LabMon does not terminate TLS itself.
+devices. LabMon does not terminate TLS itself. Every connection that leaves
+the tailnet has its own encryption: SSH to SSH nodes, HTTPS to ntfy, Telegram
+and webhooks, and TLS from Tailscale Funnel for the optional public endpoint.
 
 ## Write requests need a matching Origin
 
@@ -80,11 +84,26 @@ site cannot trick you into clicking inside the dashboard.
 
 A Tailscale node exposes only the Glances endpoints that LabMon requests (no
 web UI and no history), the service states that you list in `services.json`,
-and the names and resource use of its busiest processes. The hub never runs
+and the names and resource use of its busiest processes (never their
+command-line arguments). The hub never runs
 commands on Tailscale nodes. It uses SSH only while you add a node, to read
 its evidence. The node's setup script installs the hub's key with `restrict`
 and a forced `cat` of that evidence, so the key opens no shell. You can remove
 that key once the node is added.
+
+Each collector added from a bundle has its own random password, so it
+refuses every caller but the hub, even while your tailnet policy lets other
+devices reach the port:
+
+- the hub keeps the password in `collector-passwords.json` next to its config
+  (mode 0600, included in `labmon backup`);
+- the node stores only the salted hash that Glances checks, so the bundle
+  still carries no secret;
+- adding the node checks that the collector refuses requests without the
+  password.
+
+Collectors added before LabMon 0.4.1 have no password until you add the node
+again. The Settings page lists them.
 
 Glances responses are reduced to a fixed set of fields before they are stored
 or served. Command output is never forwarded. The process list is kept only in

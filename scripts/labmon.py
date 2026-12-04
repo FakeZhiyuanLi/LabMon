@@ -58,6 +58,7 @@ Try it:
 Set it up (works before LabMon is installed; see SETUP.md):
   setup check [--json]              can this machine be the hub, and what can it monitor?
   setup ssh-check USER@HOST         can a machine without Tailscale be a node?
+  setup acl                         Tailscale grants that let only the hub read the nodes
 
 Agents over MCP:
   mcp                               serve the same operations over stdio (MCP)

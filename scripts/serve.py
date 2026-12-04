@@ -22,6 +22,7 @@ import sys
 import threading
 from urllib.parse import parse_qs, urlsplit
 
+from collector_auth import CollectorPasswords
 from labmon_config import ConfigError, config_path, load_config, resolve_bind, tailscale_binary
 import mcp_server
 from node_registry import RegistryError
@@ -280,10 +281,11 @@ class OverviewHandler(SimpleHTTPRequestHandler):
 def make_server(bind, port, state_dir, asset_root=ROOT, fetcher=None, start_collector=True, node_config=(), hub_hostname=None,
                 hub_node=None, poll_seconds=15, access=AccessPolicy(), identify=None, config_path=None, watcher=None,
                 tailnet_domain="", check_hosts=(), prober=None, history_days=90, alerts=None, tailnet=None, notifier=None,
-                ssh_reader=None, ssh_key=None, lifecycle=None):
+                ssh_reader=None, ssh_key=None, lifecycle=None, collector_passwords=None):
     app = TrackerApp(state_dir, node_config=node_config, fetcher=fetcher, poll_seconds=poll_seconds, hub_node=hub_node, watcher=watcher,
                      tailnet_domain=tailnet_domain, extra_check_hosts=check_hosts, prober=prober, history_days=history_days,
-                     alerts=alerts, tailnet=tailnet, notifier=notifier, ssh_reader=ssh_reader, ssh_key=ssh_key, lifecycle=lifecycle)
+                     alerts=alerts, tailnet=tailnet, notifier=notifier, ssh_reader=ssh_reader, ssh_key=ssh_key, lifecycle=lifecycle,
+                     collector_passwords=collector_passwords)
     server = ThreadingHTTPServer((bind, port), OverviewHandler)
     server.app = app
     server.asset_root = Path(asset_root).resolve()
@@ -325,7 +327,7 @@ def main(argv=None):
                          watcher=RegistryWatcher(config.registry, config.tailnet_domain, config.collector_port),
                          tailnet_domain=config.tailnet_domain, check_hosts=config.check_hosts, history_days=config.history_days,
                          alerts=config.alerts, tailnet=TailnetDevices(binary, monitored) if binary else None, ssh_key=config.ssh_key,
-                         lifecycle=config.lifecycle_rules)
+                         lifecycle=config.lifecycle_rules, collector_passwords=CollectorPasswords(config.collector_passwords))
     holder["app"] = server.app
     if not config.access.enabled:
         print("labmon: warning: no access policy, so anyone who can reach this port on your tailnet can change projects "

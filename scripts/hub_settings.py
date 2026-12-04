@@ -55,7 +55,7 @@ RULE_TEXT = {
 # Where a rule that is off by default starts when it is turned on in the browser.
 SUGGESTED = {"memory_percent": 90, "failed_logins": 10}
 LOCKED_FIELDS = ("tailnet_domain", "hub_node", "bind", "port", "state_dir", "node_user", "registry", "collector_port",
-                 "access", "public_mcp", "ssh_key")
+                 "access", "public_mcp", "ssh_key", "collector_passwords")
 
 
 class SettingsError(Exception):
@@ -326,6 +326,17 @@ class SettingsService:
             add("problem", "The node registry has an error", watcher_error)
         if any(n.get("transport") == "ssh" for n in app.node_config) and not Path(config.ssh_key).exists():
             add("problem", "The SSH key for SSH nodes is missing", str(config.ssh_key))
+        passwords = getattr(app, "collector_passwords", None)
+        if passwords is not None:
+            if passwords.error:
+                add("problem", "The collector password file has an error", passwords.error)
+            pw_mode = passwords.path.stat().st_mode & 0o777 if passwords.path.exists() else None
+            if pw_mode is not None and pw_mode & 0o077:
+                add("warn", "The collector password file is readable by others", f"mode {oct(pw_mode)[2:]}: chmod 600 {passwords.path}")
+            open_collectors = [n["name"] for n in app.node_config if n.get("transport") != "ssh" and not passwords.has(n["id"])]
+            if open_collectors:
+                add("info", "Collectors without a password", ", ".join(open_collectors[:6]) + (" and more" if len(open_collectors) > 6 else "")
+                    + ": any tailnet device your ACLs allow can read them. Run labmon setup acl for grants that limit them to the hub")
         if not app.tailnet:
             add("info", "Tailnet list unavailable", "the tailscale command was not found on the hub")
         level = "problem" if any(c["level"] == "problem" for c in checks) else "warn" if any(c["level"] == "warn" for c in checks) else "ok"

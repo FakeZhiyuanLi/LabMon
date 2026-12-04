@@ -234,6 +234,14 @@ the hub's own monitoring key to `authorized_keys` with `restrict` and a
 forced command (that key can only print readings). Show the owner the
 `summary` from the output.
 
+### Limit the collectors to the hub (the owner's choice)
+
+Run `labmon setup acl` and show the owner its output: Tailscale grants that
+let only the hub reach each node's collector port, and only the people in the
+access policy reach the dashboard. Do not edit the tailnet policy yourself
+(rule 4). Each node added from a bundle already refuses requests without its
+own password, so this is a second layer, not a requirement.
+
 ## 6. Choose the services each node shows
 
 Each node starts with a suggested list of its services in

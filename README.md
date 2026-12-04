@@ -167,6 +167,7 @@ stops so that you can edit it. Either way the config looks like this:
 | `alerts` | Optional. Alert rules and notification targets (ntfy, webhook, Telegram). Alerts are on with sensible defaults. See [docs/operations.md](docs/operations.md#alerts-and-notifications). |
 | `history_days` | How long hourly averages are kept for the 7-, 30- and 90-day charts (default `90`). |
 | `ssh_key` | The hub's key for SSH nodes (default `ssh/labmon_ed25519` next to the config; created by `ssh-add`). |
+| `collector_passwords` | Each node collector's password (default `collector-passwords.json` next to the config; written by `bundle`, mode 0600). |
 
 If the installer stopped for you to edit the config, start the hub with the
 command it printed:
@@ -450,7 +451,9 @@ The security of LabMon rests on these points. Read them before you install it.
    own login `write`; a hub without one says "Open to your whole tailnet" in
    the header and warns in its log. Either way, use
    [Tailscale ACLs/grants](https://tailscale.com/kb/1018/acls) to limit who can
-   reach `hub:8187` and the nodes' collector port.
+   reach `hub:8187` and the nodes' collector port: `labmon setup acl` prints
+   grants for your hub and nodes. (Node collectors also have a password of
+   their own; see point 5.)
 2. **The dashboard binds only to the Tailscale IP.** With `"bind": "tailscale"`
    the hub reads its address from `tailscale ip -4` at startup. It refuses to
    start if it cannot find one, and it never falls back to another interface.
@@ -466,10 +469,20 @@ The security of LabMon rests on these points. Read them before you install it.
    forbids framing (`X-Frame-Options: DENY`, `frame-ancestors 'none'`), so
    another site cannot trick you into clicking inside the dashboard.
 4. **Plain HTTP inside the tailnet.** Traffic is encrypted by WireGuard between
-   tailnet devices. LabMon does not terminate TLS itself.
+   tailnet devices. LabMon does not terminate TLS itself. Every connection that
+   leaves the tailnet has its own encryption: SSH to SSH nodes, HTTPS to ntfy,
+   Telegram and webhooks, and TLS from Tailscale Funnel for the optional
+   public endpoint.
 5. **Nodes are read-only and opt-in.** A node exposes only the Glances
-   endpoints that LabMon requests: no web UI, no process list, no history. It
-   also exposes the service states that you list in `services.json`. The hub
+   endpoints that LabMon requests (no web UI, no history), the service states
+   that you list in `services.json`, and the names and resource use of its
+   busiest programs (never their command-line arguments). Each collector added
+   from a bundle has its own random password: the hub keeps it in
+   `collector-passwords.json` (mode 0600), the node stores only the salted
+   hash that Glances checks, so the bundle carries no secret, and enrollment
+   checks that the collector refuses requests without it. Collectors added
+   before 0.4.1 have none until you add the node again; the Settings page
+   lists them. The hub
    never runs commands on nodes. It uses SSH only during enrollment, to read
    the manifest, and the node agent installs the hub's key with `restrict`
    and a forced `cat` of that manifest, so the key opens no shell. You can

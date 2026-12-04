@@ -337,7 +337,7 @@ export function renderNodes(data, { nodeId, range, points, processes }) {
   const level = nodeLevel(node);
   const issues = node.status === "online" ? nodeIssues(node) : [];
   const banner = node.status !== "online"
-    ? `<div class="callout callout-${level}">${dot(level)}${esc(node.error === "host_key_changed" ? "This node's SSH host key changed, so LabMon will not connect. If you changed the key yourself, update ssh_host_key in the registry; otherwise treat it as an attack." : node.status === "offline" ? "This node is unreachable." : "This node stopped reporting; values below may be old.")} Last data ${esc(ago(node.lastSuccess))}.</div>`
+    ? `<div class="callout callout-${level}">${dot(level)}${esc(node.error === "host_key_changed" ? "This node's SSH host key changed, so LabMon will not connect. If you changed the key yourself, update ssh_host_key in the registry; otherwise treat it as an attack." : node.error === "password_refused" ? "This node's collector refused LabMon's password. Its password file on the hub and the node's labmon.pwd no longer match; add the node again with a new bundle." : node.status === "offline" ? "This node is unreachable." : "This node stopped reporting; values below may be old.")} Last data ${esc(ago(node.lastSuccess))}.</div>`
     : issues.length
       ? `<div class="callout callout-${level}">${dot(level)}${issues.map((i) => esc(i.text)).join(" · ")}</div>`
       : "";

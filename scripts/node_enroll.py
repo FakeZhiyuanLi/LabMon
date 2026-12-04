@@ -37,10 +37,12 @@ import sys
 import tarfile
 
 try:
+    from collector_auth import USERNAME as COLLECTOR_USER, basic_header, glances_hash, new_password, remember
     from labmon_config import ConfigError, load_config
     from node_registry import (EMPTY_REGISTRY, RUNTIMES, RegistryError, backup, load_registry, now as utc_now,
                                peer_map, registry_with_node, safe_json, tailscale_status, write_receipt)
 except ImportError:  # pragma: no cover - imported as scripts.node_enroll
+    from scripts.collector_auth import USERNAME as COLLECTOR_USER, basic_header, glances_hash, new_password, remember
     from scripts.labmon_config import ConfigError, load_config
     from scripts.node_registry import (EMPTY_REGISTRY, RUNTIMES, RegistryError, backup, load_registry, now as utc_now,
                                        peer_map, registry_with_node, safe_json, tailscale_status, write_receipt)
@@ -216,11 +218,16 @@ def bundle(node_id, *, config, role, runtime="host", ssh_target=None, ttl_hours=
     enrollment = build_enrollment(node_id, role=role, runtime=runtime, ssh_target=target,
                                   pubkey=pubkey or operator_pubkey(target), tailnet=tailnet,
                                   payload=payload, ttl_hours=ttl_hours)
+    # The collector's password stays on the hub; the node gets only the hash Glances checks against.
+    password = new_password()
+    enrollment["collector_auth"] = {"username": COLLECTOR_USER, "hash": glances_hash(password)}
+    remember(config.collector_passwords, node_id, password)
     directory = enrollment_dir(config.state_dir, node_id)
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     archive = write_bundle(directory, enrollment, payload)
     pending = {key: enrollment[key] for key in ("node_id", "nonce", "created_at", "expires_at", "role", "runtime", "ssh_target", "payload")}
     pending["explicit_ssh_target"] = ssh_target is not None
+    pending["collector_password"] = True
     pending["reader_sha256"] = enrollment["payload"]["read_services.py"]
     pending["archive"] = str(archive)
     pending["archive_sha256"] = sha256_bytes(archive.read_bytes())
@@ -278,15 +285,25 @@ def pull_manifest(target: str) -> dict:
         raise EnrollError("Node manifest is not valid JSON") from error
 
 
-def probe_collector(ipv4: str, port: int) -> bool:
+def collector_status(ipv4: str, port: int, authorization=None):
+    """The HTTP status of the collector's system endpoint, or None if it did not answer."""
     connection = http.client.HTTPConnection(ipv4, port, timeout=PROBE_TIMEOUT_SECONDS)
+    headers = {"Connection": "close", **({"Authorization": authorization} if authorization else {})}
     try:
-        connection.request("GET", "/api/4/system", headers={"Connection": "close"})
-        return connection.getresponse().status == 200
+        connection.request("GET", "/api/4/system", headers=headers)
+        return connection.getresponse().status
     except (OSError, http.client.HTTPException, ValueError):
-        return False
+        return None
     finally:
         connection.close()
+
+
+def probe_collector(ipv4: str, port: int, password=None):
+    """True if the collector answers; with a password, also whether it refuses requests without it."""
+    if not password:
+        return collector_status(ipv4, port) == 200
+    return {"reachable": collector_status(ipv4, port, basic_header(password)) == 200,
+            "locked": collector_status(ipv4, port) == 401}
 
 
 def verify(pending, manifest, *, peer, known_prints, collector_ok):
@@ -300,8 +317,10 @@ def verify(pending, manifest, *, peer, known_prints, collector_ok):
         "Tailscale IPv4 matches": bool(peer) and peer.get("tailscale_ip") == evidence.get("tailscale_ipv4"),
         "SSH host key matches known_hosts": bool(known_prints) and known_prints <= device_prints,
         "service reader checksum matches bundle": evidence.get("service_reader_sha256") == pending["reader_sha256"],
-        "collector reachable from hub": collector_ok,
+        "collector reachable from hub": collector_ok["reachable"] if isinstance(collector_ok, dict) else collector_ok,
     }
+    if pending.get("collector_password"):
+        checks["collector refuses requests without its password"] = isinstance(collector_ok, dict) and collector_ok["locked"]
     return checks, [name for name, ok in checks.items() if not ok]
 
 
@@ -357,7 +376,15 @@ def observe_node(pending, config):
     manifest = pull_manifest(pending["ssh_target"])
     peer = peer_map(tailscale_status()).get(config.node_hostname(pending["node_id"]).lower())
     known = known_host_fingerprints(pending["ssh_target"])
-    collector = probe_collector(manifest.get("evidence", {}).get("tailscale_ipv4", ""), config.collector_port)
+    password = None
+    if pending.get("collector_password"):
+        try:
+            password = json.loads(Path(config.collector_passwords).read_text()).get(pending["node_id"])
+        except (OSError, ValueError):
+            password = None
+    collector = probe_collector(manifest.get("evidence", {}).get("tailscale_ipv4", ""), config.collector_port, password)
+    if pending.get("collector_password") and not password:
+        collector = {"reachable": False, "locked": False}  # the hub lost the password: build a new bundle
     return manifest, peer, known, collector
 
 

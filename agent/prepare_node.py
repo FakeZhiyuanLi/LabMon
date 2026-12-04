@@ -90,6 +90,7 @@ def load_enrollment(bundle=BUNDLE):
             raise PrepareError(f"enrollment.json lacks {field}")
     if dt.datetime.fromisoformat(document["expires_at"]) < dt.datetime.now(dt.timezone.utc):
         raise PrepareError("This onboarding bundle has expired; ask the hub operator for a new one")
+    collector_auth(document)  # fail before changing anything if it is malformed
     return document
 
 
@@ -275,13 +276,27 @@ def install_service_reader(bundle=BUNDLE):
     return {"reader": str(reader), "services": str(SERVICES_CONFIG), "created": created}
 
 
-def glances_conf():
+def collector_auth(enrollment):
+    """The user name and Glances password hash from the bundle, or None for an older bundle."""
+    auth = enrollment.get("collector_auth")
+    if not auth:
+        return None
+    username, hashed = auth.get("username", ""), auth.get("hash", "")
+    if not re.match(r"^[a-z][a-z0-9_-]{0,31}$", username) or not re.match(r"^[0-9a-f]{32}\$[0-9a-f]{256}$", hashed):
+        raise PrepareError("enrollment.json has an invalid collector_auth")
+    return username, hashed
+
+
+def glances_conf(locked=False):
     # The hub polls server-side, so no browser CORS origin is needed.
     if " " in str(AGENT_DIR) or " " in str(SERVICES_CONFIG) or " " in sys.executable:
         raise PrepareError("Glances AMP commands cannot contain spaces in paths")
     command = f"{sys.executable} {AGENT_DIR / 'read_services.py'} --config {SERVICES_CONFIG}"
+    # Glances reads <username>.pwd from this folder instead of asking for a password.
+    passwords = f"[passwords]\nlocal_password_path={AGENT_DIR}\n\n" if locked else ""
     return (
         "[outputs]\n\n"
+        + passwords +
         "[amp_services]\n"
         "enable=true\n"
         f"refresh={SERVICES_REFRESH_SECONDS}\n"
@@ -307,9 +322,10 @@ def glances_conf():
 
 def glances_command(enrollment, ipv4):
     port = enrollment["tailnet"]["collector_port"]
+    auth = collector_auth(enrollment)
     return [str(AGENT_DIR / "venv/bin/glances"), "-C", str(AGENT_DIR / "glances.conf"), "-w", "-B", ipv4,
             "-p", str(port), "--disable-process", "--disable-webui", "--disable-autodiscover", "--disable-history",
-            "--disable-plugin", "all", "--enable-plugin", GLANCES_PLUGINS, "-t", "5"]
+            "--disable-plugin", "all", "--enable-plugin", GLANCES_PLUGINS, "-t", "5"] + (["-u", auth[0]] if auth else [])
 
 
 def launchd_plist(argv):
@@ -374,7 +390,10 @@ def install_glances(enrollment, ipv4, bundle=BUNDLE):
                    str(bundle / "payload/glances-requirements.txt")], timeout=PIP_TIMEOUT)
         if pip.returncode != 0:
             raise PrepareError("Glances install failed: " + pip.stderr.strip()[-600:])
-    write_private(AGENT_DIR / "glances.conf", glances_conf())
+    auth = collector_auth(enrollment)
+    if auth:  # only the hub knows the password; this is the hash Glances compares against
+        write_private(AGENT_DIR / f"{auth[0]}.pwd", auth[1])
+    write_private(AGENT_DIR / "glances.conf", glances_conf(locked=bool(auth)))
     argv = glances_command(enrollment, ipv4)
     if is_macos():
         plist = HOME / "Library/LaunchAgents" / f"{LAUNCHD_LABEL}.plist"
@@ -409,10 +428,13 @@ def install(enrollment, bundle=BUNDLE):
 
 
 def collector_probe(enrollment, ipv4):
-    # The collector is bound to the Tailscale address only, so probe that.
+    # The collector is bound to the Tailscale address only, so probe that. A collector with a
+    # password answers 401 here, which shows it is running and refuses requests without one.
     url = f"http://{ipv4}:{enrollment['tailnet']['collector_port']}/api/4/system"
-    result = run(["curl", "-fsS", "--max-time", "5", url])
-    return {"url": url, "ok": result.returncode == 0}
+    result = run(["curl", "-sS", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "5", url])
+    code = result.stdout.strip() if result.returncode == 0 else ""
+    locked = collector_auth(enrollment) is not None
+    return {"url": url, "ok": code == ("401" if locked else "200"), "status": code, "password_required": code == "401"}
 
 
 def manifest(enrollment):

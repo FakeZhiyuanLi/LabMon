@@ -34,7 +34,7 @@ TAILSCALE_CANDIDATES = ("tailscale", "/Applications/Tailscale.app/Contents/MacOS
 KNOWN_KEYS = {
     "tailnet_domain", "hub_node", "bind", "port", "state_dir", "node_user",
     "registry", "collector_port", "poll_seconds", "access", "check_hosts", "public_mcp",
-    "history_days", "alerts", "ssh_key", "lifecycle",
+    "history_days", "alerts", "ssh_key", "lifecycle", "collector_passwords",
 }
 MAX_CHECK_HOSTS = 50
 LOGIN = re.compile(r"^[^\s@]{1,128}@[^\s@]{1,125}$")
@@ -68,6 +68,8 @@ class LabMonConfig:
     history_days: int = 90
     alerts: AlertConfig = AlertConfig()
     ssh_key: Path = Path("~/.config/labmon/ssh/labmon_ed25519").expanduser()
+    # Each enrolled collector's password; private to the hub (see collector_auth.py).
+    collector_passwords: Path = Path("~/.config/labmon/collector-passwords.json").expanduser()
     # Days without activity before something is called quiet, and before it is worth archiving.
     lifecycle: tuple = (("quiet_days", 30), ("sunset_days", 90))
 
@@ -229,6 +231,7 @@ def parse_config(document, base: Path) -> LabMonConfig:
         history_days=days,
         alerts=alerts,
         ssh_key=_path(document.get("ssh_key", "ssh/labmon_ed25519"), "ssh_key", base),
+        collector_passwords=_path(document.get("collector_passwords", "collector-passwords.json"), "collector_passwords", base),
         lifecycle=_lifecycle(document.get("lifecycle")),
     )
 

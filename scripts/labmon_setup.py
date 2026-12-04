@@ -4,6 +4,7 @@
     labmon setup check [--json]            this machine as the hub, and every device on its tailnet
     labmon setup ssh-check USER@HOST [--port N] [--json]
                                            a machine without Tailscale, over your own SSH access
+    labmon setup acl [--json]              Tailscale grants that let only the hub read the nodes
 
 ``check`` changes nothing. It reports a verdict (compatible, compatible with
 warnings, or incompatible), every check with a fix, each tailnet device with
@@ -358,6 +359,56 @@ def text(result):
     return "\n".join(lines)
 
 
+def acl_rule(*, hub_node, hub_ip, nodes, collector_port, dashboard_port, logins=()):
+    """Tailscale grants for this hub: the hub reads each Tailscale node's collector, and
+    the people in the access policy (or every member) reach the dashboard. A pure
+    function of the config, the registry and the hub's address; it changes nothing."""
+    hosts = {f"labmon-{hub_node}": f"{hub_ip}/32"}
+    collectors = []
+    for node in nodes:
+        if node.get("transport") == "ssh" or not node.get("tailscale_ipv4"):
+            continue  # SSH nodes are read over SSH, through your own rules for port 22
+        name = f"labmon-{node['id']}"
+        if name in hosts:
+            continue
+        hosts[name] = f"{node['tailscale_ipv4']}/32"
+        collectors.append(name)
+    people = sorted(login for login in logins if "@" in login) or ["autogroup:member"]
+    grants = [{"src": people, "dst": [f"labmon-{hub_node}"], "ip": [f"tcp:{dashboard_port}"]}]
+    if collectors:
+        grants.append({"src": [f"labmon-{hub_node}"], "dst": collectors, "ip": [f"tcp:{collector_port}"]})
+    return {
+        "policy": {"hosts": hosts, "grants": grants},
+        "collectors": collectors,
+        "notes": [
+            "Add these hosts and grants to your tailnet policy file (Tailscale admin console, Access controls). "
+            "LabMon never edits it.",
+            "Grants only add access. They restrict the collectors only if no broader rule remains: the default "
+            "policy has a rule that lets every device reach every port, so replace that rule with the access "
+            "you actually use before relying on this.",
+            "Each collector added from a bundle also has its own password, so it refuses other callers even "
+            "while the policy is open. Nodes added before LabMon 0.4.1 have none: add them again to get one.",
+            "Run this again after you add or remove a node.",
+        ],
+    }
+
+
+def acl(config_file=None, runner=subprocess.run):
+    from labmon_config import load_config, resolve_bind
+    from node_registry import is_monitored, load_registry
+    config = load_config(config_file)
+    document = load_registry(config.registry) if Path(config.registry).exists() else {"nodes": []}
+    logins = [login for login, _role in config.access.users]
+    return acl_rule(hub_node=config.hub_node, hub_ip=resolve_bind(config, runner), collector_port=config.collector_port,
+                    dashboard_port=config.port, logins=logins, nodes=[n for n in document["nodes"] if is_monitored(n)])
+
+
+def acl_text(result):
+    lines = ["Tailscale grants for LabMon (paste into your tailnet policy file):", "",
+             json.dumps(result["policy"], indent=2), ""]
+    return "\n".join(lines + [f"- {note}" for note in result["notes"]])
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="labmon setup", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -367,7 +418,14 @@ def main(argv=None):
     s.add_argument("target", help="user@host")
     s.add_argument("--port", type=int, default=22)
     s.add_argument("--json", action="store_true")
+    a = sub.add_parser("acl", help="Tailscale grants that let only the hub read the nodes' collectors")
+    a.add_argument("--config", help="LabMon config file (default: $LABMON_CONFIG or ~/.config/labmon/config.json)")
+    a.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
+    if args.command == "acl":
+        result = acl(args.config)
+        print(json.dumps(result, indent=2) if args.json else acl_text(result))
+        return 0
     result = check() if args.command == "check" else ssh_check(args.target, args.port)
     print(json.dumps(result, indent=2) if args.json else text(result))
     return 2 if result["verdict"] == "incompatible" else 0

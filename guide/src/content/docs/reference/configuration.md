@@ -32,6 +32,7 @@ notification targets it holds secrets.
 | `node_user` | The default SSH user on nodes, used as `node_user@<node>.<tailnet_domain>`. The installer sets your login name on the hub. |
 | `registry` | The node registry. A relative path is resolved against the config file's folder. |
 | `collector_port` | The Glances port on nodes (default `61208`). |
+| `collector_passwords` | Each node collector's password (default `collector-passwords.json` next to the config; written when you build a bundle, mode 0600). |
 | `poll_seconds` | The collection interval (default `15`). |
 | `check_hosts` | Optional. Extra hosts that health checks may probe, besides registered nodes (for example `["nas.lan"]`). |
 | `history_days` | How long hourly averages are kept for the 7-, 30- and 90-day charts (default `90`). |

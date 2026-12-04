@@ -578,7 +578,11 @@ class CollectorUnreachable(OSError):
     """The node did not accept a connection, so the per-plugin fallback would fail too."""
 
 
-def fetch_fixed_json(url, allowed_urls, deadline_seconds=COLLECTOR_DEADLINE_SECONDS):
+class CollectorRefused(PermissionError):
+    """The collector wants a password the hub does not have (or a different one)."""
+
+
+def fetch_fixed_json(url, allowed_urls, deadline_seconds=COLLECTOR_DEADLINE_SECONDS, authorization=None):
     """Fixed destinations only, no proxy/redirects, size and wall deadline caps."""
     if url not in set(allowed_urls):
         raise ValueError("Unknown collector destination")
@@ -590,8 +594,13 @@ def fetch_fixed_json(url, allowed_urls, deadline_seconds=COLLECTOR_DEADLINE_SECO
             connection.connect()
         except OSError as error:
             raise CollectorUnreachable("Collector connection failed") from error
-        connection.request("GET", parsed.path, headers={"Accept": "application/json", "Connection": "close"})
+        headers = {"Accept": "application/json", "Connection": "close"}
+        if authorization:
+            headers["Authorization"] = authorization
+        connection.request("GET", parsed.path, headers=headers)
         response = connection.getresponse()
+        if response.status == 401:
+            raise CollectorRefused("Collector refused the password" if authorization else "Collector needs a password")
         if response.status != 200:
             raise ValueError("Collector returned HTTP " + str(response.status))
         if response.getheader("Content-Encoding", "identity") not in {"", "identity"}:
@@ -622,20 +631,23 @@ def collector_allowlist(node_config):
     return frozenset(endpoints | {endpoint.rsplit("/", 1)[0] + "/" + plugin for endpoint in endpoints for plugin in PLUGIN_NAMES})
 
 
-def fetch_glances(url, node_config):
+def fetch_glances(url, node_config, passwords=None):
     """Fetch one collector URL that belongs to the registry allow-list."""
     allowed = collector_allowlist(node_config)
     if url not in allowed or not url.endswith("/all"):
         raise ValueError("Unknown collector destination")
+    node = next((n for n in node_config if url in (n.get("url"), n.get("collector_url"))), None)
+    authorization = passwords.header(node["id"]) if passwords is not None and node else None
+    auth = {"authorization": authorization} if authorization else {}
     started = time.monotonic()
     try:
-        result = fetch_fixed_json(url, allowed)
+        result = fetch_fixed_json(url, allowed, **auth)
         if not isinstance(result, dict) or not isinstance(result.get("cpu"), dict) or not isinstance(result.get("mem"), dict):
             raise ValueError("Missing core collector data")
         result["_sourceMode"] = "all"
         return result
-    except CollectorUnreachable:
-        raise  # a node that is down: asking for each plugin would only wait longer
+    except (CollectorUnreachable, CollectorRefused):
+        raise  # a node that is down or locked: asking for each plugin would only wait longer
     except Exception:
         # A blocked or slow /all route must not make a reachable node appear offline.
         # Fixed plugin paths, all at once, within what is left of the node's deadline.
@@ -647,7 +659,7 @@ def fetch_glances(url, node_config):
 
         def read_plugin(plugin):
             try:
-                return plugin, fetch_fixed_json(base + "/" + plugin, allowed, deadline_seconds=budget), None
+                return plugin, fetch_fixed_json(base + "/" + plugin, allowed, deadline_seconds=budget, **auth), None
             except Exception:
                 return plugin, None, "unavailable"
         with concurrent.futures.ThreadPoolExecutor(max_workers=len(PLUGIN_NAMES), thread_name_prefix="glances-plugin") as pool:
@@ -897,7 +909,8 @@ class ClusterCollector:
             return config["id"], sample["metrics"], now
         except Exception as error:
             # Error types only: library messages may contain destinations/headers.
-            category = ("host_key_changed" if isinstance(error, HostKeyChanged) else "timeout" if isinstance(error, TimeoutError)
+            category = ("host_key_changed" if isinstance(error, HostKeyChanged) else "password_refused" if isinstance(error, CollectorRefused)
+                        else "timeout" if isinstance(error, TimeoutError)
                         else "unreachable" if isinstance(error, OSError) else "invalid_response")
             with self.lock:
                 old = self.samples[config["id"]]
@@ -964,7 +977,7 @@ class ClusterCollector:
 class TrackerApp:
     def __init__(self, state_dir, node_config=(), fetcher=None, clock=time.time, poll_seconds=POLL_SECONDS, hub_node=None, watcher=None,
                  tailnet_domain="", extra_check_hosts=(), prober=None, history_days=DEFAULT_HISTORY_DAYS,
-                 alerts=None, tailnet=None, notifier=None, ssh_reader=None, ssh_key=None, lifecycle=None):
+                 alerts=None, tailnet=None, notifier=None, ssh_reader=None, ssh_key=None, lifecycle=None, collector_passwords=None):
         self.clock = clock
         self.poll_seconds = poll_seconds
         self.node_config = tuple(node_config)
@@ -982,7 +995,8 @@ class TrackerApp:
         self.lifecycle_rules = dict(lifecycle or {"quiet_days": 30, "sunset_days": 90})
         self.after_poll.append(self.record_lifecycle)
         self.default_fetcher = fetcher is None
-        fetcher = fetcher or functools.partial(fetch_glances, node_config=self.node_config)
+        self.collector_passwords = collector_passwords  # a CollectorPasswords, or None to send no password
+        fetcher = fetcher or functools.partial(fetch_glances, node_config=self.node_config, passwords=self.collector_passwords)
         self.ssh_reader = ssh_reader or SshReader(state_dir, ssh_key or DEFAULT_SSH_KEY)
         if hasattr(self.ssh_reader, "update"):
             self.ssh_reader.update(self.node_config)
@@ -1111,7 +1125,7 @@ class TrackerApp:
         ids = frozenset(node["id"] for node in self.node_config)
         self.store.node_ids, self.store.places = ids, ids | NON_NODE_PLACES
         if self.default_fetcher:  # the fetcher's allow-list follows the registry
-            self.collector.fetcher = functools.partial(fetch_glances, node_config=self.node_config)
+            self.collector.fetcher = functools.partial(fetch_glances, node_config=self.node_config, passwords=self.collector_passwords)
         if hasattr(self.ssh_reader, "update"):
             self.ssh_reader.update(self.node_config)  # pin the new registry's host keys before the next poll
         self.collector.replace_nodes(self.node_config)

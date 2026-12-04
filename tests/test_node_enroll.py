@@ -15,6 +15,7 @@ import node_enroll
 import prepare_node
 
 NODEKEY = nodekey("a")
+LOCKED = {"reachable": True, "locked": True}  # what a collector set up from a current bundle answers
 SAFE_EXTRACT = {"filter": "data"} if hasattr(tarfile, "data_filter") else {}
 
 
@@ -91,7 +92,7 @@ class BundleTests(EnrollTestBase):
 class VerifyTests(EnrollTestBase):
     def test_matching_evidence_passes(self):
         pending = self.make_bundle()
-        _, problems = node_enroll.verify(pending, self.manifest_for(pending), peer=self.peer(), known_prints={"SHA256:hostkey"}, collector_ok=True)
+        _, problems = node_enroll.verify(pending, self.manifest_for(pending), peer=self.peer(), known_prints={"SHA256:hostkey"}, collector_ok=LOCKED)
         self.assertEqual(problems, [])
 
     def test_each_mismatch_is_reported(self):
@@ -103,7 +104,9 @@ class VerifyTests(EnrollTestBase):
             ({"known": {"SHA256:other"}}, "SSH host key matches known_hosts"),
             ({"known": set()}, "SSH host key matches known_hosts"),
             ({"evidence": {"service_reader_sha256": "f" * 64}}, "service reader checksum matches bundle"),
-            ({"collector": False}, "collector reachable from hub"),
+            ({"collector": {"reachable": False, "locked": True}}, "collector reachable from hub"),
+            ({"collector": {"reachable": True, "locked": False}}, "collector refuses requests without its password"),
+            ({"collector": True}, "collector refuses requests without its password"),
             ({"no_peer": True}, "Tailscale peer online"),
         ]
         for change, expected in cases:
@@ -112,13 +115,13 @@ class VerifyTests(EnrollTestBase):
                 manifest.update(change.get("manifest", {}))
                 peer = None if change.get("no_peer") else self.peer(**change.get("peer", {}))
                 _, problems = node_enroll.verify(pending, manifest, peer=peer, known_prints=change.get("known", {"SHA256:hostkey"}),
-                                                 collector_ok=change.get("collector", True))
+                                                 collector_ok=change.get("collector", LOCKED))
                 self.assertIn(expected, problems)
 
 
 class EnrollFlowTests(EnrollTestBase):
     def observe(self, pending, **manifest_overrides):
-        return lambda: (self.manifest_for(pending, **manifest_overrides), self.peer(), {"SHA256:hostkey"}, True)
+        return lambda: (self.manifest_for(pending, **manifest_overrides), self.peer(), {"SHA256:hostkey"}, LOCKED)
 
     def enroll(self, reader, observe):
         return node_enroll.enroll("mac-dev", config=self.config, reader=reader, observe=observe)

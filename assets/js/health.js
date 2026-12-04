@@ -83,7 +83,8 @@ export function attentionItems(data) {
   for (const node of data.nodes || []) {
     const name = node.name || node.id;
     if (node.status === "offline") {
-      const text = node.error === "host_key_changed" ? `${name}: SSH host key changed; LabMon will not connect until you check it` : `${name} is unreachable`;
+      const text = node.error === "host_key_changed" ? `${name}: SSH host key changed; LabMon will not connect until you check it`
+        : node.error === "password_refused" ? `${name}: its collector refused LabMon's password` : `${name} is unreachable`;
       items.push({ level: "problem", node: node.id, text, since: node.lastSuccess });
     } else if (node.status === "stale") {
       items.push({ level: "warn", node: node.id, text: `${name} stopped reporting`, since: node.lastSuccess });

@@ -143,6 +143,7 @@ the cause, then run `enroll` again with the same bundle.
 | SSH host key matches known_hosts | Do step 1. |
 | Tailscale peer online, nodekey or IPv4 | Is the node up and logged in to the same tailnet? Is its machine name the node id? |
 | collector reachable from hub | On the node, `systemctl --user status labmon-agent` (Linux). Check that your ACLs let the hub reach port 61208. |
+| collector refuses requests without its password | The node ran an older `prepare_node.py`: copy the new bundle over and run `python3 prepare_node.py all` again. |
 | nonce or service reader checksum | The node ran a different bundle. Copy the right one and run `prepare_node.py all` again. |
 | The bundle expired | Run `bundle` again (after 24 hours). |
 
