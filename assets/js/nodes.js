@@ -197,24 +197,28 @@ export function clusterTotals(nodes) {
 
 const ratio = (used, total) => (total ? (used / total) * 100 : null);
 
-function summaryTile(label, value, sub, bar = "") {
-  return `<div class="stat"><span class="stat-label">${esc(label)}</span><strong class="num">${esc(value)}</strong>${bar}<small>${sub}</small></div>`;
+// Each total opens its breakdown (breakdown.js) in the side panel; nodeIds limits it to a widget's nodes.
+function summaryTile(kind, nodeIds, label, value, sub, bar = "") {
+  const scope = nodeIds ? ` data-total-nodes="${esc(nodeIds.join(","))}"` : "";
+  return `<button type="button" class="stat stat-open" data-total="${kind}"${scope} aria-haspopup="dialog" title="${esc(label)}: show the breakdown">` +
+    `<span class="stat-label">${esc(label)}</span><strong class="num">${esc(value)}</strong>${bar}<small>${sub}</small></button>`;
 }
 
-export function totalsStrip(t) {
+export function totalsStrip(t, nodeIds = null) {
+  const summaryTileFor = (kind, ...rest) => summaryTile(kind, nodeIds, ...rest);
   const memPct = ratio(t.memUsed, t.memTotal);
   const diskPct = ratio(t.diskUsed, t.diskTotal);
   const s = t.services;
   const serviceSub = [s.problem && `<span class="text-problem">${s.problem} failed</span>`, s.idle && `${s.idle} not running`].filter(Boolean).join(" · ") || "none failed";
   return (
     `<div class="stats">` +
-    summaryTile("Nodes online", `${t.online} / ${t.total}`, t.online === t.total ? "all reachable" : `<span class="text-problem">${t.total - t.online} unreachable</span>`) +
-    summaryTile("CPU", pct(t.cpuPercent, 1), `${num(t.cores)} cores in total`, meter(t.cpuPercent)) +
-    summaryTile("Memory", pct(memPct, 0), `${esc(bytes(t.memUsed))} of ${esc(bytes(t.memTotal))}`, meter(memPct)) +
-    summaryTile("Disk", pct(diskPct, 0), `${esc(bytes(t.diskUsed))} of ${esc(bytes(t.diskTotal))}`, meter(diskPct)) +
-    summaryTile("Network", rate(t.rx), `in · ${esc(rate(t.tx))} out`) +
-    summaryTile("Services", `${s.ok} running`, serviceSub) +
-    (t.envTotal ? summaryTile("Environments", `${t.envRunning} / ${t.envTotal}`, "containers and VMs running") : "") +
+    summaryTileFor("nodes", "Nodes online", `${t.online} / ${t.total}`, t.online === t.total ? "all reachable" : `<span class="text-problem">${t.total - t.online} unreachable</span>`) +
+    summaryTileFor("cpu", "CPU", pct(t.cpuPercent, 1), `${num(t.cores)} cores in total`, meter(t.cpuPercent)) +
+    summaryTileFor("memory", "Memory", pct(memPct, 0), `${esc(bytes(t.memUsed))} of ${esc(bytes(t.memTotal))}`, meter(memPct)) +
+    summaryTileFor("disk", "Disk", pct(diskPct, 0), `${esc(bytes(t.diskUsed))} of ${esc(bytes(t.diskTotal))}`, meter(diskPct)) +
+    summaryTileFor("network", "Network", rate(t.rx), `in · ${esc(rate(t.tx))} out`) +
+    summaryTileFor("services", "Services", `${s.ok} running`, serviceSub) +
+    (t.envTotal ? summaryTileFor("environments", "Environments", `${t.envRunning} / ${t.envTotal}`, "containers and VMs running") : "") +
     `</div>`
   );
 }

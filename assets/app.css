@@ -766,3 +766,33 @@ dialog.drawer[open] { animation: drawer-in .18s ease-out; }
 .cpu-bar > span { display: block; height: 100%; background: var(--ok); }
 .cpu-bar.meter-warn > span { background: var(--warn); }
 .cpu-bar.meter-problem > span { background: var(--problem); }
+
+/* Totals that open their breakdown (breakdown.js) */
+button.stat-open { font: inherit; color: inherit; text-align: left; cursor: pointer; width: 100%; transition: border-color .12s, background .12s; }
+button.stat-open:hover { border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); background: var(--surface-2); }
+button.stat-open:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+button.stat-open::after { content: "›"; position: absolute; top: 9px; right: 12px; color: var(--text-3); font-size: 15px; opacity: 0; transition: opacity .12s; }
+button.stat-open:hover::after, button.stat-open:focus-visible::after { opacity: 1; }
+.detail-sub { color: var(--text-2); font-size: 12.5px; }
+.detail-back { align-self: flex-start; margin-bottom: -4px; }
+.detail-foot { margin-top: 2px; }
+.bd-rows { list-style: none; margin: 0; padding: 0; }
+.bd-row { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 4px 14px; align-items: center; padding: 9px 0; border-top: 1px solid var(--line); }
+.bd-row:first-child { border-top: 0; }
+.bd-node { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--text); text-decoration: none; }
+.bd-node:hover span { text-decoration: underline; }
+.bd-node > span { min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bd-node small { display: block; color: var(--text-3); font-weight: 400; font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; }
+.bd-value { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.bd-top { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.bd-top strong { font-weight: 550; }
+.bd-top small { color: var(--text-3); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bd-top small .block { white-space: normal; }
+.bd-trend { grid-column: 1 / -1; }
+.bd-trend .spark-wrap, .bd-trend .spark-empty { margin-top: 0; }
+.bd-trend .spark-empty { height: 28px; }
+.bd-group { display: flex; align-items: center; gap: 6px; margin: 12px 0 2px; font-size: 12px; font-weight: 600; color: var(--text-2); }
+.bd-group:first-child { margin-top: 0; }
+.bd-group a { color: inherit; text-decoration: none; }
+.bd-group a:hover { text-decoration: underline; }
+.svc-row .chip { flex: none; }

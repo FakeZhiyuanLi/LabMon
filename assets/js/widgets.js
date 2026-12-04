@@ -96,7 +96,8 @@ function nodeTableWidget(data, w) {
 }
 
 function clusterTotalsWidget(data, w) {
-  return (w.title ? `<h2 class="widget-title">${esc(w.title)}</h2>` : "") + totalsStrip(clusterTotals(pickNodes(data, w.nodes)));
+  const nodes = pickNodes(data, w.nodes);
+  return (w.title ? `<h2 class="widget-title">${esc(w.title)}</h2>` : "") + totalsStrip(clusterTotals(nodes), w.nodes?.length ? nodes.map((n) => n.id) : null);
 }
 
 function metricChart(data, w, ctx) {

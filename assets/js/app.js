@@ -19,6 +19,7 @@ import { loadEditor, newEditor, clearEditor, saveEditor, renderLayoutEditor, lay
 import { shortcutHandler, helpHTML } from "./shortcuts.js";
 import { renderSettings, settingsInput, cloneValues } from "./settings.js";
 import { renderDetail, parseHistoryKey, historyUrl } from "./detail.js";
+import { renderBreakdown, TREND_KEY, PROCESS_SORT, TOTAL_KINDS } from "./breakdown.js";
 import { defaultProcessView, nextProcessSort } from "./processes.js";
 import { createEditor } from "./editor.js";
 
@@ -45,6 +46,8 @@ const state = {
   canPropose: true, // false for read-only viewers
   settings: { data: null, draft: null, error: "", saving: false, testing: false, testResult: null }, // the Settings page
   processes: defaultProcessView(), // the process view of the node being looked at
+  breakdown: null, // the total whose breakdown is open: { kind, nodeIds, processes: Map }
+  detailBack: null, // the breakdown to return to from a service's history
   pointerDown: false,
   pendingRender: false,
   lastHTML: "",
@@ -397,6 +400,10 @@ async function refresh({ fromPoll = false } = {}) {
     loadWidgetCatalog();
     loadSettings();
     loadProcesses();
+    if (state.breakdown) {
+      renderBreakdownBody();
+      loadBreakdown();
+    }
   } catch (error) {
     state.error = error.message;
     if (state.data) renderConnection();
@@ -451,12 +458,17 @@ async function setProjectStatus(project, status) {
 
 // The detail panel for a service or container (rows with data-history).
 let detailRequest = 0;
+const backButton = () =>
+  state.detailBack ? `<button type="button" class="btn ghost small detail-back" data-total-back>← Back to ${esc(TOTAL_TITLES[state.detailBack.kind] || "the totals")}</button>` : "";
 async function openDetail(key) {
   const target = parseHistoryKey(key);
   if (!target) return;
+  if (state.breakdown) state.detailBack = { kind: state.breakdown.kind, nodeIds: state.breakdown.nodeIds };
+  state.breakdown = null;
+  $("#detail-kind").textContent = "History";
   const dialog = $("#detail");
   const request = ++detailRequest;
-  $("#detail-body").innerHTML = renderDetail(null);
+  $("#detail-body").innerHTML = backButton() + renderDetail(null);
   if (!dialog.open) dialog.showModal();
   let record;
   try {
@@ -464,7 +476,64 @@ async function openDetail(key) {
   } catch (error) {
     record = { error: error.message };
   }
-  if (request === detailRequest) $("#detail-body").innerHTML = renderDetail(record);
+  if (request === detailRequest) $("#detail-body").innerHTML = backButton() + renderDetail(record);
+}
+
+// The breakdown behind a total on the home page (breakdown.js), kept live while it is open.
+const TOTAL_TITLES = { nodes: "nodes", cpu: "CPU", memory: "memory", disk: "disk", network: "network", services: "services", environments: "containers and VMs" };
+let breakdownHTML = "";
+function breakdownNodes() {
+  const all = state.data?.nodes || [];
+  const ids = state.breakdown?.nodeIds;
+  return ids ? all.filter((n) => ids.includes(n.id)) : all;
+}
+function renderBreakdownBody() {
+  const view = state.breakdown;
+  if (!view || !$("#detail").open) return;
+  const html = renderBreakdown(view.kind, breakdownNodes(), {
+    processes: view.processes,
+    history: (id) => state.history.get(id + "|24h")?.points || [],
+  });
+  if (html === breakdownHTML) return;
+  const body = $("#detail-body");
+  const top = body.scrollTop;
+  body.innerHTML = html;
+  body.scrollTop = top;
+  breakdownHTML = html;
+}
+async function loadBreakdown() {
+  const view = state.breakdown;
+  if (!view) return;
+  const nodes = breakdownNodes().filter((n) => n.status === "online" || n.status === "stale");
+  const jobs = [];
+  if (TREND_KEY[view.kind]) {
+    for (const n of nodes) {
+      const cached = state.history.get(n.id + "|24h");
+      if (cached && Date.now() - cached.at < HISTORY_MAX_AGE_MS["24h"]) continue;
+      jobs.push(api.history(n.id, "24h").then((r) => state.history.set(n.id + "|24h", { at: Date.now(), points: r.points || [] })).catch(() => {}));
+    }
+  }
+  if (PROCESS_SORT[view.kind]) {
+    for (const n of nodes) {
+      jobs.push(api.processes(n.id).then((r) => view.processes.set(n.id, r)).catch(() => view.processes.set(n.id, { available: false })));
+    }
+  }
+  if (!jobs.length) return;
+  await Promise.all(jobs);
+  if (state.breakdown === view) renderBreakdownBody();
+}
+function openTotal(kind, nodeIds = null) {
+  if (!TOTAL_KINDS.includes(kind)) return;
+  state.breakdown = { kind, nodeIds, processes: new Map() };
+  state.detailBack = null;
+  breakdownHTML = "";
+  $("#detail-kind").textContent = "Breakdown";
+  ++detailRequest; // a history that is still loading must not replace this
+  const dialog = $("#detail");
+  if (!dialog.open) dialog.showModal();
+  renderBreakdownBody();
+  $("#detail-body").scrollTop = 0;
+  loadBreakdown();
 }
 
 async function copyFrom(selector) {
@@ -510,6 +579,15 @@ document.addEventListener("click", (event) => {
     state.layout.page = editPage.dataset.editPage;
     state.layout.widget = null;
     saveEditor(state.layout);
+  }
+  const total = event.target.closest("[data-total]");
+  if (total) {
+    openTotal(total.dataset.total, total.dataset.totalNodes ? total.dataset.totalNodes.split(",") : null);
+    return;
+  }
+  if (event.target.closest("[data-total-back]") && state.detailBack) {
+    openTotal(state.detailBack.kind, state.detailBack.nodeIds);
+    return;
   }
   const historyRow = event.target.closest("[data-history]");
   if (historyRow && !event.target.closest("a, button")) {
@@ -664,6 +742,19 @@ $("#view").addEventListener("keydown", (event) => {
     event.preventDefault();
     openDetail(row.dataset.history);
   }
+});
+$("#detail").addEventListener("keydown", (event) => {
+  const row = event.target.closest?.("[data-history]");
+  if (row && event.target === row && (event.key === "Enter" || event.key === " ")) {
+    event.preventDefault();
+    openDetail(row.dataset.history);
+  }
+});
+$("#detail").addEventListener("close", () => {
+  if ($("#detail").open) return; // reopened before this queued event arrived
+  state.breakdown = null;
+  state.detailBack = null;
+  breakdownHTML = "";
 });
 $("#detail").addEventListener("click", (event) => {
   if (event.target === event.currentTarget || event.target.closest("a[href^='#']")) $("#detail").close(); // backdrop or an in-app link
