@@ -2,10 +2,14 @@
 
 LabMon is a small, self-hosted dashboard for the machines on your
 [Tailscale](https://tailscale.com) tailnet, and for any Linux or macOS machine
-you can reach over SSH. You **customize it by asking an
-agent** (Claude Code today; other providers are planned) instead of editing
-config by hand. The agent proposes a layout, you open a preview link, and the
-change goes live only when you approve it.
+you can reach over SSH. You **set it up and customize it by asking an
+agent** (Claude Code, Codex, Gemini CLI, Cursor or any MCP client) instead of
+editing config by hand. The agent proposes a layout, you open a preview link,
+and the change goes live only when you approve it.
+
+**[Website](https://labmon.betanine.dev/)** ·
+**[User guide](https://docs.labmon.betanine.dev/)** ·
+[Changelog](CHANGELOG.md) · [Security policy](SECURITY.md)
 
 ![The LabMon home page with made-up nodes: a status banner, cluster totals, things that need attention beside firing alerts, 7- and 30-day charts, and node cards](docs/screenshot.jpg)
 
@@ -49,6 +53,9 @@ change goes live only when you approve it.
   publishes a card: endpoint, interface, requirements, limits and how to use
   it. You approve it, and the next agent finds it instead of asking you.
   Each card shows whether the service is up.
+- **Collectors only the hub can read.** Each node's collector has its own
+  password, kept on the hub, and `labmon setup acl` prints Tailscale grants
+  that limit it to the hub as well.
 - **Agents that can look things up.** Ask *"why is the NAS slow?"* and your
   agent reads live metrics, history, checks and alerts through read-only MCP
   tools.
@@ -58,7 +65,7 @@ its data in SQLite. Each node runs [Glances](https://github.com/nicolargo/glance
 plus a small read-only service reader. You need no database server, no Node.js
 build and no cloud account.
 
-> **Status: early (0.4).** LabMon was taken out of a personal homelab setup.
+> **Status: early (0.4.1).** LabMon was taken out of a personal homelab setup.
 > The parts are tested on Linux and macOS, but the packaging is new. Expect
 > rough edges, read the [security model](#security-model) before you install
 > it, and see [CHANGELOG.md](CHANGELOG.md) for what changed.
@@ -218,6 +225,7 @@ The bundle's [`README.md`](agent/README.md) explains each step.
 Back on the **hub**, verify and approve:
 
 ```sh
+python3 scripts/node_enroll.py enroll nas --check   # optional: the checks only, nothing written
 python3 scripts/node_enroll.py enroll nas
 ```
 
@@ -387,24 +395,27 @@ the spec format and notes for each provider are in
 ## Architecture
 
 ```
- browser on the tailnet
-        │  HTTP, Tailscale IP only
+ browser or agent on the tailnet
+        │  HTTP (or MCP at /mcp), Tailscale IP only, role from tailscale whois
         ▼
- ┌──────────────────────── hub ────────────────────────┐
- │ scripts/serve.py      static UI + JSON API          │
- │ scripts/tracker_backend.py                          │
- │   ├─ ClusterCollector  polls each registry node     │
- │   └─ TrackerStore      SQLite: projects, tasks,     │
- │                        activity, 24 h of metrics    │
- │ ~/.config/labmon/{config.json,nodes.json}           │
- └──────────────┬──────────────────────────────────────┘
-                │  GET /api/4/all (or per plugin), every poll_seconds
-                ▼  to the IPv4 recorded in the registry
- ┌──────────────────────── node ───────────────────────┐
- │ Glances (venv, bound to Tailscale IP, read-only)    │
- │   └─ [amp_services] → agent/read_services.py        │
- │                        reads services.json          │
- └─────────────────────────────────────────────────────┘
+ ┌──────────────────────────── hub ────────────────────────────┐
+ │ scripts/serve.py      static UI + JSON API + /mcp           │
+ │ scripts/tracker_backend.py                                  │
+ │   ├─ ClusterCollector  polls each registry node             │
+ │   └─ TrackerStore      SQLite: projects, tasks, activity,   │
+ │                        24 h of readings, 90 days hourly     │
+ │ ~/.config/labmon/{config.json, nodes.json,                  │
+ │                   collector-passwords.json}                 │
+ └───────┬─────────────────────────────────────────┬───────────┘
+         │ GET /api/4/all with the node's          │ SSH with a forced-command key,
+         │ password, to the registry's IPv4        │ pinned host key
+         ▼                                         ▼
+ ┌──────── Tailscale node ───────────┐   ┌──────── SSH node ────────────┐
+ │ Glances (venv, Tailscale IP only) │   │ agent/read_node.py prints    │
+ │   └─ readers, run as AMPs:        │   │ one reading; nothing listens │
+ │      read_services, _environments,│   └──────────────────────────────┘
+ │      _facts, _processes           │
+ └───────────────────────────────────┘
 ```
 
 | Path | What it is |
@@ -413,6 +424,10 @@ the spec format and notes for each provider are in
 | `scripts/serve.py` | The HTTP server, with Host and Origin checks |
 | `scripts/tracker_backend.py` | The collector, sanitising and SQLite store |
 | `scripts/labmon_config.py` | The config loader |
+| `scripts/labmon_setup.py` | `labmon setup check`, `ssh-check` and `acl`: compatibility and Tailscale grants |
+| `scripts/collector_auth.py` | Collector passwords: generated and kept on the hub, hashes for the nodes |
+| `scripts/hub_settings.py`, `scripts/lifecycle.py` | The Settings page and LabMon's own health; last activity and sunsetting |
+| `scripts/alerts.py`, `scripts/catalog_store.py` | Alert rules and notifications; the service catalog |
 | `scripts/dashboard_spec.py` | The widget catalog, spec validation and the default layout |
 | `scripts/dashboard_store.py` | Dashboard versions, proposals, apply and rollback (SQLite) |
 | `scripts/labmon.py`, `bin/labmon` | The agent-facing CLI |
@@ -426,16 +441,20 @@ the spec format and notes for each provider are in
 | `docs/providers.md` | Connecting Codex, Gemini CLI, Cursor, VS Code and other agents |
 | `assets/js/dashboard.js`, `assets/js/widgets.js` | Render the navigation and pages from the spec |
 | `scripts/node_registry.py` | Registry validation, Tailscale comparison and retire |
-| `scripts/node_enroll.py` | Bundle, deliver and enroll |
+| `scripts/node_enroll.py`, `scripts/node_ssh.py` | Bundle, deliver and enroll; adding and removing SSH nodes |
+| `scripts/ssh_collector.py` | Reads SSH nodes with the hub's key and a pinned host key |
 | `agent/prepare_node.py` | Node setup (Linux systemd / macOS launchd) |
-| `agent/read_services.py` | The generic read-only service reader |
+| `agent/read_*.py`, `agent/macos_sensors.py` | The read-only readers: services, containers and VMs, facts, processes, a whole reading for SSH nodes |
 | `deploy/` | The hub service (systemd user unit, macOS LaunchAgent) and its installer |
+| `SETUP.md`, `AGENTS.md` | The setup procedure an agent follows, and instructions for agents working in this repository |
+| `guide/`, `site/` | The [user guide](https://docs.labmon.betanine.dev/) (Astro Starlight) and the [website](https://labmon.betanine.dev/) |
 
 The hub collects **only** the nodes in the registry. It connects to the IPv4
 address recorded at enrollment, never to an address it discovers. A peer that
 is visible on the tailnet is never adopted automatically. Glances responses are
-reduced to a fixed set of fields before they are stored or served. Process
-lists and command output are never forwarded.
+reduced to a fixed set of fields before they are stored or served. Command
+output is never forwarded. Process lists carry program names only (never
+command-line arguments) and are kept only in the hub's memory.
 
 ## Security model
 
@@ -553,8 +572,8 @@ The security of LabMon rests on these points. Read them before you install it.
    when you copy it by hand, and run `prepare_node.py remove-key` there after
    approval if you want the hub's key gone.
 
-Report security issues privately to the maintainer before you disclose them
-publicly.
+Report security issues privately, as [SECURITY.md](SECURITY.md) describes,
+before you disclose them publicly.
 
 ## Operations
 
@@ -576,6 +595,10 @@ labmon tailnet         # every device on the tailnet
 python3 -m unittest discover -s tests -v    # Python 3.9+, standard library only
 node --test tests/js/*.test.mjs             # front-end logic (Node 18+)
 ```
+
+GitHub Actions runs both on Linux and macOS with Python 3.9 and 3.13. See
+[CONTRIBUTING.md](CONTRIBUTING.md) before you open a pull request. The user
+guide builds with `cd guide && npm ci && npm run build`.
 
 `labmon demo` is the quickest way to see a change in the browser. For a local
 run with an empty registry:
