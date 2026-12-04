@@ -17,6 +17,11 @@ and the change goes live only when you approve it.
   uptime for each node, with thermal throttling (counted on Intel, inferred
   from clocks and heat elsewhere). A day of history at poll resolution and 90
   days of hourly averages.
+- **A breakdown behind every total.** Click any total on the home page
+  (nodes, CPU, memory, disk, network, services, containers) for what makes it
+  up: each node with a 24-hour trend, the busiest programs across all your
+  nodes, and what is not running first. It stays live while it is open, and
+  a service in it opens its full history.
 - **Who is logged in.** If you turn it on for a node: current sessions,
   recent logins and failed SSH logins, with optional alerts.
 - **Alerts.** A node stops reporting, a disk fills up, a service fails, a
@@ -59,6 +64,8 @@ and the change goes live only when you approve it.
 - **Agents that can look things up.** Ask *"why is the NAS slow?"* and your
   agent reads live metrics, history, checks and alerts through read-only MCP
   tools.
+
+![The CPU breakdown panel beside the home page in labmon demo: cores in use, the busiest and hottest node, each node with load, temperature and a 24-hour trend, and the busiest programs across nodes](site/breakdown.jpg)
 
 The hub is one Python process that uses only the standard library and keeps
 its data in SQLite. Each node runs [Glances](https://github.com/nicolargo/glances)
