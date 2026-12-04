@@ -43,7 +43,24 @@ updates with every poll while it is open.
 
 A totals widget limited to some nodes breaks down only those nodes. Programs
 are listed by name only, never with their arguments. <kbd>Esc</kbd> closes the
-panel.
+panel, and so does going to another page.
+
+## Read a chart
+
+Hover any chart (in a breakdown, on a node's page or in a chart widget) for
+the value at that moment. On a phone, drag along the chart. The readout shows:
+
+- the exact value, its date and time, and how long ago that was;
+- what else the hub recorded then: busy cores, temperature and clock speed
+  with CPU; gigabytes used of the node's size with memory and disk (marked
+  ≈, because they use today's size); in and out together for network;
+- **highest in view** or **lowest in view** at the peak and the low.
+
+On the 7-, 30- and 90-day ranges each point is an hourly average, and the
+readout says which hour. Each 24-hour chart in a breakdown has a line under
+it with the average, the peak and when it was, and the low. A refresh waits
+while you read a chart, so the readout does not disappear under a still
+pointer.
 
 ## Search
 
