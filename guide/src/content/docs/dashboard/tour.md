@@ -14,7 +14,7 @@ browser. The layout adapts to narrow screens.
 
 | Page | Shortcut | What it shows |
 |---|---|---|
-| **Home** | <kbd>g</kbd> <kbd>h</kbd> | The overall status, cluster totals, what needs attention, firing alerts, charts and node cards. Its widgets are yours to change. |
+| **Home** | <kbd>g</kbd> <kbd>h</kbd> | The overall status, cluster totals (each opens its breakdown), what needs attention, firing alerts, charts and node cards. Its widgets are yours to change. |
 | **Nodes** | <kbd>g</kbd> <kbd>n</kbd> | Every node with live metrics. Click a heading to sort; open a node for its history, services and containers. |
 | **Services** | <kbd>g</kbd> <kbd>s</kbd> | Every listed service on every node, with filters. Each shows how long it has been running or when it last ran. |
 | **Catalog** | <kbd>g</kbd> <kbd>c</kbd> | What runs in the homelab and how to use it, with each service's health, and cards waiting for your approval. |
@@ -26,6 +26,24 @@ browser. The layout adapts to narrow screens.
 
 Your layout can add pages of its own and reorder or hide these; hidden pages
 stay reachable by link. See [Edit the layout](/dashboard/layout/).
+
+## What makes up a total
+
+Click any total on the home page, or move to it with <kbd>Tab</kbd> and press
+<kbd>Enter</kbd>. A panel opens on the right with what makes up the number. It
+updates with every poll while it is open.
+
+| Total | The panel shows |
+|---|---|
+| **Nodes online** | Every node, problems first with the reason, how old its data is, its response time, and whether the hub reads it through Tailscale or SSH. |
+| **CPU** | Cores in use, the busiest and hottest node and the highest load; each node with its cores, load, temperature and last 24 hours; the busiest programs across all nodes. CPU per program is per core, so 100% is one core. |
+| **Memory**, **Disk** | Used and free, the fullest node and the one with the most room; each node with its last 24 hours. Memory also lists the busiest programs. |
+| **Network** | Traffic in and out, and each node compared with the busiest one, with its last 24 hours. |
+| **Services**, **Environments** | What is not running first, then the rest by node. Select one for its history; **Back** returns to the panel. |
+
+A totals widget limited to some nodes breaks down only those nodes. Programs
+are listed by name only, never with their arguments. <kbd>Esc</kbd> closes the
+panel.
 
 ## Search
 
