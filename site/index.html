@@ -29,7 +29,7 @@
 
 <main>
   <section class="hero">
-    <p class="eyebrow">Open source · MIT · Version 0.4 · Python standard library</p>
+    <p class="eyebrow">Open source · MIT · Version 0.4.1 · Python standard library</p>
     <h1>Your homelab at a glance.<br><span>Told when it needs you.</span></h1>
     <p class="lede">LabMon is a small, self-hosted dashboard for the machines on your
       <a href="https://tailscale.com">Tailscale</a> tailnet, and any Linux or macOS machine you can SSH to: node health, what is using each node,
@@ -156,8 +156,8 @@ python3 LabMon/scripts/labmon.py demo
     <h2>Private by default</h2>
     <div class="grid">
       <article class="card">
-        <h3>Tailnet only</h3>
-        <p>The hub binds to its Tailscale address and refuses wildcard addresses. Node collectors are bound the same way.</p>
+        <h3>Tailnet only, hub only</h3>
+        <p>The hub binds to its Tailscale address and refuses wildcard addresses. Node collectors are bound the same way, and each has its own password that only the hub holds.</p>
       </article>
       <article class="card">
         <h3>Identity from Tailscale</h3>
@@ -173,7 +173,7 @@ python3 LabMon/scripts/labmon.py demo
       </article>
       <article class="card">
         <h3>Secrets stay put</h3>
-        <p>Notification tokens live only in the hub's private config. They are never logged, shown or returned to agents.</p>
+        <p>Notification tokens and collector passwords live only in the hub's private files. They are never logged, shown or returned to agents, and bundles carry no secret.</p>
       </article>
       <article class="card">
         <h3>Nodes you approve</h3>
@@ -217,7 +217,7 @@ python3 scripts/node_enroll.py enroll nas
 
 # no Tailscale on it? Over SSH instead:
 python3 scripts/node_enroll.py ssh-add nas --target admin@nas.lan</code></pre>
-        <p>The node's service list is filled with what runs there; review it once.</p>
+        <p>The node's service list is filled with what runs there; review it once. Its collector gets its own password, and <code>labmon setup acl</code> prints Tailscale grants that limit it to the hub as well.</p>
       </li>
       <li>
         <h3>Get alerts on your phone</h3>
@@ -235,7 +235,7 @@ python3 scripts/node_enroll.py ssh-add nas --target admin@nas.lan</code></pre>
 </main>
 
 <footer class="foot">
-  <p>LabMon 0.4 is open source under the MIT license. <a href="https://docs.labmon.betanine.dev/">User guide</a> · <a href="https://github.com/FakeZhiyuanLi/LabMon">Source and issues on GitHub</a> · <a href="https://github.com/FakeZhiyuanLi/LabMon/blob/main/CHANGELOG.md">Changelog</a>.</p>
+  <p>LabMon 0.4.1 is open source under the MIT license. <a href="https://docs.labmon.betanine.dev/">User guide</a> · <a href="https://github.com/FakeZhiyuanLi/LabMon">Source and issues on GitHub</a> · <a href="https://github.com/FakeZhiyuanLi/LabMon/blob/main/CHANGELOG.md">Changelog</a>.</p>
 </footer>
 </body>
 </html>
