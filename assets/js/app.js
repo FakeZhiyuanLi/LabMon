@@ -21,6 +21,7 @@ import { renderSettings, settingsInput, cloneValues } from "./settings.js";
 import { renderDetail, parseHistoryKey, historyUrl } from "./detail.js";
 import { renderBreakdown, TREND_KEY, PROCESS_SORT, TOTAL_KINDS } from "./breakdown.js";
 import { defaultProcessView, nextProcessSort } from "./processes.js";
+import { renderMetric, METRIC_KINDS, METRIC_PROCESSES } from "./metric.js";
 import { createEditor } from "./editor.js";
 
 loadPrefs();
@@ -48,7 +49,8 @@ const state = {
   processes: defaultProcessView(), // the process view of the node being looked at
   breakdown: null, // the total whose breakdown is open: { kind, nodeIds, processes: Map }
   chartHover: null, // the chart under the pointer, whose readout a poll should not redraw away
-  breakdownPending: false, // a breakdown update held back while a chart in it is read
+  metric: null, // the node resource whose panel is open: { kind, node, range, processes, loading }
+  breakdownPending: false, // a side panel update held back while a chart in it is read
   detailBack: null, // the breakdown to return to from a service's history
   pointerDown: false,
   pendingRender: false,
@@ -65,9 +67,10 @@ function toast(message, isError = false) {
   toastTimer = setTimeout(() => (el.hidden = true), isError ? 6000 : 3000);
 }
 
+// #view, #view/id, and #nodes/id/<resource> for a node page with a resource panel open.
 function parseRoute() {
-  const [raw = "", rawId = ""] = location.hash.replace(/^#\/?/, "").split("/");
-  return { raw, view: resolveRoute(state.dashboard?.spec, raw), id: rawId ? decodeURIComponent(rawId) : null };
+  const [raw = "", rawId = "", rawSub = ""] = location.hash.replace(/^#\/?/, "").split("/");
+  return { raw, view: resolveRoute(state.dashboard?.spec, raw), id: rawId ? decodeURIComponent(rawId) : null, sub: rawSub ? decodeURIComponent(rawSub) : null };
 }
 
 // ---- rendering -------------------------------------------------------------
@@ -408,6 +411,11 @@ async function refresh({ fromPoll = false } = {}) {
       renderBreakdownBody();
       loadBreakdown();
     }
+    if (state.metric) {
+      renderMetricBody();
+      loadMetric();
+    }
+    openRouteMetric();
   } catch (error) {
     state.error = error.message;
     if (state.data) renderConnection();
@@ -462,6 +470,11 @@ async function setProjectStatus(project, status) {
 
 // The detail panel for a service or container (rows with data-history).
 let detailRequest = 0;
+// A chart read in the side panel's previous content (closed with Esc, say) must not hold back the next one.
+function forgetDrawerHover() {
+  if (state.chartHover && $("#detail").contains(state.chartHover)) state.chartHover = null;
+  state.breakdownPending = false;
+}
 const backButton = () =>
   state.detailBack ? `<button type="button" class="btn ghost small detail-back" data-total-back>← Back to ${esc(TOTAL_TITLES[state.detailBack.kind] || "the totals")}</button>` : "";
 async function openDetail(key) {
@@ -469,6 +482,9 @@ async function openDetail(key) {
   if (!target) return;
   if (state.breakdown) state.detailBack = { kind: state.breakdown.kind, nodeIds: state.breakdown.nodeIds };
   state.breakdown = null;
+  state.metric = null;
+  forgetDrawerHover();
+  $("#detail").classList.remove("drawer-wide");
   $("#detail-kind").textContent = "History";
   const dialog = $("#detail");
   const request = ++detailRequest;
@@ -534,7 +550,10 @@ async function loadBreakdown() {
 function openTotal(kind, nodeIds = null) {
   if (!TOTAL_KINDS.includes(kind)) return;
   state.breakdown = { kind, nodeIds, processes: new Map() };
+  state.metric = null;
   state.detailBack = null;
+  forgetDrawerHover();
+  $("#detail").classList.remove("drawer-wide");
   breakdownHTML = "";
   $("#detail-kind").textContent = "Breakdown";
   ++detailRequest; // a history that is still loading must not replace this
@@ -543,6 +562,82 @@ function openTotal(kind, nodeIds = null) {
   renderBreakdownBody();
   $("#detail-body").scrollTop = 0;
   loadBreakdown();
+}
+
+// One node's resource, expanded (metric.js): a large chart over a chosen range, kept live while open.
+let metricHTML = "";
+const metricNode = () => (state.data?.nodes || []).find((n) => n.id === state.metric?.node);
+const onNodePage = (nodeId) => state.route.view === "nodes" && selectedNodeId(state.data || {}, state.route.id) === nodeId;
+function renderMetricBody() {
+  const view = state.metric;
+  if (!view || !$("#detail").open) return;
+  if (state.chartHover && $("#detail").contains(state.chartHover)) {
+    state.breakdownPending = true;
+    return;
+  }
+  state.breakdownPending = false;
+  const node = metricNode();
+  const html = backButton() + renderMetric(view.kind, node, {
+    range: view.range,
+    points: historyPoints(view.node, view.range),
+    loading: !state.history.has(view.node + "|" + view.range),
+    processes: view.processes,
+    onNodePage: onNodePage(view.node),
+  });
+  if (html === metricHTML) return;
+  const body = $("#detail-body");
+  const top = body.scrollTop;
+  body.innerHTML = html;
+  body.scrollTop = top;
+  metricHTML = html;
+}
+async function loadMetric() {
+  const view = state.metric;
+  if (!view) return;
+  const jobs = [];
+  const cached = state.history.get(view.node + "|" + view.range);
+  if (!cached || Date.now() - cached.at >= (HISTORY_MAX_AGE_MS[view.range] || 30000)) {
+    jobs.push(api.history(view.node, view.range).then((r) => state.history.set(view.node + "|" + view.range, { at: Date.now(), points: r.points || [] })).catch(() => {}));
+  }
+  if (METRIC_PROCESSES[view.kind]) {
+    // The node page already fetches this node's processes every poll; elsewhere, fetch them here.
+    if (state.processes.node === view.node && state.processes.data) view.processes = state.processes.data;
+    else jobs.push(api.processes(view.node).then((r) => (view.processes = r)).catch(() => (view.processes = { available: false })));
+  }
+  if (!jobs.length) return;
+  await Promise.all(jobs);
+  if (state.metric === view) renderMetricBody();
+}
+function openMetric(kind, nodeId, range = null) {
+  if (!METRIC_KINDS[kind] || !(state.data?.nodes || []).some((n) => n.id === nodeId)) return;
+  if (state.breakdown) state.detailBack = { kind: state.breakdown.kind, nodeIds: state.breakdown.nodeIds };
+  else if (!state.metric) state.detailBack = null;
+  state.breakdown = null;
+  const keep = state.metric && state.metric.node === nodeId ? state.metric.range : null;
+  state.metric = { kind, node: nodeId, range: range || keep || (onNodePage(nodeId) ? state.range : "24h"), processes: null };
+  metricHTML = "";
+  forgetDrawerHover();
+  $("#detail-kind").textContent = "Chart";
+  ++detailRequest; // a history that is still loading must not replace this
+  const dialog = $("#detail");
+  dialog.classList.add("drawer-wide");
+  if (!dialog.open) dialog.showModal();
+  // On the node's own page the address names the open chart, so it can be shared or reloaded.
+  if (onNodePage(nodeId)) {
+    history.replaceState(null, "", `#nodes/${encodeURIComponent(nodeId)}/${kind}`);
+    state.route = parseRoute();
+  }
+  renderMetricBody();
+  $("#detail-body").scrollTop = 0;
+  loadMetric();
+}
+// #nodes/<id>/<resource> opens that resource's panel once the data is in.
+function openRouteMetric() {
+  const { view, id, sub } = state.route;
+  if (view !== "nodes" || !sub || !state.data || $("#detail").open) return;
+  const nodeId = selectedNodeId(state.data, id);
+  if (nodeId && METRIC_KINDS[sub]) openMetric(sub, nodeId);
+  else history.replaceState(null, "", `#nodes${nodeId ? "/" + encodeURIComponent(nodeId) : ""}`);
 }
 
 async function copyFrom(selector) {
@@ -594,12 +689,24 @@ document.addEventListener("click", (event) => {
     openTotal(total.dataset.total, total.dataset.totalNodes ? total.dataset.totalNodes.split(",") : null);
     return;
   }
+  const rangeSet = event.target.closest("[data-metric-set-range]");
+  if (rangeSet && state.metric) {
+    state.metric.range = rangeSet.dataset.metricSetRange;
+    renderMetricBody();
+    loadMetric();
+    return;
+  }
+  const metric = event.target.closest("[data-metric]");
+  if (metric && (!event.target.closest("a, button") || event.target.closest("a, button") === metric)) {
+    openMetric(metric.dataset.metric, metric.dataset.metricNode, metric.dataset.metricRange || null);
+    return;
+  }
   if (event.target.closest("[data-total-back]") && state.detailBack) {
     openTotal(state.detailBack.kind, state.detailBack.nodeIds);
     return;
   }
   const historyRow = event.target.closest("[data-history]");
-  if (historyRow && !event.target.closest("a, button")) {
+  if (historyRow && (!event.target.closest("a, button") || event.target.closest("a, button") === historyRow)) {
     openDetail(historyRow.dataset.history);
     return;
   }
@@ -636,7 +743,7 @@ document.addEventListener("click", (event) => {
     loadHistory();
     return;
   }
-  const row = event.target.closest("tr[data-href]");
+  const row = event.target.closest("tr[data-href], td[data-href]"); // a metric cell links to its chart, the rest of the row to the node
   if (row && !event.target.closest("a, button")) {
     location.hash = row.dataset.href;
     return;
@@ -745,25 +852,30 @@ $("#view").addEventListener(
 );
 $("#refresh").addEventListener("click", () => refresh());
 
-$("#view").addEventListener("keydown", (event) => {
-  const row = event.target.closest?.("[data-history]");
-  if (row && event.target === row && (event.key === "Enter" || event.key === " ")) {
-    event.preventDefault();
-    openDetail(row.dataset.history);
-  }
-});
-$("#detail").addEventListener("keydown", (event) => {
-  const row = event.target.closest?.("[data-history]");
-  if (row && event.target === row && (event.key === "Enter" || event.key === " ")) {
-    event.preventDefault();
-    openDetail(row.dataset.history);
-  }
-});
+// Rows and tiles that open a panel are focusable; Enter or Space opens them like a click.
+function activateKey(event) {
+  if (event.key !== "Enter" && event.key !== " ") return;
+  const el = event.target;
+  if (!el.matches?.("[data-history], [data-metric]") || /^(A|BUTTON)$/.test(el.tagName)) return;
+  event.preventDefault();
+  if (el.dataset.metric) openMetric(el.dataset.metric, el.dataset.metricNode, el.dataset.metricRange || null);
+  else openDetail(el.dataset.history);
+}
+$("#view").addEventListener("keydown", activateKey);
+$("#detail").addEventListener("keydown", activateKey);
 $("#detail").addEventListener("close", () => {
   if ($("#detail").open) return; // reopened before this queued event arrived
   state.breakdown = null;
+  state.metric = null;
   state.detailBack = null;
   breakdownHTML = "";
+  metricHTML = "";
+  forgetDrawerHover();
+  $("#detail").classList.remove("drawer-wide");
+  if (state.route.view === "nodes" && state.route.sub) {
+    history.replaceState(null, "", `#nodes${state.route.id ? "/" + encodeURIComponent(state.route.id) : ""}`);
+    state.route = parseRoute();
+  }
 });
 $("#detail").addEventListener("click", (event) => {
   if (event.target === event.currentTarget || event.target.closest("a[href^='#']")) $("#detail").close(); // backdrop or an in-app link
@@ -865,9 +977,12 @@ document.addEventListener(
 
 window.addEventListener("hashchange", () => {
   if ($("#detail").open) $("#detail").close(); // the side panel belongs to the page it was opened on
+  const before = state.route;
   state.route = parseRoute();
   render();
-  window.scrollTo(0, 0);
+  // Opening a resource panel by address keeps the page where it is.
+  if (!(before.view === state.route.view && before.id === state.route.id)) window.scrollTo(0, 0);
+  openRouteMetric();
   loadHistory();
   loadCatalog();
   loadWidgetCatalog();
@@ -1000,7 +1115,10 @@ document.addEventListener("pointerout", (event) => {
   for (const part of wrap.querySelectorAll(".spark-cursor, .spark-dot, .spark-tip")) part.hidden = true;
   if (state.chartHover !== wrap) return;
   state.chartHover = null;
-  if (state.breakdownPending) renderBreakdownBody(); // catch up on what arrived while reading
+  if (state.breakdownPending) {
+    renderBreakdownBody(); // catch up on what arrived while reading
+    renderMetricBody();
+  }
   if (state.pendingRender) renderSoon();
 });
 

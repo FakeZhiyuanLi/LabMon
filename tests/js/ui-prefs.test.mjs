@@ -49,7 +49,7 @@ test("the node table shows only the chosen columns, a temperature column and the
   const html = nodeTable(nodes, { columns: ["cpu", "temperature"], sort: { key: "cpu", dir: "desc" } });
   assert.equal((html.match(/<th scope="col"/g) || []).length, 3);
   assert.match(html, /aria-sort="descending"/);
-  assert.match(html, /temp-problem">91 °C/);
+  assert.match(html, /temp-problem[^>]*>91 °C/);
   assert.match(html, /title="a — Long role text"/);
   assert.match(html, /colspan="2"/); // the offline node spans the chosen metric columns
   assert.equal(temperatureLevel(85), "warn");

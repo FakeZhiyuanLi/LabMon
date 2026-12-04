@@ -9,6 +9,7 @@ import { dot, pill, meter, sparkline, isHourlyRange, empty, sectionHead, linkBut
 import { collapseRepeats, repeatBadge } from "./activity.js";
 import { clusterTotals, totalsStrip, nodeTable } from "./nodes.js";
 import { deviceTable, keyState } from "./tailnet.js";
+import { metricAttrs, METRIC_OF_KEY } from "./metric.js";
 
 const PROJECT_ORDER = { active: 0, review: 1, blocked: 2, planned: 3, paused: 4, done: 5, archived: 6 };
 const PRIORITY_ORDER = { urgent: 0, high: 1, medium: 2, low: 3 };
@@ -51,9 +52,15 @@ function attention(data, w) {
   const all = attentionItems(data);
   if (!all.length) return "";
   const rows = all.slice(0, w.limit || all.length).map((item) => {
-    const href = item.node ? `#nodes/${encodeURIComponent(item.node)}` : item.project ? `#projects/${encodeURIComponent(item.project)}` : item.check ? "#" : "#tasks";
     const detail = item.since ? "Last seen " + ago(item.since) : item.detail || "";
-    return `<a class="attention-row" href="${href}">${dot(item.level)}<span><strong>${esc(item.text)}</strong>${detail ? `<small>${esc(detail)}</small>` : ""}</span><span class="chev" aria-hidden="true">›</span></a>`;
+    const inner = `${dot(item.level)}<span><strong>${esc(item.text)}</strong>${detail ? `<small>${esc(detail)}</small>` : ""}</span><span class="chev" aria-hidden="true">›</span>`;
+    // A failed service opens its history; a resource opens its chart on the node's page.
+    if (item.service && item.node) return `<button type="button" class="attention-row" data-history="${esc(`service|${item.node}|${item.service}`)}">${inner}</button>`;
+    const href = item.node
+      ? `#nodes/${encodeURIComponent(item.node)}${item.metric ? "/" + item.metric : ""}`
+      : item.project ? `#projects/${encodeURIComponent(item.project)}` : item.task ? "#tasks" : item.check ? "#" : "#tasks";
+    if (item.task) return `<button type="button" class="attention-row" data-action="edit-task" data-id="${esc(item.task)}">${inner}</button>`;
+    return `<a class="attention-row" href="${href}">${inner}</a>`;
   });
   return panel(w.title || "Needs attention", `<div class="attention">${rows.join("")}</div>`, { count: all.length });
 }
@@ -108,8 +115,9 @@ function metricChart(data, w, ctx) {
   const value = (node.metrics || {})[w.metric];
   const shown = metric.format ? metric.format(value) : metric.percent ? pct(value, 1) : metric.unit ? (isNum(value) ? `${num(value)} ${metric.unit}` : "—") : rate(value);
   const points = ctx.history(node.id, range);
+  const open = metricAttrs(METRIC_OF_KEY[w.metric], node.id, { range, label: `${metric.text} on ${node.name || node.id}: open the larger chart` });
   return (
-    `<section class="panel metric-widget"><div class="tile-head"><span>${esc(w.title || `${node.name || node.id} · ${metric.text}`)}</span>` +
+    `<section class="panel metric-widget${open ? " tile-open" : ""}"${open}><div class="tile-head"><span>${esc(w.title || `${node.name || node.id} · ${metric.text}`)}</span>` +
     `<strong class="num">${esc(shown)}</strong></div><small>${esc(RANGE_TEXT[range] || range)}</small>` +
     sparkline(points, w.metric, { height: 64, max: metric.percent ? 100 : metric.max ?? null, node, hourly: isHourlyRange(range) }) +
     `</section>`
@@ -263,14 +271,34 @@ function httpCheck(data, w) {
 }
 
 const ALERT_LEVEL = { problem: "problem", warn: "warn" };
+// What an alert is about, from its key (scripts/alerts.py): a resource chart, a service's history, a node or the tailnet.
+const ALERT_METRIC = { disk: "disk", memory: "memory", hot: "temperature" };
+export function alertTarget(key, nodes = []) {
+  const [scope, id, kind, ...rest] = String(key || "").split(":");
+  if (scope === "tailnet") return { href: "#tailnet" };
+  if (scope !== "node" || !id) return {};
+  const node = nodes.find((n) => n.id === id);
+  if (!node) return {};
+  const page = `#nodes/${encodeURIComponent(id)}`;
+  if (kind === "service" && rest.length) return { history: `service|${id}|${rest.join(":")}`, service: rest.join(":") };
+  if (ALERT_METRIC[kind]) return { href: `${page}/${ALERT_METRIC[kind]}` };
+  if (kind === "throttle") {
+    const m = node.metrics || {};
+    return { href: `${page}/${isNum(m.throttleCount) || isNum(m.throttleEvents) ? "throttle" : isNum(m.cpuFreqPercent) ? "clock" : "temperature"}` };
+  }
+  return { href: page };
+}
 
 function alertList(data, w) {
   const a = data.alerts || {};
   const open = [...(a.firing || []).map((x) => ({ ...x, state: "Firing" })), ...(a.pending || []).map((x) => ({ ...x, state: "Waiting" }))];
   const done = (a.resolved || []).slice(0, Math.max(0, (w.limit || 10) - open.length));
-  const row = (x, level, state, when) =>
-    `<li class="svc-row level-${level}">${dot(level)}<span class="svc-name">${esc(x.text)}<small>${esc(when)}</small></span>` +
-    `<span class="svc-state">${esc(state)}</span></li>`;
+  const row = (x, level, state, when) => {
+    const target = alertTarget(x.key, data.nodes || []);
+    const name = target.href ? `<a class="strong-link" href="${esc(target.href)}">${esc(x.text)}</a>` : esc(x.text);
+    return `<li class="svc-row level-${level}"${target.history ? ` data-history="${esc(target.history)}" tabindex="0" title="History of ${esc(target.service)}"` : ""}>${dot(level)}<span class="svc-name">${name}<small>${esc(when)}</small></span>` +
+      `<span class="svc-state">${esc(state)}</span></li>`;
+  };
   const rows = [
     ...open.map((x) => row(x, x.state === "Firing" ? ALERT_LEVEL[x.severity] || "warn" : "unknown", x.state, `since ${ago(x.since)}`)),
     ...done.map((x) => row(x, "ok", "Resolved", `resolved ${ago(x.resolvedAt)}`)),
@@ -284,7 +312,7 @@ function tailnetDevices(data, w) {
   if (!devices.length) return panel(w.title || "Tailnet", `<p class="muted-note">No tailnet devices to show.</p>`);
   const rank = (d) => ({ problem: 0, warn: 1 })[keyState(d).level] ?? 2;
   const sorted = [...devices].sort((a, b) => rank(a) - rank(b) || Number(b.online) - Number(a.online));
-  return panel(w.title || "Tailnet", deviceTable(sorted, w.limit || 10), { action: '<a class="text-link" href="#tailnet">All devices</a>' });
+  return panel(w.title || "Tailnet", deviceTable(sorted, w.limit || 10, data.nodes || []), { action: '<a class="text-link" href="#tailnet">All devices</a>' });
 }
 
 export const WIDGETS = {

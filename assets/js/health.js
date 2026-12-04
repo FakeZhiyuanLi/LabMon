@@ -6,8 +6,8 @@ import { isNum, isOverdue, hostOf, temp } from "./format.js";
 const DISK_WARN = 80;
 const DISK_PROBLEM = 90;
 const MEMORY_WARN = 90;
-const TEMPERATURE_WARN = 90;
-const TEMPERATURE_WARM = 80;
+export const TEMPERATURE_WARN = 90;
+export const TEMPERATURE_WARM = 80;
 
 // Hot enough to flag (the hub's default alert is 90 °C), or worth a glance.
 export const temperatureLevel = (celsius) =>
@@ -41,23 +41,26 @@ export function nodeIssues(node) {
     issues.push({
       level: m.diskPercent >= DISK_PROBLEM ? "problem" : "warn",
       text: `Disk ${Math.round(m.diskPercent)}% full`,
+      metric: "disk",
     });
   }
   if (isNum(m.temperatureC) && m.temperatureC >= TEMPERATURE_WARN) {
-    issues.push({ level: "warn", text: `CPU at ${temp(m.temperatureC)}` });
+    issues.push({ level: "warn", text: `CPU at ${temp(m.temperatureC)}`, metric: "temperature" });
   }
   if ((isNum(m.throttleEvents) && m.throttleEvents > 0) || (isNum(m.cpuSpeedLimitPercent) && m.cpuSpeedLimitPercent < 100) || m.throttledNow === true) {
-    issues.push({ level: "warn", text: "Thermal throttling" });
+    // The throttle counter's chart where there is one, else the clock or temperature.
+    const metric = isNum(m.throttleCount) || isNum(m.throttleEvents) ? "throttle" : isNum(m.cpuFreqPercent) ? "clock" : isNum(m.temperatureC) ? "temperature" : undefined;
+    issues.push({ level: "warn", text: "Thermal throttling", metric });
   }
   // Raspberry Pi: the firmware's own power warning. Since-boot means it happened earlier and may again.
   if (m.undervoltageNow === true) issues.push({ level: "problem", text: "Under-voltage: check the power supply" });
   else if (m.undervoltageSinceBoot === true) issues.push({ level: "warn", text: "Under-voltage happened since boot" });
   if (isNum(m.memoryPercent) && m.memoryPercent >= MEMORY_WARN) {
-    issues.push({ level: "warn", text: `Memory ${Math.round(m.memoryPercent)}% used` });
+    issues.push({ level: "warn", text: `Memory ${Math.round(m.memoryPercent)}% used`, metric: "memory" });
   }
   for (const service of node.services || []) {
     if (serviceLevel(service) === "problem") {
-      issues.push({ level: "problem", text: `${service.name} ${service.state === "not-found" ? "is missing" : "failed"}` });
+      issues.push({ level: "problem", text: `${service.name} ${service.state === "not-found" ? "is missing" : "failed"}`, service: service.name });
     }
   }
   if ((node.services || []).length && node.servicesStale) {

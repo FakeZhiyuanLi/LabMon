@@ -17,18 +17,34 @@ export function keyState(device, now = Date.now()) {
 
 const seen = (d) => (d.self ? "This hub" : d.online ? "Online" : d.lastSeen ? `Seen ${ago(d.lastSeen)}` : "Offline");
 
-export function deviceRows(devices, limit = devices.length) {
+// The registered node a device is, by its Tailscale address or name; null when it is not monitored.
+export function nodeOfDevice(device, nodes = []) {
+  if (!device.monitored) return null;
+  const addresses = new Set(device.addresses || []);
+  const hostname = (url) => {
+    try {
+      return new URL(url).hostname.replace(/^\[|\]$/g, "");
+    } catch {
+      return "";
+    }
+  };
+  return nodes.find((n) => addresses.has(hostname(n.source?.url || "")) || n.id === device.name || n.name === device.name) || null;
+}
+
+export function deviceRows(devices, limit = devices.length, nodes = []) {
   return devices
     .slice(0, limit)
     .map((d) => {
       const key = keyState(d);
+      const node = nodeOfDevice(d, nodes);
       const level = d.online ? "ok" : "idle";
       const badges = [
         d.monitored ? '<span class="tag">Monitored</span>' : "",
         d.exitNode ? '<span class="tag">Exit node in use</span>' : d.offersExitNode ? '<span class="tag">Offers exit node</span>' : "",
       ].join("");
       return (
-        `<tr><td>${dot(level)} <strong>${esc(d.name)}</strong> ${badges}<br><small>${esc(d.dnsName)}</small></td>` +
+        `<tr${node ? ` data-href="#nodes/${encodeURIComponent(node.id)}" class="node-row" title="${esc(`Open ${node.name || node.id}`)}"` : ""}>` +
+        `<td>${dot(level)} ${node ? `<a class="strong-link" href="#nodes/${encodeURIComponent(node.id)}">${esc(d.name)}</a>` : `<strong>${esc(d.name)}</strong>`} ${badges}<br><small>${esc(d.dnsName)}</small></td>` +
         `<td>${esc(d.os || "")}</td><td>${esc(d.tags.length ? d.tags.join(", ") : d.owner || "")}</td>` +
         `<td>${esc(seen(d))}</td><td class="level-${key.level}">${dot(key.level)} ${esc(key.text)}</td>` +
         `<td>${esc((d.addresses || [])[0] || "")}</td></tr>`
@@ -37,10 +53,10 @@ export function deviceRows(devices, limit = devices.length) {
     .join("");
 }
 
-export function deviceTable(devices, limit) {
+export function deviceTable(devices, limit, nodes = []) {
   return (
     `<div class="table-scroll"><table class="node-table device-table"><thead><tr><th>Device</th><th>OS</th><th>Owner or tags</th><th>Seen</th>` +
-    `<th>Key expiry</th><th>Address</th></tr></thead><tbody>${deviceRows(devices, limit)}</tbody></table></div>`
+    `<th>Key expiry</th><th>Address</th></tr></thead><tbody>${deviceRows(devices, limit, nodes)}</tbody></table></div>`
   );
 }
 
@@ -56,5 +72,5 @@ export function renderTailnet(data) {
     `<p class="meta">${c.online ?? 0} of ${c.total ?? devices.length} online · ${c.monitored ?? 0} monitored by LabMon` +
     (expiring ? ` · <span class="text-warn">${expiring} key${expiring === 1 ? "" : "s"} expiring or expired</span>` : "") +
     `</p>`;
-  return head + summary + `<section class="panel panel-table">${deviceTable(devices)}</section>`;
+  return head + summary + `<section class="panel panel-table">${deviceTable(devices, devices.length, data.nodes || [])}</section>`;
 }

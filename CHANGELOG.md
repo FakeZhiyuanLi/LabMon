@@ -25,6 +25,19 @@ Security fixes found in a review before the first release.
 - To bring a node that is already enrolled up to date, see "Upgrade Glances
   on a node" in `docs/operations.md`.
 
+Dashboard:
+
+- **A larger chart behind every resource.** Select CPU, memory, disk,
+  network, temperature, throttling or CPU clock on a node's page for a side
+  panel with its own range (1 hour to 90 days), axes, the average, peak and
+  low with their times, related charts, the busiest programs, and for disks
+  the pace and an estimate of when the disk is full. The address
+  (`#nodes/<node>/<resource>`) opens the same panel.
+- **More things open what they are about.** Metric cells in the node table,
+  warnings and Needs-attention items, alerts, chart widgets, the trends and
+  named nodes in a total's breakdown, and monitored devices on the Tailnet
+  page now open the matching chart, service history, task or node.
+
 ## 0.4.1 (2026-12-03)
 
 - **Collector passwords.** Each node added from a bundle gets its own random

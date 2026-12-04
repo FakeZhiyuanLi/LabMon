@@ -5,6 +5,7 @@ import { esc, isNum, num, pct, bytes, rate, ago, temp } from "./format.js";
 import { dot, meter, sparkline, sparkSummary, empty, envLevel, environmentRow, sortEnvironments, historyAttrs, lifeNote } from "./ui.js";
 import { nodeLevel, nodeIssues, NODE_TEXT, serviceLevel, serviceText, serviceCounts, temperatureLevel } from "./health.js";
 import { groupByName } from "./processes.js";
+import { metricAttrs, METRIC_OF_KEY } from "./metric.js";
 
 export const TOTAL_KINDS = ["nodes", "cpu", "memory", "disk", "network", "services", "environments"];
 // The totals whose panel shows each node's last 24 hours, and the history key it charts.
@@ -41,12 +42,18 @@ function nodeRow(node, { value, sub = "", bar = "", trend = "", level = nodeLeve
 const unreachableRow = (node) =>
   nodeRow(node, { value: "—", sub: esc(node.lastSuccess ? `no data since ${ago(node.lastSuccess)}` : "no data yet"), level: "problem" });
 
+// A node's last 24 hours; selecting it opens that node's larger chart (metric.js).
 const trendOf = (history, node, key, max) => {
   const points = history(node.id);
   if (!points.length) return `<div class="spark-empty">Loading 24 hours…</div>`;
   const summary = sparkSummary(points, key);
-  return sparkline(points, key, { height: 28, max, node }) + (summary ? `<p class="bd-summary">24 h · ${esc(summary)}</p>` : "");
+  const open = metricAttrs(METRIC_OF_KEY[key], node.id, { range: "24h", label: `${node.name || node.id}: open the larger chart` });
+  return `<div class="bd-open"${open}>` + sparkline(points, key, { height: 28, max, node }) + (summary ? `<p class="bd-summary">24 h · ${esc(summary)}</p>` : "") + `</div>`;
 };
+
+// A node named in a summary figure, as a button that opens its chart for that resource.
+const nodeButton = (node, kind, text = node.name || node.id) =>
+  `<button type="button" class="link-btn-plain" data-metric="${kind}" data-metric-node="${esc(node.id)}" data-metric-range="24h" title="${esc(`${node.name || node.id}: open the chart`)}">${esc(text)}</button>`;
 
 // The busiest programs across the given nodes, grouped by name on each node.
 export function topPrograms(nodes, processes, key) {
@@ -139,9 +146,9 @@ function cpuPanel(nodes, extra) {
     head(isNum(total) && total >= 90 ? "problem" : isNum(total) && total >= 80 ? "warn" : "ok", "CPU", `${pct(total, 1)} of ${num(cores)} cores across ${reachable.length} nodes`) +
     `<div class="stats detail-stats">` +
     stat("In use", pct(total, 1), `${num(busy, 1)} of ${num(cores)} cores busy`) +
-    stat("Busiest node", top ? pct(m(top).cpuPercent, 1) : "—", esc(top ? top.name || top.id : "")) +
-    stat("Hottest node", hot ? temp(m(hot).temperatureC) : "—", esc(hot ? hot.name || hot.id : "no temperature reported")) +
-    stat("Highest load", (() => { const l = busiest(nodes, (n) => m(n).load1); return l ? num(m(l).load1, 2) : "—"; })(), "1-minute load average") +
+    stat("Busiest node", top ? pct(m(top).cpuPercent, 1) : "—", top ? nodeButton(top, "cpu") : "") +
+    stat("Hottest node", hot ? temp(m(hot).temperatureC) : "—", hot ? nodeButton(hot, "temperature") : "no temperature reported") +
+    (() => { const l = busiest(nodes, (n) => m(n).load1); return stat("Highest load", l ? num(m(l).load1, 2) : "—", l ? `1-minute average on ${nodeButton(l, "cpu")}` : "1-minute load average"); })() +
     `</div>` +
     section("By node, last 24 hours", `<ul class="bd-rows">${rows}${nodes.filter((n) => !live(n)).map(unreachableRow).join("")}</ul>`) +
     programs(nodes, extra.processes, "cpu") +
@@ -172,8 +179,8 @@ function usagePanel(nodes, extra, kind) {
     `<div class="stats detail-stats">` +
     stat("Used", pct(share, 0), `${esc(bytes(used))} of ${esc(bytes(total))}`) +
     stat("Free", bytes(total - used), "across all nodes") +
-    stat(memory ? "Fullest node" : "Fullest disk", fullest ? pct(m(fullest)[pctKey], 0) : "—", esc(fullest ? fullest.name || fullest.id : "")) +
-    stat("Most room", free ? bytes(m(free)[totalKey] - m(free)[usedKey]) : "—", esc(free ? `free on ${free.name || free.id}` : "")) +
+    stat(memory ? "Fullest node" : "Fullest disk", fullest ? pct(m(fullest)[pctKey], 0) : "—", fullest ? nodeButton(fullest, kind) : "") +
+    stat("Most room", free ? bytes(m(free)[totalKey] - m(free)[usedKey]) : "—", free ? `free on ${nodeButton(free, kind)}` : "") +
     `</div>` +
     section("By node, last 24 hours", `<ul class="bd-rows">${rows}${nodes.filter((n) => !live(n)).map(unreachableRow).join("")}</ul>`) +
     (memory ? programs(nodes, extra.processes, "memory") : `<p class="muted-note">Each node's main data volume. A node's page shows its mount point and trend over longer ranges.</p>`) +
@@ -201,7 +208,7 @@ function networkPanel(nodes, extra) {
     `<div class="stats detail-stats">` +
     stat("In", rate(rx), "all nodes together") +
     stat("Out", rate(tx), "all nodes together") +
-    stat("Busiest node", top ? rate(traffic(top)) : "—", esc(top ? `${top.name || top.id}, in and out` : "")) +
+    stat("Busiest node", top ? rate(traffic(top)) : "—", top ? `${nodeButton(top, "network")}, in and out` : "") +
     stat("Reporting", `${reachable.length} / ${nodes.length}`, "nodes with network data") +
     `</div>` +
     section("By node, last 24 hours in", `<ul class="bd-rows">${rows}${nodes.filter((n) => !live(n)).map(unreachableRow).join("")}</ul>`) +

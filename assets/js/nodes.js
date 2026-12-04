@@ -4,6 +4,7 @@ import { esc, pct, bytes, rate, ago, uptime, num, isNum, dateTime, temp } from "
 import { nodeLevel, NODE_TEXT, serviceLevel, serviceText, nodeIssues, serviceCounts, temperatureLevel } from "./health.js";
 import { prefs, NODE_COLUMNS } from "./prefs.js";
 import { renderProcesses } from "./processes.js";
+import { metricAttrs } from "./metric.js";
 import { dot, pill, meter, sparkline, isHourlyRange, empty, sectionHead, linkButtons, projectPill, NO_NODES_HINT, environmentRow, sortEnvironments, envLevel, lifeNote, historyAttrs } from "./ui.js";
 
 export const RANGES = [["1h", "1 hour"], ["6h", "6 hours"], ["24h", "24 hours"], ["7d", "7 days"], ["30d", "30 days"], ["90d", "90 days"]];
@@ -41,8 +42,10 @@ function metaLine(node) {
   return parts.map(esc).join(" · ");
 }
 
-function tile(title, value, sub, chart) {
-  return `<div class="tile"><div class="tile-head"><span>${esc(title)}</span><strong class="num">${esc(value)}</strong></div><small>${esc(sub)}</small>${chart}</div>`;
+// A resource tile; with open (kind and node id) it expands into the resource panel (metric.js).
+function tile(title, value, sub, chart, open = null) {
+  const attrs = open ? metricAttrs(open[0], open[1], { label: `${title}: open the larger chart` }) : "";
+  return `<div class="tile${open ? " tile-open" : ""}"${attrs}><div class="tile-head"><span>${esc(title)}</span><strong class="num">${esc(value)}</strong></div><small>${esc(sub)}</small>${chart}</div>`;
 }
 
 function metrics(node, points, range) {
@@ -54,10 +57,10 @@ function metrics(node, points, range) {
     `</div>`;
   return (
     `<section class="panel">${sectionHead("Resources", { action: toggle })}<div class="tiles">` +
-    tile("CPU", pct(m.cpuPercent, 1), isNum(m.load1) ? `Load ${num(m.load1, 2)}` : "", sparkline(points, "cpuPercent", { max: 100, ...chart })) +
-    tile("Memory", pct(m.memoryPercent, 1), `${bytes(m.memoryUsedBytes)} of ${bytes(m.memoryTotalBytes)}`, sparkline(points, "memoryPercent", { max: 100, ...chart })) +
-    tile("Disk", pct(m.diskPercent, 1), `${bytes(m.diskUsedBytes)} of ${bytes(m.diskTotalBytes)}${m.diskMount ? " on " + m.diskMount : ""}`, sparkline(points, "diskPercent", { max: 100, ...chart })) +
-    tile("Network in", rate(m.networkRxBytesPerSec), `Out ${rate(m.networkTxBytesPerSec)}`, sparkline(points, "networkRxBytesPerSec", chart)) +
+    tile("CPU", pct(m.cpuPercent, 1), isNum(m.load1) ? `Load ${num(m.load1, 2)}` : "", sparkline(points, "cpuPercent", { max: 100, ...chart }), ["cpu", node.id]) +
+    tile("Memory", pct(m.memoryPercent, 1), `${bytes(m.memoryUsedBytes)} of ${bytes(m.memoryTotalBytes)}`, sparkline(points, "memoryPercent", { max: 100, ...chart }), ["memory", node.id]) +
+    tile("Disk", pct(m.diskPercent, 1), `${bytes(m.diskUsedBytes)} of ${bytes(m.diskTotalBytes)}${m.diskMount ? " on " + m.diskMount : ""}`, sparkline(points, "diskPercent", { max: 100, ...chart }), ["disk", node.id]) +
+    tile("Network in", rate(m.networkRxBytesPerSec), `Out ${rate(m.networkTxBytesPerSec)}`, sparkline(points, "networkRxBytesPerSec", chart), ["network", node.id]) +
     thermalTiles(m, points, chart) +
     `</div></section>`
   );
@@ -67,17 +70,17 @@ function metrics(node, points, range) {
 function thermalTiles(m, points, chart = {}) {
   let html = "";
   if (isNum(m.temperatureC)) {
-    html += tile("Temperature", temp(m.temperatureC), m.temperatureLabel || "CPU", sparkline(points, "temperatureC", { max: 110, ...chart }));
+    html += tile("Temperature", temp(m.temperatureC), m.temperatureLabel || "CPU", sparkline(points, "temperatureC", { max: 110, ...chart }), chart.node && ["temperature", chart.node.id]);
   }
   const clock = isNum(m.cpuFreqMhz) && isNum(m.cpuMaxFreqMhz) ? `${num(m.cpuFreqMhz / 1000, 1)} of ${num(m.cpuMaxFreqMhz / 1000, 1)} GHz` : "";
   const total = points.reduce((sum, p) => sum + (isNum(p.throttleEvents) ? p.throttleEvents : 0), 0);
   if (isNum(m.throttleCount) || isNum(m.throttleEvents)) {
     const sub = [clock && `clock ${clock}`, `${num(m.throttleCount ?? 0)} since boot`].filter(Boolean).join(" · ");
-    html += tile("Throttling", total ? `${num(total)} in range` : "None in range", sub, sparkline(points, "throttleEvents", chart));
+    html += tile("Throttling", total ? `${num(total)} in range` : "None in range", sub, sparkline(points, "throttleEvents", chart), chart.node && ["throttle", chart.node.id]);
   } else if (isNum(m.cpuSpeedLimitPercent)) {
     html += tile("CPU speed limit", pct(m.cpuSpeedLimitPercent), m.cpuSpeedLimitPercent < 100 ? "limited by heat" : "not limited", "");
   } else if (clock) {
-    html += tile("CPU clock", pct(m.cpuFreqPercent), `${clock} (no throttle counter on this CPU)`, sparkline(points, "cpuFreqPercent", { max: 100, ...chart }));
+    html += tile("CPU clock", pct(m.cpuFreqPercent), `${clock} (no throttle counter on this CPU)`, sparkline(points, "cpuFreqPercent", { max: 100, ...chart }), chart.node && ["clock", chart.node.id]);
   }
   return html;
 }
@@ -282,6 +285,15 @@ export function sortNodes(nodes, sort) {
   });
 }
 
+// Metric cells link to the node's resource panel; the rest of the row opens the node.
+const CELL_METRIC = { cpu: "cpu", memory: "memory", disk: "disk", network: "network", temperature: "temperature" };
+const cellLink = (html, n, column) => {
+  const kind = CELL_METRIC[column];
+  if (!kind || (column === "temperature" && !isNum(n.metrics?.temperatureC))) return html;
+  const href = `#nodes/${encodeURIComponent(n.id)}/${kind}`;
+  return html.replace(/^<td( class="([^"]*)")?/, (_, __, cls) => `<td class="${cls ? cls + " " : ""}cell-open" data-href="${href}" title="${esc(`${HEADINGS[column]} on ${n.name || n.id}: open the chart`)}"`);
+};
+
 function nodeRow(n, columns) {
   const level = nodeLevel(n);
   const m = n.metrics || {};
@@ -290,7 +302,7 @@ function nodeRow(n, columns) {
   const metricColumns = columns.filter((c) => !COLUMNS[c].always);
   const cells = columns.includes("status") ? COLUMNS.status.cell(n, level, m) : "";
   const rest = reachable
-    ? metricColumns.map((c) => COLUMNS[c].cell(n, level, m)).join("")
+    ? metricColumns.map((c) => cellLink(COLUMNS[c].cell(n, level, m), n, c)).join("")
     : metricColumns.length
       ? `<td colspan="${metricColumns.length}" class="down-cell">No data since ${esc(n.lastSuccess ? ago(n.lastSuccess) : "it was added")}</td>`
       : "";
@@ -302,6 +314,17 @@ function nodeRow(n, columns) {
   );
 }
 
+// An issue opens what it is about: the resource's chart, or the failed service's history.
+function issueLink(issue, node, text, onPage = false) {
+  if (issue.metric) {
+    return onPage
+      ? `<button type="button" class="link-btn-plain" data-metric="${esc(issue.metric)}" data-metric-node="${esc(node.id)}">${esc(text)}</button>`
+      : `<a class="callout-link" href="#nodes/${encodeURIComponent(node.id)}/${esc(issue.metric)}">${esc(text)}</a>`;
+  }
+  if (issue.service) return `<button type="button" class="link-btn-plain" data-history="${esc(`service|${node.id}|${issue.service}`)}">${esc(text)}</button>`;
+  return onPage ? esc(text) : `<a class="callout-link" href="#nodes/${encodeURIComponent(node.id)}">${esc(text)}</a>`;
+}
+
 function renderOverview(data) {
   const nodes = data.nodes || [];
   const t = clusterTotals(nodes);
@@ -310,7 +333,7 @@ function renderOverview(data) {
     `<header class="page-head"><div><h1>All nodes</h1><p class="lede">Live totals across your nodes. Select a node for its history and services.</p></div></header>` +
     totalsStrip(t) +
     (issues.length
-      ? `<div class="callout callout-${issues.some((i) => i.level === "problem") ? "problem" : "warn"}">${dot(issues.some((i) => i.level === "problem") ? "problem" : "warn")}${issues.map((i) => esc(`${i.node.name || i.node.id}: ${i.text}`)).join(" · ")}</div>`
+      ? `<div class="callout callout-${issues.some((i) => i.level === "problem") ? "problem" : "warn"}">${dot(issues.some((i) => i.level === "problem") ? "problem" : "warn")}<span class="callout-links">${issues.map((i) => issueLink(i, i.node, `${i.node.name || i.node.id}: ${i.text}`)).join(" · ")}</span></div>`
       : "") +
     nodeTable(nodes)
   );
@@ -344,7 +367,7 @@ export function renderNodes(data, { nodeId, range, points, processes }) {
   const banner = node.status !== "online"
     ? `<div class="callout callout-${level}">${dot(level)}${esc(node.error === "host_key_changed" ? "This node's SSH host key changed, so LabMon will not connect. If you changed the key yourself, update ssh_host_key in the registry; otherwise treat it as an attack." : node.error === "password_refused" ? "This node's collector refused LabMon's password. Its password file on the hub and the node's labmon.pwd no longer match; add the node again with a new bundle." : node.status === "offline" ? "This node is unreachable." : "This node stopped reporting; values below may be old.")} Last data ${esc(ago(node.lastSuccess))}.</div>`
     : issues.length
-      ? `<div class="callout callout-${level}">${dot(level)}${issues.map((i) => esc(i.text)).join(" · ")}</div>`
+      ? `<div class="callout callout-${level}">${dot(level)}<span class="callout-links">${issues.map((i) => issueLink(i, node, i.text, true)).join(" · ")}</span></div>`
       : "";
   return (
     `<div class="nodes-layout">${rail(nodes, node.id)}<div class="node-detail">` +
