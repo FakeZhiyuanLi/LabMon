@@ -58,7 +58,7 @@ function attention(data, w) {
     if (item.service && item.node) return `<button type="button" class="attention-row" data-history="${esc(`service|${item.node}|${item.service}`)}">${inner}</button>`;
     const href = item.node
       ? `#nodes/${encodeURIComponent(item.node)}${item.metric ? "/" + item.metric : ""}`
-      : item.project ? `#projects/${encodeURIComponent(item.project)}` : item.task ? "#tasks" : item.check ? "#" : "#tasks";
+      : item.agent ? "#agents" : item.project ? `#projects/${encodeURIComponent(item.project)}` : item.task ? "#tasks" : item.check ? "#" : "#tasks";
     if (item.task) return `<button type="button" class="attention-row" data-action="edit-task" data-id="${esc(item.task)}">${inner}</button>`;
     return `<a class="attention-row" href="${href}">${inner}</a>`;
   });

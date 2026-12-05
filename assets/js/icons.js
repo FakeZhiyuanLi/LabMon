@@ -8,6 +8,7 @@ const PATHS = {
   projects: '<path d="M4 7.5A1.5 1.5 0 0 1 5.5 6H10l2 2h6.5A1.5 1.5 0 0 1 20 9.5v8a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 17.5v-10Z"/>',
   tasks: '<rect x="4.5" y="4.5" width="15" height="15" rx="2"/><path d="m8.5 12 2.5 2.5 4.5-5"/>',
   activity: '<path d="M3.5 12h4l2.5-6 4 12 2.5-6h4"/>',
+  agents: '<rect x="4" y="6" width="16" height="12" rx="2"/><path d="m8 10.5 2.5 2-2.5 2M13 14.5h3"/><path d="M12 3.5V6"/>',
   tailnet: '<circle cx="6" cy="6" r="2"/><circle cx="18" cy="6" r="2"/><circle cx="12" cy="18" r="2"/><circle cx="12" cy="11" r="1.6"/><path d="m7.6 7.2 3 2.6M16.4 7.2l-3 2.6M12 12.6V16"/>',
   layout: '<rect x="4" y="4" width="7" height="7" rx="1"/><rect x="13" y="4" width="7" height="4" rx="1"/><rect x="13" y="10" width="7" height="10" rx="1"/><rect x="4" y="13" width="7" height="7" rx="1"/>',
   page: '<path d="M7 3.5h7l4 4V20a.5.5 0 0 1-.5.5h-10A.5.5 0 0 1 7 20V3.5Z"/><path d="M14 3.5V8h4M9.5 12h5M9.5 15.5h5"/>',
@@ -20,7 +21,7 @@ const PATHS = {
   expand: '<rect x="4" y="4.5" width="16" height="15" rx="2"/><path d="M9.5 4.5v15M13.5 10l2 2-2 2"/>',
 };
 
-export const PAGE_ICONS = { home: "home", nodes: "nodes", services: "services", catalog: "catalog", projects: "projects", tasks: "tasks", activity: "activity", tailnet: "tailnet", layout: "layout", settings: "settings" };
+export const PAGE_ICONS = { home: "home", agents: "agents", nodes: "nodes", services: "services", catalog: "catalog", projects: "projects", tasks: "tasks", activity: "activity", tailnet: "tailnet", layout: "layout", settings: "settings" };
 
 export function icon(name, { size = 18, label = "" } = {}) {
   const body = PATHS[name] || PATHS.page;

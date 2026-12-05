@@ -120,6 +120,12 @@ export function attentionItems(data) {
       items.push({ level: "warn", task: task.id, text: `Overdue: ${task.title}`, detail: "Due " + task.dueDate });
     }
   }
+  for (const session of (data.agents || {}).sessions || []) {
+    if (session.state !== "needs-you") continue;
+    const tool = { claude: "Claude Code", codex: "Codex" }[session.tool] || "An agent";
+    const project = (data.projects || []).find((p) => p.id === session.projectId);
+    items.push({ level: "warn", agent: session.id, text: `${tool} on ${session.host}${project ? ` (${project.name})` : ""} needs you`, detail: session.detail || "" });
+  }
   const rank = { problem: 0, warn: 1 };
   return items.sort((a, b) => rank[a.level] - rank[b.level]);
 }

@@ -1,4 +1,9 @@
-# Session-start hook: shared project context
+# Agent hooks
+
+Two hooks for Claude Code and Codex. Both use only the Python standard library and talk to the hub's
+tailnet MCP endpoint (`/mcp`), so the machine needs a login the hub's access policy names.
+
+## Session-start hook: shared project context
 
 `labmon_context.py` gives every new agent session the LabMon context of the
 project it works in, without being asked: the project's state, next action,
@@ -55,3 +60,56 @@ name. If the machine knows itself by another name too, list it in
 The hook only reads. Leaving a handoff at the end of the work is up to the
 agent: install the LabMon skill (Claude Code) or paste
 [`../instructions.md`](../instructions.md) into the agent's instructions.
+
+## Agent state hook: the Agents page
+
+`labmon_agent_state.py` tells the hub what each coding agent is doing, so the
+**Agents** page (and its wall view, `#agents/wall`, for a monitor) shows which
+agents need you, which are working and which finished. It needs the `write`
+role. It sends only the state and one short line: the question, the permission
+asked for, or the first line of the agent's last message; never the
+conversation. A tool call while the agent is already working is not sent at
+all, and every report goes out from a background process, so the agent never
+waits for the hub.
+
+| Hook event | Shown as |
+|---|---|
+| SessionStart | Idle |
+| UserPromptSubmit, PostToolUse | Working |
+| Notification (permission prompt), PermissionRequest, the AskUserQuestion tool | Needs you |
+| Stop | Finished (until you mark it seen or send the next prompt) |
+| SessionEnd | Ended |
+
+**Claude Code** (`~/.claude/settings.json`): run the same command on each of
+these events. Copy the script to `~/.local/share/labmon-agent/` first.
+
+```json
+{
+  "hooks": {
+    "SessionStart": [{"hooks": [{"type": "command", "timeout": 10, "command": "python3 ~/.local/share/labmon-agent/labmon_agent_state.py --tool claude --url http://hub.<tailnet>:8187/mcp"}]}],
+    "UserPromptSubmit": [{"hooks": [{"type": "command", "timeout": 10, "command": "python3 ~/.local/share/labmon-agent/labmon_agent_state.py --tool claude --url http://hub.<tailnet>:8187/mcp"}]}],
+    "PreToolUse": [{"matcher": "AskUserQuestion", "hooks": [{"type": "command", "timeout": 10, "command": "python3 ~/.local/share/labmon-agent/labmon_agent_state.py --tool claude --url http://hub.<tailnet>:8187/mcp"}]}],
+    "PostToolUse": [{"matcher": "*", "hooks": [{"type": "command", "timeout": 10, "command": "python3 ~/.local/share/labmon-agent/labmon_agent_state.py --tool claude --url http://hub.<tailnet>:8187/mcp"}]}],
+    "Notification": [{"hooks": [{"type": "command", "timeout": 10, "command": "python3 ~/.local/share/labmon-agent/labmon_agent_state.py --tool claude --url http://hub.<tailnet>:8187/mcp"}]}],
+    "Stop": [{"hooks": [{"type": "command", "timeout": 10, "command": "python3 ~/.local/share/labmon-agent/labmon_agent_state.py --tool claude --url http://hub.<tailnet>:8187/mcp"}]}],
+    "SessionEnd": [{"hooks": [{"type": "command", "timeout": 10, "command": "python3 ~/.local/share/labmon-agent/labmon_agent_state.py --tool claude --url http://hub.<tailnet>:8187/mcp"}]}]
+  }
+}
+```
+
+**Codex** (`~/.codex/hooks.json`): the same command with `--tool codex` on
+SessionStart, UserPromptSubmit, PermissionRequest, PostToolUse and Stop. Codex
+asks you to trust each new hook once.
+
+Set `LABMON_HOST_NAMES` (for example `ms1`) to name the machine on the page;
+otherwise its host name is used. To try the hook by hand:
+
+```sh
+echo '{"hook_event_name": "UserPromptSubmit", "session_id": "test", "cwd": "'$PWD'"}' | \
+  python3 labmon_agent_state.py --tool claude --url http://hub.<tailnet>:8187/mcp --foreground
+```
+
+**Phone alerts.** Two alert rules (Settings → Alert rules) cover agents: an
+agent has waited for you for 3 minutes (on by default), and an agent finished
+its turn (off by default). They go to your alert targets but stay out of the
+activity feed, and nothing is sent when you answer.

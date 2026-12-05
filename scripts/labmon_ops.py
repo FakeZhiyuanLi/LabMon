@@ -28,6 +28,7 @@ from labmon_config import ConfigError, config_path, load_config, tailscale_binar
 from node_registry import RegistryError
 from oauth_store import OAuthError, OAuthStore
 from project_context import build_context, find_project
+from agent_sessions import AgentError, AgentStore, EVENTS as AGENT_EVENTS, TOOLS as AGENT_TOOLS
 from tailnet_devices import TailnetDevices
 from tracker_backend import APIError, TrackerStore, load_node_config, parse_time
 
@@ -244,6 +245,31 @@ def project_context(ctx, project="", path="", remote="", home="", host="", notes
     context = build_context(match, tasks, written, changes, handoff, _service_states(ctx, match.get("services")), cards, count)
     return {"found": True, "matchedBy": how, **context,
             **({"alsoMatched": [{"id": p["id"], "name": p["name"]} for p in others]} if others else {})}
+
+
+# ---- coding agents -------------------------------------------------------------
+
+def agent_report(ctx, event, tool, host, session, cwd="", remote="", home="", repo_root="", detail=""):
+    """One state change from an agent's hooks; the session is matched to a project by its folder and remote."""
+    match = None
+    if cwd or remote:
+        match, _, _ = find_project(ctx.store.projects(), path=cwd or None, remote=remote or None, home=home or None,
+                                   host=host, repo_root=repo_root or None)
+    try:
+        row = AgentStore(ctx.store).report(event, tool=tool, host=host, session=session, cwd=cwd or "",
+                                           project_id=match["id"] if match else None, detail=detail or "", author=ctx.author)
+    except AgentError as error:
+        raise OpError(str(error)) from error
+    return {"session": row}
+
+
+def agents_status(ctx):
+    """Every coding agent session the hub has heard from, the ones that need you first."""
+    summary = AgentStore(ctx.store).summary()
+    names = {p["id"]: p["name"] for p in ctx.store.projects()}
+    for session in summary["sessions"]:
+        session["project"] = names.get(session["projectId"])
+    return summary
 
 
 # ---- service catalog ---------------------------------------------------------

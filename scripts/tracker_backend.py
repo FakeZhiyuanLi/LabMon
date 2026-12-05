@@ -36,6 +36,7 @@ try:
     from node_inventory import AMP_NAME as ENVIRONMENTS_AMP, failed_sources, keep_failed, mark_stale, parse_environments, with_kind
     from node_registry import is_monitored, load_registry
     from project_context import WorkspaceError, checked_workspaces
+    from agent_sessions import AgentError, AgentStore
     from ssh_collector import DEFAULT_KEY as DEFAULT_SSH_KEY, HostKeyChanged, SshReader
 except ImportError:  # pragma: no cover - imported as scripts.tracker_backend
     from scripts.alerts import AlertConfig, AlertEngine, describe_targets
@@ -48,6 +49,7 @@ except ImportError:  # pragma: no cover - imported as scripts.tracker_backend
     from scripts.node_inventory import AMP_NAME as ENVIRONMENTS_AMP, failed_sources, keep_failed, mark_stale, parse_environments, with_kind
     from scripts.node_registry import is_monitored, load_registry
     from scripts.project_context import WorkspaceError, checked_workspaces
+    from scripts.agent_sessions import AgentError, AgentStore
     from scripts.ssh_collector import DEFAULT_KEY as DEFAULT_SSH_KEY, HostKeyChanged, SshReader
 
 
@@ -1053,6 +1055,7 @@ class TrackerApp:
         self.after_poll.append(self.run_alerts)
         self.dashboard = DashboardStore(self.store)
         self.catalog = CatalogStore(self.store)
+        self.agents = AgentStore(self.store)
         self.lifecycle = Lifecycle(self.store, clock)
         self.lifecycle_rules = dict(lifecycle or {"quiet_days": 30, "sunset_days": 90})
         self.after_poll.append(self.record_lifecycle)
@@ -1157,7 +1160,9 @@ class TrackerApp:
 
     def run_alerts(self):
         devices = self.tailnet.devices() if self.tailnet else []
-        return self.alerts.step(self.collector.snapshot(), self.checks_view(), devices, self.clock())
+        projects = {p["id"]: p["name"] for p in self.store.projects()}
+        return self.alerts.step(self.collector.snapshot(), self.checks_view(), devices, self.clock(),
+                                agents=self.agents.sessions(), projects=projects)
 
     def alerts_view(self):
         return {"enabled": self.alert_config.enabled, "targets": describe_targets(self.alert_config), **self.alerts.store.listing()}
@@ -1209,6 +1214,7 @@ class TrackerApp:
             "hub": self.settings.summary() if self.settings else None,
             "alerts": self.alerts.store.listing(limit=10),
             "tailnet": self.tailnet.view(refresh=False) if self.tailnet else None,
+            "agents": self.agents.summary(),
         }
 
     def dashboard_view(self, query):
@@ -1250,6 +1256,8 @@ class TrackerApp:
                 return 200, {"tasks": self.store.tasks()}
             if path == "/api/activity":
                 return 200, {"activity": self.store.activity()}
+            if path == "/api/agents":
+                return 200, self.agents.summary()
             if path == "/api/dashboard":
                 return 200, self.dashboard_view(query)
             if path == "/api/dashboard/catalog":
@@ -1271,6 +1279,11 @@ class TrackerApp:
                 return 201, {"task": self.store.create_task(body)}
             if path == "/api/notes":
                 return 201, {"note": self.store.add_note(body, author=author)}
+            if path == "/api/agents/seen":
+                try:
+                    return 200, self.agents.mark_seen(str((body or {}).get("id", "")))
+                except AgentError as error:
+                    raise APIError(404, "not_found", str(error))
             if path == "/api/dashboard/proposals":
                 return 201, self.propose_layout(body, author=author)
             if path == "/api/settings/test-notification":

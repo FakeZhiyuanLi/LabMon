@@ -52,13 +52,18 @@ DEFAULT_RULES = {
     "ssh_logins": False,
     "failed_logins": None,
     "undervoltage": True,
+    "agent_waiting_minutes": 3,
+    "agent_finished": False,
 }
 RULE_LIMITS = {
     "node_offline_minutes": (1, 1440), "disk_percent": (1, 100), "memory_percent": (1, 100),
     "check_down_minutes": (1, 1440), "tls_expiry_days": (1, 365), "key_expiry_days": (1, 365),
-    "temperature_c": (30, 130), "failed_logins": (1, 100000),
+    "temperature_c": (30, 130), "failed_logins": (1, 100000), "agent_waiting_minutes": (1, 1440),
 }
-BOOLEAN_RULES = {"service_failed", "throttling", "ssh_logins", "undervoltage"}
+BOOLEAN_RULES = {"service_failed", "throttling", "ssh_logins", "undervoltage", "agent_finished"}
+# Agent alerts tell you an agent needs you or finished. They are sent, but not logged as activity, and
+# their end (you answered, or sent the next prompt) is not announced.
+AGENT_PREFIX = "agent:"
 HOT_HOLD_SECONDS = 300  # a short spike under load is normal
 THROTTLE_HOLD_SECONDS = 120
 LIKELY_THROTTLE_FREQ_PERCENT = 75  # CPUs without throttle counters: hot, busy and well below their top clock
@@ -183,7 +188,13 @@ def _days_until(value, now):
     return (moment.timestamp() - now) / 86400
 
 
-def conditions(rules, nodes, checks, devices, now):
+def _agent_name(session, projects):
+    project = (projects or {}).get(session.get("projectId"))
+    tool = {"claude": "Claude Code", "codex": "Codex"}.get(session.get("tool"), "An agent")
+    return f"{tool} on {session.get('host')}" + (f" ({project})" if project else "")
+
+
+def conditions(rules, nodes, checks, devices, now, agents=(), projects=None):
     """{key: {"severity", "text", "hold"}} for everything that is wrong right now."""
     found = {}
 
@@ -244,6 +255,13 @@ def conditions(rules, nodes, checks, devices, now):
         days = result.get("certificateDaysLeft")
         if rules["tls_expiry_days"] and isinstance(days, (int, float)) and days <= rules["tls_expiry_days"]:
             add(f"tls:{url}", "warn", f"Certificate for {url} expires in {max(0, int(days))} days", 0)
+    for session in agents or ():
+        name, detail = _agent_name(session, projects), session.get("detail") or ""
+        if rules.get("agent_waiting_minutes") and session.get("state") == "needs-you":
+            add(f"{AGENT_PREFIX}{session['id']}:waiting", "warn", f"{name} is waiting for you" + (f": {detail}" if detail else ""),
+                rules["agent_waiting_minutes"] * 60)
+        if rules.get("agent_finished") and session.get("state") == "finished":
+            add(f"{AGENT_PREFIX}{session['id']}:finished:{session.get('since')}", "info", f"{name} finished" + (f": {detail}" if detail else ""), 0)
     for device in devices or []:
         days = _days_until(device["keyExpiry"], now) if device.get("keyExpiry") else None
         if rules["key_expiry_days"] and days is not None and days <= rules["key_expiry_days"]:
@@ -395,7 +413,8 @@ class AlertStore:
                 if fired is None and now - row[3] >= condition["hold"]:
                     db.execute("UPDATE alerts SET fired_at=?, last_notified=? WHERE key=?", (now, now, key))
                     events.append({"status": "firing", "severity": condition["severity"], "text": condition["text"], "key": key, "at": _iso(now)})
-                    self.tracker._activity(db, None, "alert", "Alert: " + condition["text"])
+                    if not key.startswith(AGENT_PREFIX):
+                        self.tracker._activity(db, None, "alert", "Alert: " + condition["text"])
                 elif fired is not None and repeat_hours and now - (notified or fired) >= repeat_hours * 3600:
                     db.execute("UPDATE alerts SET last_notified=? WHERE key=?", (now, key))
                     events.append({"status": "firing", "severity": condition["severity"], "text": condition["text"] + " (still)", "key": key, "at": _iso(now)})
@@ -404,6 +423,8 @@ class AlertStore:
                     continue
                 if row[4] is None:
                     db.execute("DELETE FROM alerts WHERE key=?", (key,))  # cleared before it fired
+                elif key.startswith(AGENT_PREFIX):  # you answered or moved on: nothing to announce
+                    db.execute("DELETE FROM alerts WHERE key=?", (key,))
                 else:
                     db.execute("UPDATE alerts SET resolved_at=? WHERE key=?", (now, key))
                     events.append({"status": "resolved", "severity": row[1], "text": row[2], "key": key, "at": _iso(now)})
@@ -430,12 +451,12 @@ class AlertEngine:
         self.store = AlertStore(tracker)
         self.notifier = notifier or Notifier(config.targets)
 
-    def step(self, nodes, checks, devices, now=None):
+    def step(self, nodes, checks, devices, now=None, agents=(), projects=None):
         now = time.time() if now is None else now
         if not self.config.enabled:
             return []
-        events = self.store.evaluate(conditions(self.config.rules, nodes, checks, devices, now), now, self.config.repeat_hours,
-                                     held=unknown(nodes))
+        found = conditions(self.config.rules, nodes, checks, devices, now, agents=agents, projects=projects)
+        events = self.store.evaluate(found, now, self.config.repeat_hours, held=unknown(nodes))
         for event in events:
             self.notifier.notify({**event, "hub": self.hub})
         return events

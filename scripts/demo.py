@@ -243,6 +243,22 @@ def seed(app, now):
     store.add_note({"projectId": first, "kind": "handoff", "text": "Added the offsite copy to the nightly job; the first upload is running.\n"
                     "Works: local snapshots, retention dry run.\nUnverified: offsite restore.\nNext: restore one album from the offsite bucket."},
                    author="claude-code")
+    # Coding agents in each state, as their hooks would report them (agent_sessions.py).
+    projects = {p["name"]: p["id"] for p in store.projects()}
+    agents = [
+        ("needs-you", "claude", "gpu", "a1f3c9", "/home/demo/code/llm-lab", "Local LLM experiments",
+         "Allow Bash: nvidia-smi --query-gpu=memory.used --format=csv?", 4 * 60),
+        ("finished", "codex", "nas", "b72d10", "/home/demo/code/photo-backup", "Family photo backup",
+         "The offsite copy now runs nightly; the restore test is the next step.", 12 * 60),
+        ("working", "claude", "media", "c09e44", "/home/demo/code/media-stack", "Media server", "", 2 * 60),
+        ("idle", "claude", "vps", "d5512a", "/home/demo/code/site", "Personal website", "", 40 * 60),
+        ("working", "codex", "pi", "e88f02", "/home/demo/code/zigbee", None, "", 26 * 60),
+    ]
+    event = {"needs-you": "permission", "finished": "stop", "working": "prompt", "idle": "session_start"}
+    for state, tool, host, session, cwd, project, detail, age in agents:
+        app.agents.report(event[state], tool=tool, host=host, session=session, cwd=cwd, project_id=projects.get(project), detail=detail, author=VIEWER)
+        with store.connection(True) as db:
+            db.execute("UPDATE agent_sessions SET state_since=?, updated_at=? WHERE id=?", (now - age, now - age, f"{host}:{tool}:{session}"))
     # History: a day at poll resolution and 30 days of hourly averages, so every chart range has data.
     with store.connection(True) as db:
         for node in NODES:

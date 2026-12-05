@@ -165,6 +165,19 @@ TOOLS = [
     _tool("catalog_approve", "Approve a catalog proposal", "Publish or retire a card as proposed. Only after the user approves. "
           "Refused if the card changed after the proposal was made (stale_proposal).", ops.catalog_approve,
           {"proposal_id": PROPOSAL}, ["proposal_id"], REPLACE),
+    _tool("agents_status", "Coding agents", "Every coding agent session the hub has heard from (Claude Code, Codex): which "
+          "need the user (a permission prompt or a question), which are working, finished or idle, for how long, on which "
+          "machine and project, with one line of detail. Read-only.", ops.agents_status),
+    _tool("agent_report", "Report an agent's state", "Used by LabMon's agent hook (integrations/hooks/labmon_agent_state.py) to "
+          "report a session's state change; agents do not need to call it themselves.", ops.agent_report,
+          {"event": {"type": "string", "enum": list(ops.AGENT_EVENTS)},
+           "tool": {"type": "string", "enum": list(ops.AGENT_TOOLS)},
+           "host": {"type": "string", "maxLength": 64, "description": "The machine's short name"},
+           "session": {"type": "string", "maxLength": 128, "description": "The agent's session id"},
+           "cwd": {"type": "string", "maxLength": 1000}, "remote": {"type": "string", "maxLength": 1000},
+           "home": {"type": "string", "maxLength": 1000}, "repo_root": {"type": "string", "maxLength": 1000},
+           "detail": {"type": "string", "maxLength": 1000, "description": "One line: the question, the permission asked for, or the last message"}},
+          ["event", "tool", "host", "session"], WRITE),
     _tool("note_add", "Add a note", "Add a note to a project's activity feed. Use kind handoff at the end of a work "
           "session: what changed, where it stands, the next step and open questions, for the next agent to read first.", ops.note_add,
           {"project_id": {"type": "string"}, "text": {"type": "string", "maxLength": 4000},

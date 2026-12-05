@@ -1,0 +1,226 @@
+"""Coding agent status: the session store, its tools, its alerts and the hook that reports to it."""
+import http.server
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import threading
+import unittest
+from unittest import mock
+
+import support  # noqa: F401 (puts scripts/ and agent/ on the path)
+import alerts
+from agent_sessions import AgentError, AgentStore, MAX_SESSIONS, QUIET_SECONDS
+from alerts import AlertStore, conditions
+from tracker_backend import TrackerStore
+
+from test_mcp_server import McpTestBase
+
+ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location("labmon_agent_state", ROOT / "integrations" / "hooks" / "labmon_agent_state.py")
+hook = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(hook)
+
+NOW = 1_800_000_000.0
+
+
+class Clock:
+    def __init__(self):
+        self.now = NOW
+
+    def __call__(self):
+        return self.now
+
+
+class StoreTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.clock = Clock()
+        self.store = TrackerStore(self.temp.name, self.clock)
+        self.agents = AgentStore(self.store)
+
+    def report(self, event, detail="", session="s1", **kw):
+        return self.agents.report(event, tool=kw.pop("tool", "claude"), host=kw.pop("host", "ms1"), session=session, detail=detail, **kw)
+
+    def test_a_session_moves_through_its_states(self):
+        self.assertEqual(self.report("session_start")["state"], "idle")
+        self.clock.now += 5
+        self.assertEqual(self.report("prompt")["state"], "working")
+        self.clock.now += 30
+        working = self.report("tool")
+        self.assertEqual((working["state"], working["sinceSeconds"]), ("working", 30), "a tool call does not reset the time in state")
+        waiting = self.report("permission", "Claude needs your permission to use Bash\nmore")
+        self.assertEqual((waiting["state"], waiting["detail"]), ("needs-you", "Claude needs your permission to use Bash more"))
+        self.assertEqual(self.report("tool")["state"], "working", "the tool ran: permission was given")
+        self.assertIsNone(self.report("tool")["detail"])
+        finished = self.report("stop", "Done: the tests pass.")
+        self.assertEqual((finished["state"], finished["detail"]), ("finished", "Done: the tests pass."))
+        self.agents.mark_seen(finished["id"])
+        self.assertEqual(self.agents.sessions()[0]["state"], "seen")
+        self.assertEqual(self.report("prompt")["state"], "working", "a new prompt clears seen")
+        self.clock.now += QUIET_SECONDS + 1
+        self.assertEqual(self.agents.sessions()[0]["state"], "quiet")
+        self.assertEqual(self.report("session_end")["state"], "ended")
+        self.clock.now += 3 * 3600
+        self.assertEqual(self.agents.sessions(), [], "ended sessions leave the page after two hours")
+
+    def test_the_most_urgent_come_first_and_bad_input_is_refused(self):
+        self.report("prompt", session="work")
+        self.clock.now += 60
+        self.report("stop", "done", session="done")
+        self.report("question", "Which branch?", session="ask-new")
+        self.clock.now += 60
+        self.report("tool", session="work")
+        self.agents.report("permission", tool="codex", host="rack1", session="ask-old", detail="")
+        self.clock.now -= 600  # pretend ask-old has waited longer by moving its start
+        with self.store.connection(True) as db:
+            db.execute("UPDATE agent_sessions SET state_since=state_since-600 WHERE session='ask-old'")
+        self.clock.now += 600
+        self.assertEqual([s["session"] for s in self.agents.sessions()], ["ask-old", "ask-new", "done", "work"])
+        summary = self.agents.summary()
+        self.assertEqual((summary["needsYou"], summary["finished"]), (2, 1))
+        for bad in ({"event": "nap"}, {"tool": "gpt"}, {"session": "a b"}, {"host": "bad host"}):
+            args = {"event": "prompt", "tool": "claude", "host": "ms1", "session": "s"} | bad
+            with self.subTest(bad=bad), self.assertRaises(AgentError):
+                self.agents.report(args.pop("event"), **args)
+        with self.assertRaises(AgentError):
+            self.agents.mark_seen("nope")
+
+    def test_the_table_stays_bounded(self):
+        for n in range(MAX_SESSIONS + 5):
+            self.clock.now += 1
+            self.report("prompt", session=f"s{n}")
+        with self.store.connection() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM agent_sessions").fetchone()[0], MAX_SESSIONS)
+
+
+class AlertTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.store = TrackerStore(self.temp.name, lambda: NOW)
+        self.alerts = AlertStore(self.store)
+
+    def test_waiting_agents_alert_quietly_and_finished_ones_only_when_asked(self):
+        waiting = [{"id": "ms1:claude:s1", "tool": "claude", "host": "ms1", "projectId": "p", "state": "needs-you", "detail": "Which branch?", "since": "x"}]
+        rules = dict(alerts.DEFAULT_RULES)
+        found = conditions(rules, [], {}, [], NOW, agents=waiting, projects={"p": "LabMon"})
+        key = "agent:ms1:claude:s1:waiting"
+        self.assertEqual(found[key]["text"], "Claude Code on ms1 (LabMon) is waiting for you: Which branch?")
+        self.assertEqual(found[key]["hold"], 180)
+        self.assertEqual(self.alerts.evaluate(found, NOW), [])
+        fired = self.alerts.evaluate(found, NOW + 181)
+        self.assertEqual([e["status"] for e in fired], ["firing"])
+        self.assertEqual([a for a in self.store.activity() if a["kind"] == "alert"], [], "agent alerts stay out of the activity feed")
+        self.assertEqual(self.alerts.evaluate({}, NOW + 200), [], "answering it announces nothing")
+        self.assertEqual(self.alerts.listing()["resolved"], [])
+        finished = [{**waiting[0], "state": "finished", "since": "2026-12-05T10:00:00+00:00"}]
+        self.assertEqual(conditions(rules, [], {}, [], NOW, agents=finished), {})
+        once = conditions({**rules, "agent_finished": True}, [], {}, [], NOW, agents=finished)
+        self.assertEqual(len(once), 1)
+        self.assertEqual(conditions({**rules, "agent_waiting_minutes": None}, [], {}, [], NOW, agents=waiting), {})
+
+
+class ToolTests(McpTestBase):
+    def test_the_hook_reports_and_agents_read_with_project_names(self):
+        self.initialize(client="labmon-hook")
+        _, made = self.call("project_add", {"fields": {"name": "LabMon", "workspaces": ["github.com/me/labmon"]}})
+        result, reported = self.call("agent_report", {"event": "question", "tool": "codex", "host": "ms1", "session": "abc",
+                                                      "cwd": "/Users/me/code/labmon", "remote": "git@github.com:me/labmon.git",
+                                                      "detail": "Which branch should I use?"})
+        self.assertFalse(result["isError"])
+        self.assertEqual(reported["session"]["projectId"], made["project"]["id"])
+        _, status = self.call("agents_status")
+        self.assertEqual(status["sessions"][0]["project"], "LabMon")
+        self.assertEqual(status["needsYou"], 1)
+        result, bad = self.call("agent_report", {"event": "nap", "tool": "codex", "host": "ms1", "session": "abc"})
+        self.assertTrue(result["isError"])
+        tools = {t["name"]: t for t in self.server.handle({"jsonrpc": "2.0", "id": 9, "method": "tools/list"})["result"]["tools"]}
+        self.assertTrue(tools["agents_status"]["annotations"]["readOnlyHint"])
+        self.assertFalse(tools["agent_report"]["annotations"]["readOnlyHint"])
+
+
+class HookTests(unittest.TestCase):
+    def test_hook_events_map_to_states(self):
+        cases = [
+            ({"hook_event_name": "SessionStart", "source": "startup"}, ("session_start", "")),
+            ({"hook_event_name": "SessionStart", "source": "compact"}, None),
+            ({"hook_event_name": "UserPromptSubmit"}, ("prompt", "")),
+            ({"hook_event_name": "PreToolUse", "tool_name": "Bash"}, None),
+            ({"hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion", "tool_input": {"questions": [{"question": "Which **branch**?"}]}}, ("question", "Which branch?")),
+            ({"hook_event_name": "PostToolUse", "tool_name": "Bash"}, ("tool", "")),
+            ({"hook_event_name": "Notification", "notification_type": "permission_prompt", "message": "Claude needs your permission to use Bash"},
+             ("permission", "Claude needs your permission to use Bash")),
+            ({"hook_event_name": "Notification", "notification_type": "idle_prompt", "message": "Claude is waiting for your input"}, None),
+            ({"hook_event_name": "PermissionRequest", "tool_name": "shell"}, ("permission", "Permission to use shell")),
+            ({"hook_event_name": "Stop", "last_assistant_message": "## Done\nAll good"}, ("stop", "Done")),
+            ({"hook_event_name": "Stop", "stop_hook_active": True}, None),
+            ({"hook_event_name": "PostToolUse", "agent_id": "sub"}, None),
+            ({"hook_event_name": "SessionEnd"}, ("session_end", "")),
+        ]
+        for event, expected in cases:
+            self.assertEqual(hook.classify(event), expected, event)
+
+    def test_the_last_message_comes_from_a_claude_or_codex_transcript(self):
+        with tempfile.TemporaryDirectory() as temp:
+            claude = Path(temp) / "claude.jsonl"
+            claude.write_text("\n".join(json.dumps(x) for x in [
+                {"type": "user", "message": {"role": "user", "content": "go"}},
+                {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "**Shipped** the fix.\nDetails"}]}}]) + "\n")
+            codex = Path(temp) / "codex.jsonl"
+            codex.write_text(json.dumps({"type": "response_item", "payload": {"type": "message", "role": "assistant",
+                                                                              "content": [{"type": "output_text", "text": "Tests pass."}]}}) + "\n")
+            self.assertEqual(hook.last_message({"transcript_path": str(claude)}), "Shipped the fix.")
+            self.assertEqual(hook.last_message({"transcript_path": str(codex)}), "Tests pass.")
+            self.assertEqual(hook.last_message({"transcript_path": str(Path(temp) / "missing")}), "")
+
+    def serve(self):
+        seen = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                seen.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"jsonrpc":"2.0","id":1,"result":{}}')
+
+            def log_message(self, *args):
+                pass
+        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return f"http://127.0.0.1:{server.server_port}/mcp", seen
+
+    def run_hook(self, url, event, cache):
+        with mock.patch.object(sys, "stdin", io.StringIO(json.dumps(event))), mock.patch.object(hook, "CACHE", cache), \
+             mock.patch.dict(os.environ, {"LABMON_HOST_NAMES": "ms1"}):
+            return hook.main(["--tool", "codex", "--url", url, "--foreground"])
+
+    def test_the_hook_sends_state_changes_only_without_credentials(self):
+        url, seen = self.serve()
+        with tempfile.TemporaryDirectory() as temp:
+            cache = Path(temp) / "cache"
+            folder = Path(temp) / "repo"
+            folder.mkdir()
+            os.system(f"git -C {folder} init -q && git -C {folder} remote add origin https://me:SECRET@github.com/me/app.git")
+            self.run_hook(url, {"hook_event_name": "UserPromptSubmit", "session_id": "s1", "cwd": str(folder)}, cache)
+            self.run_hook(url, {"hook_event_name": "PostToolUse", "session_id": "s1"}, cache)  # already working: not sent
+            self.run_hook(url, {"hook_event_name": "PermissionRequest", "session_id": "s1", "tool_name": "shell"}, cache)
+            self.run_hook(url, {"hook_event_name": "PostToolUse", "session_id": "s1"}, cache)
+        events = [r["params"]["arguments"] for r in seen]
+        self.assertEqual([e["event"] for e in events], ["prompt", "permission", "tool"])
+        first = events[0]
+        self.assertEqual((first["host"], first["tool"], first["session"]), ("ms1", "codex", "s1"))
+        self.assertEqual(first["remote"], "https://github.com/me/app.git")
+        self.assertNotIn("SECRET", json.dumps(seen))
+        self.assertEqual(seen[0]["params"]["name"], "agent_report")
+
+
+if __name__ == "__main__":
+    unittest.main()

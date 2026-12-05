@@ -19,6 +19,7 @@ Dashboard layout (always propose, then preview, then apply):
 
 Tracker data:
   projects                          list projects
+  agents                            coding agents: which need you, which work, which finished
   tasks                             list tasks
   project add JSON                  add a project
   project update ID JSON            change a project
@@ -117,6 +118,7 @@ COMMANDS = {
     "dashboard rollback": (ops.dashboard_rollback, lambda a: (a.version,)),
     "dashboard reset": (ops.dashboard_reset, lambda a: ()),
     "projects": (ops.projects_list, lambda a: ()),
+    "agents": (ops.agents_status, lambda a: ()),
     "tasks": (ops.tasks_list, lambda a: ()),
     "project add": (ops.project_add, lambda a: (read_json(a.json),)),
     "project update": (ops.project_update, lambda a: (a.id, read_json(a.json))),
@@ -160,7 +162,7 @@ def build_parser():
     parser.add_argument("--config", help="hub config (default: $LABMON_CONFIG or ~/.config/labmon/config.json)")
     parser.add_argument("--author", help="who is making the change, e.g. claude-code (default: $LABMON_AUTHOR or cli)")
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("describe", "projects", "tasks", "status", "checks", "lifecycle", "tailnet", "export", "mcp-config"):
+    for name in ("describe", "projects", "agents", "tasks", "status", "checks", "lifecycle", "tailnet", "export", "mcp-config"):
         sub.add_parser(name)
     sub.add_parser("node").add_argument("id")
     history = sub.add_parser("history")

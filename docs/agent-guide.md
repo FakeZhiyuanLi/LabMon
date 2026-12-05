@@ -97,6 +97,8 @@ The tools:
   `service_retire`, `catalog_proposals`, `catalog_discard`,
   `catalog_approve`.
 - **Last activity:** `lifecycle_status`.
+- **Coding agents:** `agents_status` (read-only: which agents need the user, which work or finished), and
+  `agent_report`, which only the agent state hook uses (see `integrations/hooks/README.md`).
 
 For diagnosis there are six read-only tools, which every role may use:
 

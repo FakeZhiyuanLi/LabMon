@@ -70,6 +70,11 @@ and the change goes live only when you approve it.
 - **Agents that can look things up.** Ask *"why is the NAS slow?"* and your
   agent reads live metrics, history, checks and alerts through read-only MCP
   tools.
+- **Your coding agents at a glance.** The Agents page, with a wall view for a
+  spare monitor, shows every Claude Code and Codex session on your machines:
+  which need you (a permission prompt or a question), which are working and
+  which finished, with the question or the last message, and a phone alert when
+  one has waited for you for a few minutes. The agents' own hooks report it.
 - **Context that carries between agent sessions.** List a project's folders
   and repositories, and an agent that starts work there reads its state, open
   tasks and the last session's handoff, with a hook for Claude Code and Codex

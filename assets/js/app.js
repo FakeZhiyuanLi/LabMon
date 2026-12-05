@@ -11,6 +11,7 @@ import { renderNodes, selectedNodeId } from "./nodes.js";
 import { renderProjectList, renderProjectDetail, renderProjectPanel, defaultProjectFilters } from "./projects.js";
 import { renderTasks, defaultTaskFilters } from "./tasks.js";
 import { renderActivity, defaultActivityFilters, expandedNotes } from "./activity.js";
+import { renderAgents, agentsNeedingYou } from "./agents.js";
 import { renderServices, defaultServiceFilters, failedServiceCount } from "./services.js";
 import { renderTailnet } from "./tailnet.js";
 import { renderCatalog, renderCatalogCard, defaultCatalogFilters } from "./catalog.js";
@@ -92,6 +93,7 @@ function viewHTML() {
   if (route.view === "services") return renderServices(data, filters.services);
   if (route.view === "tasks") return renderTasks(data, filters.tasks);
   if (route.view === "activity") return renderActivity(data, filters.activity);
+  if (route.view === "agents") return renderAgents(data, { wall: route.id === "wall" });
   if (route.view === "tailnet") return renderTailnet(data);
   if (route.view === "settings") return renderSettings(state.settings, route.id || "");
   if (route.view === "layout") {
@@ -166,7 +168,10 @@ function renderChrome() {
     else a.removeAttribute("aria-current");
   });
   const spec = state.dashboard?.spec;
-  document.title = `${pageTitle(spec, route.view)} · ${spec?.title || "LabMon"}`;
+  const waiting = data ? agentsNeedingYou(data).length : 0;
+  // On a monitor or in a background tab, the title says how many agents wait for you.
+  document.title = `${waiting ? `(${waiting}) ` : ""}${pageTitle(spec, route.view)} · ${spec?.title || "LabMon"}`;
+  document.body.classList.toggle("is-wall", route.view === "agents" && route.id === "wall");
   renderConnection();
   if (!data) return;
   renderViewer(data.viewer);
@@ -177,6 +182,7 @@ function renderChrome() {
   setBadge("catalog", data.catalog?.pending || 0, "is-warn");
   setBadge("settings", data.hub?.issues || 0, data.hub?.level === "problem" ? "is-problem" : "is-warn");
   setBadge("tasks", (data.tasks || []).filter((t) => t.status !== "done").length);
+  setBadge("agents", waiting || data.agents?.finished || 0, waiting ? "is-warn" : "count");
   const landing = landingId(spec);
   if (!BUILTIN_PAGES[landing]) {
     const items = attentionItems(data);
@@ -770,6 +776,12 @@ document.addEventListener("click", (event) => {
   const copy = event.target.closest("[data-copy]");
   if (copy) {
     copyFrom(copy.dataset.copy);
+    return;
+  }
+  const seen = event.target.closest("[data-agent-seen]");
+  if (seen) {
+    seen.disabled = true;
+    api.agentSeen(seen.dataset.agentSeen).then(() => refresh(), (error) => toast(error.message, true));
     return;
   }
   const action = event.target.closest("[data-action]");

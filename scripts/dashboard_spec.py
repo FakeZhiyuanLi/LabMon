@@ -30,6 +30,7 @@ BUILTIN_PAGES = {
     "projects": "Project tracker: list and project detail pages",
     "tasks": "Task board across projects",
     "activity": "Changes, notes and alerts feed",
+    "agents": "Coding agents on every machine and what they need from you: waiting, working, finished (with a wall view)",
     "tailnet": "Every device on the tailnet: online state, last seen, key expiry, tags and exit nodes",
     "catalog": "Service catalog: what runs in the homelab, how to use it, its health, and cards waiting for approval",
     "settings": "LabMon itself: its health, the settings that can be changed in the browser, and setup details",
@@ -119,7 +120,7 @@ COMMON_OPTIONS = {
 DEFAULT_SPEC = {
     "schema": SCHEMA,
     "title": "LabMon",
-    "nav": ["home", "nodes", "services", "catalog", "projects", "tasks", "activity", "tailnet", "settings"],
+    "nav": ["home", "agents", "nodes", "services", "catalog", "projects", "tasks", "activity", "tailnet", "settings"],
     "pages": [{
         "id": "home",
         "title": "Home",
