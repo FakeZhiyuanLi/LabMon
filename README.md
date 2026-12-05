@@ -11,7 +11,7 @@ and the change goes live only when you approve it.
 **[User guide](https://docs.labmon.betanine.dev/)** ·
 [Changelog](CHANGELOG.md) · [Security policy](SECURITY.md)
 
-![The LabMon home page with made-up nodes: a status banner, cluster totals, things that need attention beside firing alerts, 7- and 30-day charts, and node cards](docs/screenshot.jpg)
+![The LabMon home page with made-up nodes: a banner saying seven things need attention, totals for nodes, CPU, memory, disk, network and services, a list of what needs attention beside the firing alerts (a waiting coding agent among them), and 7- and 30-day charts; the sidebar lists Home, Agents, Nodes, Services, Catalog, Projects, Tasks, Activity, Tailnet and Settings](site/screenshot.jpg)
 
 - **Node health.** Live CPU, memory, disk, network, temperature, CPU clock and
   uptime for each node, with thermal throttling (counted on Intel, inferred
@@ -83,7 +83,7 @@ and the change goes live only when you approve it.
   that does it before your first prompt. At the end it leaves a handoff for
   the next one.
 
-![The CPU breakdown panel beside the home page in labmon demo: cores in use, the busiest and hottest node, each node with load, temperature, a 24-hour trend and its summary, and a hover readout with the exact value, busy cores, temperature and time](site/breakdown.jpg)
+![The CPU breakdown panel beside the home page in labmon demo: cores in use, the busiest and hottest node and the highest load, each node's CPU with load, temperature, a 24-hour trend and its summary, and a hover readout on the busiest node showing 99.0% CPU, about 7.9 of 8 cores busy and 90.4 °C at its highest in view, with its date and time](site/breakdown.jpg)
 
 The hub is one Python process that uses only the standard library and keeps
 its data in SQLite. Each node runs [Glances](https://github.com/nicolargo/glances)

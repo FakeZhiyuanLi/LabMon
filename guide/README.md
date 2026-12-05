@@ -19,12 +19,15 @@ update the matching hand-written page too.
 
 ## Screenshots
 
-The pictures in `src/assets/screens/` come from `labmon demo` (made-up nodes,
-projects and agents). After a change to what a page looks like, take them
-again with `scripts/screenshots.mjs`; it needs Node 22+ and a Chrome started
-with remote debugging (the script's header has the commands), and takes all
-of them, or only the ones you name. Look at each before committing: the
-demo's clock and numbers move, so a shot can catch something odd.
+The pictures in `src/assets/screens/`, and the website's `../site/screenshot.jpg`
+and `../site/breakdown.jpg` (which the README shows too), come from
+`labmon demo` (made-up nodes, projects and agents). After a change to what a
+page looks like, take them again with `scripts/screenshots.mjs`; it needs
+Node 22+ and a Chrome started with remote debugging (the script's header has
+the commands), and takes all of them, or only the ones you name. Start the
+demo about five minutes earlier, so its alerts are firing rather than
+waiting. Look at each before committing: the demo's clock and numbers move,
+so a shot can catch something odd.
 
 ## Work on it
 

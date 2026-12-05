@@ -1,8 +1,9 @@
 """Write site/favicon.svg (run on ms1 in the LabMon repo).
 
 Presentation attributes only (no style attributes or <style>), so the icon
-passes a strict Content-Security-Policy. The page's screenshot is
-docs/screenshot.jpg, taken from `labmon demo` (made-up nodes).
+passes a strict Content-Security-Policy. The page's screenshots, site/screenshot.jpg
+and site/breakdown.jpg, are taken from `labmon demo` (made-up nodes) by
+guide/scripts/screenshots.mjs (site-home, site-breakdown).
 """
 from pathlib import Path
 

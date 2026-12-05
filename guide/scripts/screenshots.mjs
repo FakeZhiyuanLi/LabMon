@@ -1,16 +1,17 @@
-// Take the guide's screenshots from `labmon demo` (made-up nodes, projects and agents).
+// Take the guide's and the website's screenshots from `labmon demo` (made-up nodes, projects and agents).
 //
 // Needs Node 22+ (built-in WebSocket) and a Chrome or Chromium started with remote debugging, for example:
 //
 //   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless=new --remote-debugging-port=9222 \
 //       --user-data-dir="$(mktemp -d)" --hide-scrollbars about:blank &
-//   python3 scripts/demo.py &                  # http://127.0.0.1:8190/
-//   node guide/scripts/screenshots.mjs         # writes guide/src/assets/screens/*.jpg
+//   python3 scripts/demo.py &                  # http://127.0.0.1:8190/; wait ~5 minutes, until its alerts fire
+//   node guide/scripts/screenshots.mjs         # writes guide/src/assets/screens/*.jpg and site/*.jpg
 //
 // LABMON_URL (default http://127.0.0.1:8190) is the demo as that browser reaches it; CHROME_URL (default
 // http://127.0.0.1:9222) is the browser's debugging address. Name shots as arguments to take only those.
 // Every shot is 1440 x 900 CSS pixels (the node table 1680) in the dark theme. Close-ups are taken at twice the
-// resolution and named *-closeup.jpg; the guide's CSS shows them at about their real size.
+// resolution and named *-closeup.jpg; the guide's CSS shows them at about their real size. The website's shots
+// (site-*, written to site/ and used by the README too) are 1600 x 1000, the size site/index.html declares.
 
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -19,6 +20,7 @@ import { fileURLToPath } from "node:url";
 const LABMON = (process.env.LABMON_URL || "http://127.0.0.1:8190").replace(/\/$/, "");
 const CHROME = (process.env.CHROME_URL || "http://127.0.0.1:9222").replace(/\/$/, "");
 const OUT = join(dirname(fileURLToPath(import.meta.url)), "..", "src", "assets", "screens");
+const SITE = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "site");
 const WIDTH = 1440, HEIGHT = 900;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -101,7 +103,7 @@ class Page {
   }
   // The window as it is, or a close-up of `clip` (window coordinates) at twice the resolution. Nothing keeps focus,
   // so no focus ring shows.
-  async shot(name, clip = null) {
+  async shot(name, clip = null, folder = OUT) {
     const params = { format: "jpeg", quality: 84 };
     const scroll = await this.eval("document.activeElement?.blur?.(), [scrollX, scrollY]");
     if (clip) {
@@ -110,7 +112,7 @@ class Page {
         height: Math.min(this.height - y, Math.ceil(clip.height)), scale: 2 };
     }
     const { data } = await this.send("Page.captureScreenshot", params);
-    await writeFile(join(OUT, `${name}.jpg`), Buffer.from(data, "base64"));
+    await writeFile(join(folder, `${name}.jpg`), Buffer.from(data, "base64"));
     console.log(`${name}.jpg`);
   }
   async close() {
@@ -171,6 +173,24 @@ const SHOTS = {
   layout: async (p) => { await p.go("#layout", "#view [data-layout], #view input"); await sleep(800); await p.shot("layout"); },
   settings: async (p) => { await p.go("#settings/config", "#view [data-setting], #view input"); await sleep(600); await p.shot("settings"); },
 };
+
+// The website's two pictures, at the size its page declares.
+async function sitewide(p, take) {
+  await p.size(1600, 1000);
+  try { await take(); } finally { await p.size(WIDTH, HEIGHT); }
+}
+SHOTS["site-home"] = (p) => sitewide(p, async () => { await p.go("#home", ".stat-open"); await p.shot("screenshot", null, SITE); });
+// The CPU breakdown, hovering the busiest node's 24-hour chart.
+SHOTS["site-breakdown"] = (p) => sitewide(p, async () => {
+  await p.go("#home", ".stat-open");
+  await p.click('[data-total="cpu"]');
+  await p.waitFor("#detail[open] svg");
+  await sleep(800);
+  const r = await p.eval(`(() => { const s = [...document.querySelectorAll("#detail svg")].map((e) => e.getBoundingClientRect()).filter((b) => b.width > 300)[0];
+    return { x: s.left, y: s.top, width: s.width, height: s.height }; })()`);
+  await p.hover(r.x + r.width * 0.62, r.y + r.height * 0.5);
+  await p.shot("breakdown", null, SITE);
+});
 
 const wanted = process.argv.slice(2);
 const unknown = wanted.filter((name) => !SHOTS[name]);
