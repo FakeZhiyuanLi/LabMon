@@ -20,16 +20,17 @@ const data = {
   },
 };
 
-test("the page groups agents, the ones that need you first, and escapes what they report", () => {
+test("the page groups agents, working ones first, and escapes what they report", () => {
   const html = renderAgents(data);
-  const order = ["Needs you", "Finished, not seen yet", "Working", "Recently ended"].map((t) => html.indexOf(`group-title">${t} `));
+  const order = ["Working", "Needs you", "Finished", "Recently ended"].map((t) => html.indexOf(`group-title">${t} `));
   assert.deepEqual([...order].sort((x, y) => x - y), order);
   assert.ok(order.every((i) => i > 0));
   assert.match(html, /agent agent-needs-you/);
   assert.match(html, /Allow &lt;Bash&gt;\?/);
   assert.doesNotMatch(html, /<Bash>/);
   assert.match(html, /waiting for you for 5 min/);
-  assert.match(html, /data-agent-seen="ms1:claude:b"/);
+  assert.doesNotMatch(html, /data-agent-seen|Mark seen/);
+  assert.ok(html.indexOf("agent-count-working") < html.indexOf("agent-count-needs-you"), "the tally starts with Working too");
   assert.match(html, />labmon</, "without a project, the folder names the card");
   assert.match(html, /<code>~\/code\/labmon<\/code>/);
   assert.match(html, /href="#agents\/wall"/);
@@ -53,4 +54,15 @@ test("an empty page says how to start, and waiting agents reach Needs attention"
 
 test("durations read naturally", () => {
   assert.deepEqual([30, 90, 3600, 3660 + 120, 3 * 86400].map(forHowLong), ["under a minute", "2 min", "1 h", "1 h 3 min", "3 days"]);
+});
+
+test("the page offers its own update rate, kept per browser", async () => {
+  const { sanitize, AGENTS_REFRESH, DEFAULTS } = await import("../../assets/js/prefs.js");
+  assert.equal(DEFAULTS.agentsRefreshSeconds, 5);
+  assert.equal(sanitize({ agentsRefreshSeconds: 2 }).agentsRefreshSeconds, 2);
+  assert.equal(sanitize({ agentsRefreshSeconds: 1 }).agentsRefreshSeconds, 5, "only the offered rates");
+  const html = renderAgents(data, { refreshSeconds: 10, refreshChoices: AGENTS_REFRESH });
+  assert.match(html, /<select id="agents-rate" data-agents-rate/);
+  assert.match(html, /<option value="10" selected>10 s<\/option>/);
+  assert.match(renderAgents(data, { wall: true, refreshSeconds: 5, refreshChoices: AGENTS_REFRESH }), /data-agents-rate/);
 });

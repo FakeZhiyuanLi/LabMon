@@ -38,8 +38,8 @@ Dashboard:
   named nodes in a total's breakdown, and monitored devices on the Tailnet
   page now open the matching chart, service history, task or node.
 - **Agents page.** A new built-in page (second in the default navigation)
-  shows every coding agent session that reports to the hub, grouped as Needs
-  you, Finished, Working (and Quiet: no news for 20 minutes), Idle and
+  shows every coding agent session that reports to the hub, grouped as
+  Working (and Quiet: no news for 20 minutes), Needs you, Finished, Idle and
   Recently ended, with the machine, project, folder and one line of detail.
   `#agents/wall` is a large view for a monitor; the tab title counts the agents
   waiting for you, and they also appear in Home's Needs attention. The state
@@ -49,6 +49,8 @@ Dashboard:
   the hook), `labmon agents`, `GET /api/agents` and `POST /api/agents/seen`.
   Alert rules `agent_waiting_minutes` (default 3) and `agent_finished` (off)
   notify your targets without filling the activity feed.
+  The page fetches only the agents every 5 seconds while it is open (2 to 30,
+  set on the page or under Customize, per browser; Paused refresh pauses it).
 - **Nodes after day one.**
   - `node_enroll.py update-bundle <id>` builds a bundle that brings a
     registered node's collector up to date, and `prepare_node.py update` on

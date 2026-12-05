@@ -956,3 +956,7 @@ body.is-wall .agent-state { font-size: 13px; }
 body.is-wall .agent-count strong { font-size: 40px; }
 body.is-wall .agent-count span { font-size: 14px; }
 body.is-wall .agent-group-ended { display: none; }
+.agent-rate { display: inline-flex; align-items: center; gap: 6px; color: var(--text-3); font-size: 12.5px; white-space: nowrap; }
+.page-head .head-actions:has(.agent-rate) { align-items: center; justify-content: flex-end; }
+.agent-rate select { min-height: 32px; }
+.page-head .head-actions .agent-rate { margin-right: 4px; }

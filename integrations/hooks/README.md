@@ -77,7 +77,7 @@ waits for the hub.
 | SessionStart | Idle |
 | UserPromptSubmit, PostToolUse | Working |
 | Notification (permission prompt), PermissionRequest, the AskUserQuestion tool | Needs you |
-| Stop | Finished (until you mark it seen or send the next prompt) |
+| Stop | Finished (until the next prompt) |
 | SessionEnd | Ended |
 
 **Claude Code** (`~/.claude/settings.json`): run the same command on each of

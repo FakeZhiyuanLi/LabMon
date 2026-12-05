@@ -1,4 +1,4 @@
-// Agents: what each coding agent on your machines is doing, the ones that need you first.
+// Agents: what each coding agent on your machines is doing: those at work first, then those that need you.
 // Fed by the agents' own hooks (integrations/hooks/labmon_agent_state.py); #agents/wall is the same page for a monitor.
 
 import { esc } from "./format.js";
@@ -14,9 +14,9 @@ export const AGENT_STATES = {
   gone: { label: "Gone", level: "idle" },
 };
 const GROUPS = [
-  ["needs-you", "Needs you", ["needs-you"]],
-  ["finished", "Finished, not seen yet", ["finished"]],
   ["working", "Working", ["working", "quiet"]],
+  ["needs-you", "Needs you", ["needs-you"]],
+  ["finished", "Finished", ["finished"]],
   ["idle", "Idle", ["idle", "seen"]],
   ["ended", "Recently ended", ["ended", "gone"]],
 ];
@@ -54,10 +54,8 @@ function card(session, names, wall) {
     `<h3 class="agent-title">${esc(agentTitle(session, names))}</h3>` +
     `<p class="agent-where"><span>${esc(session.host)}</span>${session.cwd ? ` · <code>${esc(shortPath(session.cwd))}</code>` : ""}</p>` +
     (session.detail ? `<p class="agent-detail">${esc(session.detail)}</p>` : "") +
-    (wall ? "" : `<div class="agent-actions">` +
-      (session.state === "finished" ? `<button class="btn small" type="button" data-agent-seen="${esc(session.id)}">Mark seen</button>` : "") +
-      (project ? `<a class="text-link" href="#projects/${encodeURIComponent(session.projectId)}" data-project-open="${esc(session.projectId)}" data-project-link>Project</a>` : "") +
-      `</div>`) +
+    (!wall && project ? `<div class="agent-actions"><a class="text-link" href="#projects/${encodeURIComponent(session.projectId)}" ` +
+      `data-project-open="${esc(session.projectId)}" data-project-link>Project</a></div>` : "") +
     `</article>`
   );
 }
@@ -65,22 +63,29 @@ function card(session, names, wall) {
 function counts(summary) {
   const c = summary.counts || {};
   const n = (k) => (Array.isArray(k) ? k.reduce((s, x) => s + (c[x] || 0), 0) : c[k] || 0);
-  return [["needs-you", "Need you", n("needs-you")], ["finished", "Finished", n("finished")], ["working", "Working", n(["working", "quiet"])],
+  return [["working", "Working", n(["working", "quiet"])], ["needs-you", "Need you", n("needs-you")], ["finished", "Finished", n("finished")],
     ["idle", "Idle", n(["idle", "seen"])]];
 }
 
-export function renderAgents(data, { wall = false, now = new Date() } = {}) {
+// How often this page looks for news, set in this browser (prefs.agentsRefreshSeconds).
+function rateControl(seconds, choices) {
+  if (!choices.length) return "";
+  return `<label class="agent-rate">Updates every <select id="agents-rate" data-agents-rate aria-label="How often the Agents page updates">` +
+    choices.map((s) => `<option value="${s}"${s === seconds ? " selected" : ""}>${s} s</option>`).join("") + `</select></label>`;
+}
+
+export function renderAgents(data, { wall = false, now = new Date(), refreshSeconds = 5, refreshChoices = [] } = {}) {
   const summary = data.agents || { sessions: [], counts: {} };
   const sessions = summary.sessions || [];
   const names = Object.fromEntries((data.projects || []).map((p) => [p.id, p.name]));
   const tally = `<div class="agent-tally">${counts(summary).map(([key, label, value]) =>
     `<div class="agent-count agent-count-${key}${value ? " has" : ""}"><strong>${value}</strong><span>${label}</span></div>`).join("")}</div>`;
   const head = wall
-    ? `<header class="wall-head"><h1>Agents</h1>${tally}<div class="wall-meta"><span>Updated ${esc(now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }))}</span>` +
-      `<a class="text-link" href="#agents">Exit wall view</a></div></header>`
-    : `<header class="page-head"><div><h1>Agents</h1><p class="lede">Your coding agents on every machine, the ones that need you first. ` +
+    ? `<header class="wall-head"><h1>Agents</h1>${tally}<div class="wall-meta"><span>Updated ${esc(now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }))}</span>` +
+      `${rateControl(refreshSeconds, refreshChoices)}<a class="text-link" href="#agents">Exit wall view</a></div></header>`
+    : `<header class="page-head"><div><h1>Agents</h1><p class="lede">Your coding agents on every machine: those at work first, then those that need you. ` +
       `Each agent's hooks report its state; nothing of the conversation is sent.</p></div>` +
-      `<div class="head-actions"><a class="btn" href="#agents/wall">Wall view</a></div></header>` + tally;
+      `<div class="head-actions">${rateControl(refreshSeconds, refreshChoices)}<a class="btn" href="#agents/wall">Wall view</a></div></header>` + tally;
   if (!sessions.length) {
     return head + `<div class="empty"><p class="empty-title">No agents have reported yet</p><p>Install the agent hook for Claude Code or Codex ` +
       `(integrations/hooks/README.md in LabMon), then start a session. It shows up here within a second.</p></div>`;

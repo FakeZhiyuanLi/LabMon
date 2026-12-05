@@ -15,7 +15,7 @@ import { renderAgents, agentsNeedingYou } from "./agents.js";
 import { renderServices, defaultServiceFilters, failedServiceCount } from "./services.js";
 import { renderTailnet } from "./tailnet.js";
 import { renderCatalog, renderCatalogCard, defaultCatalogFilters } from "./catalog.js";
-import { loadPrefs, prefs, updatePrefs, resetPrefs, applyPrefs, settingsHTML, nextSort } from "./prefs.js";
+import { loadPrefs, prefs, updatePrefs, resetPrefs, applyPrefs, settingsHTML, nextSort, AGENTS_REFRESH } from "./prefs.js";
 import { loadEditor, newEditor, clearEditor, saveEditor, renderLayoutEditor, layoutClick, layoutInput, localProblems } from "./layout.js";
 import { shortcutHandler, helpHTML } from "./shortcuts.js";
 import { renderSettings, settingsInput, cloneValues } from "./settings.js";
@@ -93,7 +93,9 @@ function viewHTML() {
   if (route.view === "services") return renderServices(data, filters.services);
   if (route.view === "tasks") return renderTasks(data, filters.tasks);
   if (route.view === "activity") return renderActivity(data, filters.activity);
-  if (route.view === "agents") return renderAgents(data, { wall: route.id === "wall" });
+  if (route.view === "agents") {
+    return renderAgents(data, { wall: route.id === "wall", refreshSeconds: prefs().agentsRefreshSeconds, refreshChoices: AGENTS_REFRESH });
+  }
   if (route.view === "tailnet") return renderTailnet(data);
   if (route.view === "settings") return renderSettings(state.settings, route.id || "");
   if (route.view === "layout") {
@@ -778,12 +780,6 @@ document.addEventListener("click", (event) => {
     copyFrom(copy.dataset.copy);
     return;
   }
-  const seen = event.target.closest("[data-agent-seen]");
-  if (seen) {
-    seen.disabled = true;
-    api.agentSeen(seen.dataset.agentSeen).then(() => refresh(), (error) => toast(error.message, true));
-    return;
-  }
   const action = event.target.closest("[data-action]");
   if (action) {
     const { action: name, id, project, status } = action.dataset;
@@ -869,6 +865,12 @@ $("#view").addEventListener("input", (event) => {
   if (event.target.tagName === "INPUT" && event.target.type !== "checkbox") onFilter(event);
 });
 $("#view").addEventListener("change", async (event) => {
+  if (event.target.matches?.("[data-agents-rate]")) {
+    updatePrefs({ agentsRefreshSeconds: Number(event.target.value) });
+    scheduleAgentsPoll();
+    render();
+    return;
+  }
   if (inSettings(event.target)) {
     if (settingsInput(event.target, state.settings.draft)) render();
     return;
@@ -977,6 +979,34 @@ function schedulePoll() {
   const seconds = prefs().refreshSeconds;
   pollTimer = seconds ? setInterval(() => !document.hidden && refresh({ fromPoll: true }), seconds * 1000) : null;
   renderConnection();
+  scheduleAgentsPoll();
+}
+
+// The Agents page looks for news more often than the rest (every 5 s by default), fetching only the agents.
+// Paused refresh pauses it too.
+let agentsTimer = null;
+let agentsLoading = false;
+async function loadAgents() {
+  if (agentsLoading || !state.data || document.hidden) return;
+  agentsLoading = true;
+  try {
+    const agents = await api.agents();
+    if (state.data) {
+      state.data = { ...state.data, agents };
+      renderSoon();
+    }
+  } catch {
+    // the regular poll reports connection problems
+  } finally {
+    agentsLoading = false;
+  }
+}
+function scheduleAgentsPoll() {
+  clearInterval(agentsTimer);
+  agentsTimer = null;
+  const seconds = prefs().agentsRefreshSeconds;
+  // Always ticking while refresh is on, and looking only while the Agents page is open: the route can settle after this runs.
+  if (prefs().refreshSeconds && seconds) agentsTimer = setInterval(() => state.route?.view === "agents" && loadAgents(), seconds * 1000);
 }
 
 const navItems = () => (state.dashboard?.spec?.nav || []).map((id) => [id, pageTitle(state.dashboard.spec, id)]);
@@ -1003,6 +1033,9 @@ $("#settings-form").addEventListener("change", (event) => {
   else if (t.name === "refreshSeconds") {
     updatePrefs({ refreshSeconds: Number(t.value) });
     schedulePoll();
+  } else if (t.name === "agentsRefreshSeconds") {
+    updatePrefs({ agentsRefreshSeconds: Number(t.value) });
+    scheduleAgentsPoll();
   } else if (t.name === "nodeColumns") updatePrefs({ nodeColumns: checked("nodeColumns") });
   else if (t.name === "navShown") {
     const shown = new Set(checked("navShown"));
@@ -1057,6 +1090,7 @@ window.addEventListener("hashchange", () => {
   const before = state.route;
   state.route = parseRoute();
   render();
+  scheduleAgentsPoll();
   // Opening a resource panel by address keeps the page where it is.
   if (!(before.view === state.route.view && before.id === state.route.id)) window.scrollTo(0, 0);
   openRouteMetric();

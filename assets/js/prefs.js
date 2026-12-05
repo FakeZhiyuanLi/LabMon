@@ -19,12 +19,15 @@ export const SORT_KEYS = ["name", ...NODE_COLUMNS.map(([id]) => id)];
 const THEMES = ["system", "dark", "light"];
 const DENSITIES = ["comfortable", "compact"];
 const REFRESH = [15, 30, 60, 0];
+// The Agents page fetches only the agents' states, so it can afford to look often.
+export const AGENTS_REFRESH = [2, 5, 10, 15, 30];
 
 export const DEFAULTS = Object.freeze({
   theme: "system",
   density: "comfortable",
   tempUnit: "c",
   refreshSeconds: 15,
+  agentsRefreshSeconds: 5,
   nodeColumns: NODE_COLUMNS.map(([id]) => id),
   nodeSort: { key: "", dir: "desc" },
   hiddenPages: [],
@@ -41,6 +44,7 @@ export function sanitize(raw) {
   if (DENSITIES.includes(raw.density)) p.density = raw.density;
   if (raw.tempUnit === "f") p.tempUnit = "f";
   if (REFRESH.includes(raw.refreshSeconds)) p.refreshSeconds = raw.refreshSeconds;
+  if (AGENTS_REFRESH.includes(raw.agentsRefreshSeconds)) p.agentsRefreshSeconds = raw.agentsRefreshSeconds;
   if (Array.isArray(raw.nodeColumns)) {
     const known = NODE_COLUMNS.map(([id]) => id);
     p.nodeColumns = known.filter((id) => raw.nodeColumns.includes(id));
@@ -126,6 +130,7 @@ export function settingsHTML(p, navItems, { canEditLayout = false } = {}) {
     `<div class="setting"><span class="setting-label">Density</span>${radios("density", [["comfortable", "Comfortable"], ["compact", "Compact"]], p.density)}</div>` +
     `<div class="setting"><span class="setting-label">Temperature</span>${radios("tempUnit", [["c", "°C"], ["f", "°F"]], p.tempUnit)}</div>` +
     `<div class="setting"><span class="setting-label">Refresh</span>${radios("refreshSeconds", [[15, "15 s"], [30, "30 s"], [60, "1 min"], [0, "Paused"]], p.refreshSeconds)}</div>` +
+    `<div class="setting"><span class="setting-label">Agents page</span>${radios("agentsRefreshSeconds", AGENTS_REFRESH.map((s) => [s, s + " s"]), p.agentsRefreshSeconds)}</div>` +
     `<fieldset class="setting-group"><legend>Node table columns</legend>${checks("nodeColumns", NODE_COLUMNS, p.nodeColumns)}</fieldset>` +
     `<div class="setting-group"><span class="setting-label">LabMon itself</span><p class="muted-note">Its health, alert rules, poll interval and setup details are shared by everyone.</p>` +
     `<a class="btn small" href="#settings" data-close-settings>LabMon settings…</a></div>` +

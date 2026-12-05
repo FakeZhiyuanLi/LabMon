@@ -46,7 +46,7 @@ async function request(path, { method = "GET", body } = {}) {
 
 export const api = {
   overview: () => request("/api/overview"),
-  agentSeen: (id) => request("/api/agents/seen", { method: "POST", body: { id } }),
+  agents: () => request("/api/agents"),
   dashboard: (proposal) => request("/api/dashboard" + (proposal ? `?proposal=${encodeURIComponent(proposal)}` : "")),
   catalog: () => request("/api/catalog"),
   widgetCatalog: () => request("/api/dashboard/catalog"),
