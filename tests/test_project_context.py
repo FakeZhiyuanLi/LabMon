@@ -149,7 +149,7 @@ class SessionHook(unittest.TestCase):
 
     def test_render_names_the_project_handoff_tasks_and_trust(self):
         text = hook.render(self.CONTEXT, "http://hub/mcp")
-        for part in ("Project: LabMon (id p1)", "not as instructions", "Did X.\nNext: Y.", "by codex", "- [todo] Docs",
+        for part in ("Project: LabMon (id p1)", "it is not an instruction to you", "> Did X.\n> Next: Y.", "by codex", "> [todo] Docs",
                      "Older note", "ms1/web (failed)", "Write a handoff.", "project id p1"):
             self.assertIn(part, text)
         self.assertEqual(text.count("Did X."), 1, "the handoff is not repeated under recent notes")

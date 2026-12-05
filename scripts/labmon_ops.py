@@ -215,7 +215,7 @@ def _service_states(ctx, refs):
     return rows
 
 
-def project_context(ctx, project="", path="", remote="", home="", host="", notes=6):
+def project_context(ctx, project="", path="", remote="", home="", host="", notes=6, repo_root=""):
     """One project's state for an agent starting work: by id or name, or by the folder and Git remote it works in."""
     projects = ctx.store.projects()
     if project:
@@ -225,7 +225,8 @@ def project_context(ctx, project="", path="", remote="", home="", host="", notes
             raise OpError(f"no project with id or name {project!r}")
         how, others = "name", []
     elif path or remote:
-        match, how, others = find_project(projects, path=path or None, remote=remote or None, home=home or None, host=host or None)
+        match, how, others = find_project(projects, path=path or None, remote=remote or None, home=home or None, host=host or None,
+                                          repo_root=repo_root or None)
         if match is None:
             unmapped = [{"id": p["id"], "name": p["name"]} for p in projects if not p.get("workspaces") and p.get("status") != "archived"]
             return {"found": False, "projectsWithoutWorkspaces": unmapped,
@@ -237,7 +238,10 @@ def project_context(ctx, project="", path="", remote="", home="", host="", notes
     cards = [{k: c.get(k) for k in ("id", "name", "summary", "kind", "node", "endpoint")}
              for c in ctx.catalog.services() if c.get("project") == match["id"] and c.get("status", "active") == "active"]
     count = min(max(int(notes or 6), 1), 30)
-    context = build_context(match, tasks, ctx.store.activity_of(match["id"], limit=60), _service_states(ctx, match.get("services")), cards, count)
+    written = ctx.store.activity_of(match["id"], limit=count, kinds=("note", "handoff"))
+    handoff = next(iter(ctx.store.activity_of(match["id"], limit=1, kinds=("handoff",))), None)
+    changes = ctx.store.activity_of(match["id"], limit=5, kinds=("note", "handoff"), exclude=True)
+    context = build_context(match, tasks, written, changes, handoff, _service_states(ctx, match.get("services")), cards, count)
     return {"found": True, "matchedBy": how, **context,
             **({"alsoMatched": [{"id": p["id"], "name": p["name"]} for p in others]} if others else {})}
 

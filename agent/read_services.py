@@ -352,6 +352,10 @@ def docker_states(entries, command="docker", runner=subprocess.run):
     if not docker:
         return {e["name"]: ("unavailable", "no docker") for e in entries}
     result = run([docker, "inspect", "--type", "container", "--"] + [e["name"] for e in entries], runner)
+    # A missing container still prints "[]" (and exits 1); a daemon that is down or refuses this user prints
+    # nothing. Only the second is "unreachable": reading it as "no containers" would report all of them missing.
+    if result is not None and result.returncode != 0 and not (result.stdout or "").strip():
+        return {e["name"]: ("unavailable", "docker unreachable") for e in entries}
     try:
         found = {str(c.get("Name", "")).lstrip("/"): c for c in json.loads(result.stdout or "[]") if isinstance(c, dict)} if result else None
     except ValueError:

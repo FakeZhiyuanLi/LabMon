@@ -83,8 +83,11 @@ def parse_config(document):
 
 
 def _json(argv, runner, lines=False):
+    """Parsed output; [] when the runtime is not installed; None when it is installed but could not be read."""
     binary = find_command(argv[0])
-    result = run([binary, *argv[1:]], runner) if binary else None
+    if not binary:
+        return []
+    result = run([binary, *argv[1:]], runner)
     if not result or result.returncode != 0:
         return None
     try:
@@ -96,7 +99,9 @@ def _json(argv, runner, lines=False):
 
 
 def incus_environments(command, runner):
-    rows = _json([command, "list", "--format", "json"], runner) or []
+    rows = _json([command, "list", "--format", "json"], runner)
+    if rows is None:
+        return None
     found = []
     for item in rows if isinstance(rows, list) else []:
         if not isinstance(item, dict) or not isinstance(item.get("name"), str):
@@ -110,7 +115,9 @@ def incus_environments(command, runner):
 
 
 def podman_environments(command, runner):
-    rows = _json([command, "ps", "--all", "--format", "json"], runner) or []
+    rows = _json([command, "ps", "--all", "--format", "json"], runner)
+    if rows is None:
+        return None
     found = []
     for item in rows if isinstance(rows, list) else []:
         names = item.get("Names") if isinstance(item, dict) else None
@@ -121,7 +128,9 @@ def podman_environments(command, runner):
 
 
 def docker_environments(command, runner):
-    rows = _json([command, "ps", "--all", "--no-trunc", "--format", "{{json .}}"], runner, lines=True) or []
+    rows = _json([command, "ps", "--all", "--no-trunc", "--format", "{{json .}}"], runner, lines=True)
+    if rows is None:
+        return None
     found = []
     for item in rows:
         name = item.get("Names") if isinstance(item, dict) else None
@@ -133,20 +142,31 @@ def docker_environments(command, runner):
 READERS = {"incus": incus_environments, "podman": podman_environments, "docker": docker_environments}
 
 
-def collect(config, runner=None):
+def gather(config, runner=None):
+    """(rows, failed sources). A source whose command is missing or fails is reported as failed, so the hub
+    keeps what it last saw instead of showing its containers and VMs as gone."""
     runner = runner or subprocess.run  # looked up per call, so tests can replace it
-    found = []
+    found, failed = [], []
     for source in config["sources"]:
-        found += READERS[source](config["commands"][source], runner)
-    return sorted((row for row in found if row[0].startswith(config["prefix"])), key=lambda row: row[0])[:MAX_ENVIRONMENTS]
+        rows = READERS[source](config["commands"][source], runner)
+        if rows is None:
+            failed.append(source)
+        else:
+            found += rows
+    rows = sorted((row for row in found if row[0].startswith(config["prefix"])), key=lambda row: row[0])[:MAX_ENVIRONMENTS]
+    return rows, failed
 
 
-def render(config, rows, now=None):
+def collect(config, runner=None):
+    return gather(config, runner)[0]
+
+
+def render(config, rows, now=None, failed=()):
     stamp = (now or dt.datetime.now(dt.timezone.utc)).isoformat(timespec="seconds")
 
     def clean(value):
         return "" if value is None else str(value).replace("|", "/").replace("\n", " ")[:200]
-    lines = [f"checked_at|{stamp}"]
+    lines = [f"checked_at|{stamp}"] + [f"failed|{source}" for source in failed]
     if config["capacity"]:
         lines.append(f"capacity|{sum(state == 'running' for _, state, *_ in rows)}|{config['capacity']}")
     for name, state, memory, limit, kind in rows:
@@ -170,7 +190,8 @@ def main(argv=None):
     if config is None:  # not configured: report an empty, fresh list
         text = f"checked_at|{dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds')}\n"
     else:
-        text = render(config, collect(config))
+        rows, failed = gather(config)
+        text = render(config, rows, failed=failed)
     if not args.output:
         sys.stdout.write(text)
         return 0

@@ -33,7 +33,7 @@ try:
     from dashboard_spec import SpecError, describe as describe_widgets
     from dashboard_store import DashboardError, DashboardStore
     from health_checks import CheckRunner, check_hosts, spec_checks
-    from node_inventory import AMP_NAME as ENVIRONMENTS_AMP, mark_stale, parse_environments, with_kind
+    from node_inventory import AMP_NAME as ENVIRONMENTS_AMP, failed_sources, keep_failed, mark_stale, parse_environments, with_kind
     from node_registry import is_monitored, load_registry
     from project_context import WorkspaceError, checked_workspaces
     from ssh_collector import DEFAULT_KEY as DEFAULT_SSH_KEY, HostKeyChanged, SshReader
@@ -45,7 +45,7 @@ except ImportError:  # pragma: no cover - imported as scripts.tracker_backend
     from scripts.dashboard_spec import SpecError, describe as describe_widgets
     from scripts.dashboard_store import DashboardError, DashboardStore
     from scripts.health_checks import CheckRunner, check_hosts, spec_checks
-    from scripts.node_inventory import AMP_NAME as ENVIRONMENTS_AMP, mark_stale, parse_environments, with_kind
+    from scripts.node_inventory import AMP_NAME as ENVIRONMENTS_AMP, failed_sources, keep_failed, mark_stale, parse_environments, with_kind
     from scripts.node_registry import is_monitored, load_registry
     from scripts.project_context import WorkspaceError, checked_workspaces
     from scripts.ssh_collector import DEFAULT_KEY as DEFAULT_SSH_KEY, HostKeyChanged, SshReader
@@ -409,16 +409,28 @@ class TrackerStore:
         out = {"id": str(row[0]), "projectId": row[1], "kind": row[2], "text": row[3], "createdAt": row[4]}
         return {**out, "author": row[5]} if row[5] else out
 
-    def activity(self, limit=200):
+    def activity(self, limit=200, notes_per_project=10):
+        """The newest activity, plus each project's newest notes and handoffs even when they are older, so a
+        project's page never loses them to a burst of alerts or task changes."""
         with self.connection() as db:
-            return [self._activity_row(row) for row in db.execute("SELECT id,project_id,kind,text,created_at,author FROM activity ORDER BY id DESC LIMIT ?", (min(max(limit, 1), 500),))]
+            rows = {row[0]: row for row in db.execute("SELECT id,project_id,kind,text,created_at,author FROM activity ORDER BY id DESC LIMIT ?", (min(max(limit, 1), 500),))}
+            if notes_per_project:
+                for row in db.execute(
+                        "SELECT id,project_id,kind,text,created_at,author FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY project_id ORDER BY id DESC) AS n "
+                        "FROM activity WHERE project_id IS NOT NULL AND kind IN ('note','handoff')) WHERE n <= ?", (notes_per_project,)):
+                    rows.setdefault(row[0], row)
+            return [self._activity_row(rows[key]) for key in sorted(rows, reverse=True)]
 
-    def activity_of(self, project_id, limit=50):
-        """One project's activity, newest first."""
+    def activity_of(self, project_id, limit=50, kinds=None, exclude=False):
+        """One project's activity, newest first: only ``kinds`` (or everything but them, with exclude)."""
+        where, params = "project_id=?", [project_id]
+        if kinds:
+            where += f" AND kind {'NOT ' if exclude else ''}IN ({','.join('?' * len(kinds))})"
+            params += list(kinds)
         with self.connection() as db:
             return [self._activity_row(row) for row in db.execute(
-                "SELECT id,project_id,kind,text,created_at,author FROM activity WHERE project_id=? ORDER BY id DESC LIMIT ?",
-                (project_id, min(max(limit, 1), 500)))]
+                f"SELECT id,project_id,kind,text,created_at,author FROM activity WHERE {where} ORDER BY id DESC LIMIT ?",
+                (*params, min(max(limit, 1), 500)))]
 
     def create_project(self, data, author=None):
         fields = validate_fields(data, "project", True, self.places)
@@ -782,6 +794,20 @@ PROCESSES_AMP = "Processes"
 MAX_PROCESSES = 200
 
 
+# Process names must never carry arguments (they often hold passwords and tokens). The node's reader drops them;
+# the hub drops them again for readers that predate that, cutting at the first word that looks like an argument.
+PROCESS_ARGUMENT = re.compile(r"^(?:-|\S*=|\S*://|\S*@|/)")
+
+
+def process_name(name):
+    words = clean_text(name, 200).split()
+    for index, word in enumerate(words[1:], 1):
+        if PROCESS_ARGUMENT.match(word):
+            words = words[:index]
+            break
+    return " ".join(words)[:64]
+
+
 def parse_processes(raw, now):
     """The "Processes" AMP: the busiest processes by CPU and memory (program names only, never arguments)."""
     rows, checked, stale = amp_entries(raw, PROCESSES_AMP, now)
@@ -792,7 +818,7 @@ def parse_processes(raw, now):
     for row in rows:
         if row[0] != "proc" or len(row) != 9 or len(items) >= MAX_PROCESSES:
             continue
-        items.append({"pid": _int(row[1]), "name": clean_text(row[2], 64), "user": clean_text(row[3], 32),
+        items.append({"pid": _int(row[1]), "name": process_name(row[2]), "user": clean_text(row[3], 32),
                       "cpuPercent": number(row[4], maximum=100000), "memoryPercent": number(row[5], maximum=100),
                       "memoryBytes": number(row[6]), "threads": _int(row[7]) or None, "state": clean_text(row[8], 4)})
     return {"checkedAt": checked, "stale": stale, "total": total, "items": items}
@@ -876,7 +902,8 @@ def sanitize_glances(raw, now):
     facts = parse_facts(raw, now)
     metrics.update(facts.pop("metrics"))
     return {**facts, "metrics": metrics, "services": services, "servicesCheckedAt": checked, "servicesStale": stale,
-            "environments": environments, "environmentsCheckedAt": env_checked, "environmentsStale": env_stale, "capacity": capacity, "sampleIntervalSeconds": interval, "partial": bool(raw.get("_missingSources")), "missingSources": [name for name in raw.get("_missingSources", []) if name in PLUGIN_NAMES], "sourceMode": raw.get("_sourceMode", "all")}
+            "environments": environments, "environmentsFailed": [] if env_stale else failed_sources(env_rows),
+            "environmentsCheckedAt": env_checked, "environmentsStale": env_stale, "capacity": capacity, "sampleIntervalSeconds": interval, "partial": bool(raw.get("_missingSources")), "missingSources": [name for name in raw.get("_missingSources", []) if name in PLUGIN_NAMES], "sourceMode": raw.get("_sourceMode", "all")}
 
 
 class ClusterCollector:
@@ -931,6 +958,11 @@ class ClusterCollector:
                     # Counters restart at boot: a smaller value means the new count is all new.
                     sanitized["metrics"][delta_key] = round((after - before if after >= before else after) / scale, 3)
             sanitized["environments"] = with_kind(sanitized["environments"], config.get("runtime"))
+            failed = sanitized.pop("environmentsFailed", [])
+            if failed:
+                with self.lock:
+                    before = (self.samples.get(config["id"]) or {}).get("environments")
+                sanitized["environments"] = keep_failed(sanitized["environments"], before, failed)
             scope = config.get("power_scope") or config["name"] + " component power"
             sanitized["metrics"]["componentPowerLabel"] = sanitized["metrics"]["powerLabel"] = scope + " (not wall draw)"
             with self.lock:

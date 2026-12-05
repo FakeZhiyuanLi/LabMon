@@ -252,6 +252,32 @@ def conditions(rules, nodes, checks, devices, now):
     return found
 
 
+def unknown(nodes):
+    """Alert keys that cannot be judged this poll, as (prefix, exact keys).
+
+    A node that missed a poll, or whose service list is stale, has not shown that its disk, services or
+    sessions are fine: its alerts are carried as they are instead of being resolved and fired again.
+    "Not reporting" and "host key changed" are still judged, because they are about the missing reading.
+    """
+    prefixes, keep = [], set()
+    for node in nodes:
+        ident = node["id"]
+        if node.get("status") != "online":
+            prefixes.append(f"node:{ident}:")
+            keep |= {f"node:{ident}:down", f"node:{ident}:hostkey"}
+            continue
+        if node.get("servicesStale"):
+            prefixes.append(f"node:{ident}:service:")
+        else:
+            prefixes += [f"node:{ident}:service:{s.get('name')}" for s in node.get("services") or [] if s.get("stale")]
+    return tuple(prefixes), frozenset(keep)
+
+
+def _held(key, held):
+    prefixes, keep = held
+    return key not in keep and any(key == p or (p.endswith(":") and key.startswith(p)) for p in prefixes)
+
+
 # ---- notifications -----------------------------------------------------------
 
 def _post(url, body, headers):
@@ -352,8 +378,9 @@ class AlertStore:
                 CREATE INDEX IF NOT EXISTS alerts_resolved_idx ON alerts(resolved_at);
             """)
 
-    def evaluate(self, found, now, repeat_hours=0, keep_days=30):
-        """Advance every alert one step; returns the events to announce."""
+    def evaluate(self, found, now, repeat_hours=0, keep_days=30, held=((), frozenset())):
+        """Advance every alert one step; returns the events to announce. Keys in ``held`` (see unknown())
+        could not be judged this poll and keep their state."""
         events = []
         with self.tracker.connection(True) as db:
             rows = {r[0]: r for r in db.execute("SELECT key, severity, text, first_seen, fired_at, resolved_at, last_notified FROM alerts")}
@@ -373,7 +400,7 @@ class AlertStore:
                     db.execute("UPDATE alerts SET last_notified=? WHERE key=?", (now, key))
                     events.append({"status": "firing", "severity": condition["severity"], "text": condition["text"] + " (still)", "key": key, "at": _iso(now)})
             for key, row in rows.items():
-                if key in found or row[5] is not None:
+                if key in found or row[5] is not None or _held(key, held):
                     continue
                 if row[4] is None:
                     db.execute("DELETE FROM alerts WHERE key=?", (key,))  # cleared before it fired
@@ -407,7 +434,8 @@ class AlertEngine:
         now = time.time() if now is None else now
         if not self.config.enabled:
             return []
-        events = self.store.evaluate(conditions(self.config.rules, nodes, checks, devices, now), now, self.config.repeat_hours)
+        events = self.store.evaluate(conditions(self.config.rules, nodes, checks, devices, now), now, self.config.repeat_hours,
+                                     held=unknown(nodes))
         for event in events:
             self.notifier.notify({**event, "hub": self.hub})
         return events

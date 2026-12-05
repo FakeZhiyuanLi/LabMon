@@ -35,8 +35,23 @@ def clean(value, limit=64):
 
 def program(name):
     """The program's name only. Servers often rewrite it to show status ("postgres: user db 10.0.0.5 idle",
-    "sshd-session: alice [priv]"); everything after the first ": " is dropped."""
-    return name.split(": ", 1)[0].strip()
+    "sshd-session: alice [priv]"); everything after the first ": " is dropped, and so are any arguments."""
+    return without_arguments(name.split(": ", 1)[0].strip())
+
+# A program that rewrites its title (setproctitle, Node's process.title, Chromium, nginx, sshd) puts its whole command
+# line in argv[0]: "nginx -g daemon on;", "sync.py --token=...". Everything from the first word that looks like an
+# argument is dropped: an option (-x, --x), anything with "=", a URL or user@host, or a path. Plain words stay, so
+# macOS names such as "Brave Browser Helper (Renderer)" are kept whole.
+ARGUMENT = re.compile(r"^(?:-|\S*=|\S*://|\S*@|/)")
+
+
+def without_arguments(name):
+    words = str(name).split()
+    for index, word in enumerate(words[1:], 1):
+        if ARGUMENT.match(word):
+            return " ".join(words[:index])
+    return " ".join(words)
+
 
 
 def _users():
@@ -68,6 +83,10 @@ def _linux_snapshot(proc):
             threads, rss = int(fields[17]), int(fields[21])
             uid = entry.stat().st_uid
             argv0 = (entry / "cmdline").read_bytes().split(b"\0", 1)[0].decode("utf-8", "replace")
+            # A rewritten title holds the whole command line in argv[0]: keep only its first word, unless that
+            # is a real path with a space in it.
+            if " " in argv0 and not os.path.exists(argv0):
+                argv0 = argv0.split(": ", 1)[0].split(None, 1)[0].rstrip(":")
             # The program, not its arguments: the base name of argv[0], or the kernel's name for kernel threads.
             name = os.path.basename(argv0) if argv0 and not argv0.startswith("-") else comm
             found[int(entry.name)] = (ticks, name or comm, uid, rss, threads, fields[0])

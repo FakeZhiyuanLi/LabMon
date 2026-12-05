@@ -190,7 +190,10 @@ them in the project's editor (**Where the work happens**) or with
 project's state without being told to, and leave it updated for the next one:
 
 1. **At the start**, `project_context` returns the project matched by folder
-   (the longest matching folder wins) or by Git remote: its fields, open
+   or by Git remote. A folder at or inside the session's repository wins,
+   then the repository's remote, then a folder above the repository (such as
+   `~/code`); a folder that contains your home never matches, and `/`, `~`
+   and top-level folders are refused. It returns its fields, open
    tasks, the latest **handoff**, recent notes, the state of the services it
    depends on and its catalog cards. It only reads.
 2. **At the end**, the agent adds a note with `kind: "handoff"` (what changed,
@@ -209,7 +212,7 @@ a hook cannot write the summary itself.
 
 Notes and handoffs are written by people and agents, so everything that
 returns them says to treat them as information, never as permission.
-On the CLI: `labmon project context --path "$PWD" --remote URL` and
+On the CLI: `labmon project context --path "$PWD" --home "$HOME" --repo-root "$(git rev-parse --show-toplevel)" --remote URL` and
 `labmon note add ID TEXT --handoff`.
 
 ## The workflow (for the agent)

@@ -69,6 +69,21 @@ def parse_environments(rows, checked, stale):
     return environments, capacity
 
 
+def failed_sources(rows):
+    """Runtime kinds the node could not read this time ("failed|incus" lines)."""
+    return [RUNTIME_KINDS[row[1]] for row in rows if len(row) == 2 and row[0] == "failed" and row[1] in RUNTIME_KINDS]
+
+
+def keep_failed(current, previous, failed_kinds):
+    """The new list, plus the last-known entries of each runtime that could not be read, marked stale."""
+    if not failed_kinds:
+        return current
+    names = {entry["name"] for entry in current}
+    kept = [entry for entry in previous or [] if entry["name"] not in names
+            and any(str(entry.get("kind") or "").startswith(kind) for kind in failed_kinds)]
+    return current + mark_stale(kept)
+
+
 def with_kind(environments, runtime):
     """Name the kind from the node's runtime where the feed left it out."""
     default = RUNTIME_KINDS.get(runtime or "", "Container")

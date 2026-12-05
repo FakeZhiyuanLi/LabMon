@@ -37,6 +37,24 @@ Dashboard:
   warnings and Needs-attention items, alerts, chart widgets, the trends and
   named nodes in a total's breakdown, and monitored devices on the Tailnet
   page now open the matching chart, service history, task or node.
+- **Fixes from a full review (2026-12-04).**
+  - Process names never carry arguments: a program that rewrites its title
+    (sshd, nginx, setproctitle, Chromium) showed its command line. The reader
+    keeps only the program, and the hub drops arguments again for older readers.
+  - A missed poll no longer resolves a node's alerts and fires them again:
+    while a node is not reporting, or its service list is stale, its alerts
+    keep their state.
+  - Docker that cannot be reached shows containers as unavailable, not
+    missing (no more failed-service alerts for each one), and an Incus, Podman
+    or Docker that fails keeps its last-known containers and VMs, marked
+    stale, instead of dropping them.
+  - Shared context: the latest handoff and notes no longer drop out after a
+    busy session (project_context and project pages fetch them apart); `/`, `~`
+    and top-level folders are refused as workspaces, a folder containing your
+    home never matches, and a folder above the repository ranks below its
+    remote (`repo_root`); self-hosted remotes on short names, IPs and ports
+    match; credentials are stripped from remotes; the session hook puts its
+    instructions first and quotes every line written by people or agents.
 - **Shared context between agent sessions.** Projects list their
   workspaces (folders and Git repositories, optionally for one machine:
   `ms1:~/code/app`), set in the editor under "Where the work happens". The new

@@ -124,7 +124,7 @@ COMMANDS = {
     "task update": (ops.task_update, lambda a: (a.id, read_json(a.json))),
     "task delete": (ops.task_delete, lambda a: (a.id,)),
     "note add": (ops.note_add, lambda a: (a.project, a.text, "handoff" if a.handoff else "note")),
-    "project context": (ops.project_context, lambda a: (a.project or "", a.path, a.remote, a.home, a.host, a.notes)),
+    "project context": (ops.project_context, lambda a: (a.project or "", a.path, a.remote, a.home, a.host, a.notes, a.repo_root)),
     "catalog list": (ops.catalog_list, lambda a: (a.query, a.kind, a.node, a.tag)),
     "catalog show": (ops.catalog_get, lambda a: (a.service,)),
     "catalog publish": (ops.catalog_publish, lambda a: (read_json(a.card), a.note)),
@@ -196,7 +196,7 @@ def build_parser():
         if group == "project":
             context = sub_group.add_parser("context", help="a project's shared context, by id or name, or by folder and Git remote")
             context.add_argument("project", nargs="?", help="project id or exact name")
-            for flag in ("path", "remote", "home", "host"):
+            for flag in ("path", "remote", "home", "host", "repo-root"):
                 context.add_argument("--" + flag, default="")
             context.add_argument("--notes", type=int, default=6)
     catalog = _group(sub, "catalog", "the service catalog")

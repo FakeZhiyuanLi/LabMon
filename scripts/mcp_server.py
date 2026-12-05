@@ -131,7 +131,8 @@ TOOLS = [
            "remote": {"type": "string", "maxLength": 1000, "description": "Its Git remote URL (git config --get remote.origin.url)"},
            "home": {"type": "string", "maxLength": 1000, "description": "Your home directory, to match ~/ workspaces"},
            "host": {"type": "string", "maxLength": 300, "description": "Names of this machine, comma-separated, for machine-specific workspaces"},
-           "notes": {"type": "integer", "minimum": 1, "maximum": 30, "description": "How many recent notes to include (default 6)"}}),
+           "notes": {"type": "integer", "minimum": 1, "maximum": 30, "description": "How many recent notes to include (default 6)"},
+           "repo_root": {"type": "string", "maxLength": 1000, "description": "Top folder of your Git repository (git rev-parse --show-toplevel), so a folder above it ranks below its remote"}}),
     _tool("project_add", "Add a project", "Create a project. Fields: name (required), node, status, priority, description, owner, "
           "dueDate (YYYY-MM-DD), progress, nextAction, links [{label, url}], workspaces (folders and Git remotes where its "
           "work happens, e.g. [\"github.com/owner/repo\", \"ms1:~/code/app\"]).", ops.project_add, {"fields": FIELDS}, ["fields"], WRITE),

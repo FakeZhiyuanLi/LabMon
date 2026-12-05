@@ -155,7 +155,8 @@ def readers(config_path):
         document = json.loads(Path(config_path).expanduser().read_text(encoding="utf-8"))
         if isinstance(document, dict) and document.get("environments"):
             config = read_environments.parse_config(document)
-            results.append(amp("Projects", read_environments.render(config, read_environments.collect(config))))
+            rows, failed = read_environments.gather(config)
+            results.append(amp("Projects", read_environments.render(config, rows, failed=failed)))
     except FileNotFoundError:
         pass
     except Exception as error:
