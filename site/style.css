@@ -82,6 +82,8 @@ main { max-width: 1080px; margin: 0 auto; padding: 0 20px; }
 .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 22px 24px; }
 .card h3 { font-size: 17px; margin-bottom: 8px; }
 .card p { margin: 0; color: var(--text-2); }
+/* In three columns (the desktop layout), a last card alone on its row spans it. */
+.grid > .card:last-child:nth-child(3n+1) { grid-column: 1 / -1; }
 
 .split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 40px; align-items: center; }
 .split h2 { font-size: clamp(26px, 3.4vw, 36px); font-weight: 700; margin-bottom: 16px; }
