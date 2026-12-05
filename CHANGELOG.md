@@ -57,6 +57,9 @@ Dashboard:
   dashboard's console style; the top row is stat tiles like Home's. The hook
   sends those numbers, read from the end of the agent's transcript, and a tool
   count at most every 15 seconds while it works.
+  Each hook call costs the agent about 35 ms (it was 70 to 140 ms): only light
+  modules load up front, and Git, the transcript and the report run in the
+  background process.
 - **Nodes after day one.**
   - `node_enroll.py update-bundle <id>` builds a bundle that brings a
     registered node's collector up to date, and `prepare_node.py update` on

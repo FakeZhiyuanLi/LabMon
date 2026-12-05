@@ -271,6 +271,27 @@ class HookTests(unittest.TestCase):
              mock.patch.dict(os.environ, {"LABMON_HOST_NAMES": "ms1"}):
             return hook.main(["--tool", "codex", "--url", url, "--foreground"])
 
+    def test_the_quick_path_stays_light(self):
+        # Runs on every tool call: loading the module must not pull in the web client, argparse or subprocess.
+        script = ("import importlib.util, sys; spec = importlib.util.spec_from_file_location('h', sys.argv[1]); "
+                  "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); "
+                  "print(sorted(x for x in ('urllib.request', 'argparse', 'subprocess', 'socket') if x in sys.modules))")
+        import subprocess
+        out = subprocess.run([sys.executable, "-c", script, str(ROOT / "integrations" / "hooks" / "labmon_agent_state.py")],
+                             capture_output=True, text=True, check=True)
+        self.assertEqual(out.stdout.strip(), "[]")
+        self.assertEqual(hook.parse_args(["--tool", "codex", "--url=http://h/mcp", "--foreground"]),
+                         {"tool": "codex", "url": "http://h/mcp", "foreground": True})
+        self.assertEqual(hook.parse_args(["--tool", "gpt"])["tool"], "other")
+
+    def test_a_finished_turn_without_its_message_reads_the_transcript(self):
+        url, seen = self.serve()
+        with tempfile.TemporaryDirectory() as temp:
+            transcript = Path(temp) / "t.jsonl"
+            transcript.write_text("\n" + json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "All tests pass."}]}}) + "\n")
+            self.run_hook(url, {"hook_event_name": "Stop", "session_id": "s9", "transcript_path": str(transcript), "cwd": temp}, Path(temp) / "cache")
+        self.assertEqual(seen[0]["params"]["arguments"]["detail"], "All tests pass.")
+
     def test_the_hook_sends_state_changes_only_without_credentials(self):
         url, seen = self.serve()
         with tempfile.TemporaryDirectory() as temp:

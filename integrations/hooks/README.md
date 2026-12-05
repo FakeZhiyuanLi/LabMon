@@ -72,7 +72,9 @@ model and effort, Git branch and number of changed files, context size (and
 window, for Codex), tokens used, tool calls and the last tool's name. It never
 sends the conversation. Tool calls are counted locally and sent at most every
 15 seconds while the agent works, and every report goes out from a background
-process, so the agent never waits for the hub. The hub adds turns, a running
+process, so the agent never waits for the hub. A hook call costs the agent
+about 35 ms, essentially Python's start-up: Git, the transcript and the web
+client are only touched in the background process. The hub adds turns, a running
 clock for the current turn, the last turn's length and an hour-long activity
 strip.
 

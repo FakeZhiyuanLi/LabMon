@@ -24,31 +24,34 @@ name is shown on the page (for example ms1 instead of the macOS computer name). 
 """
 from __future__ import annotations
 
-import argparse
+# Only light modules here: this runs on every tool call, so the quick path must start fast. Everything
+# else (Git, the transcript, the web client) is imported in the background process that reports.
 import json
 import os
-from pathlib import Path
-import re
-import socket
-import subprocess
 import sys
 import time
-import urllib.request
 
-CACHE = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "labmon-agent-state"
+CACHE = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache"), "labmon-agent-state")
 TIMEOUT_SECONDS = 5
 HEARTBEAT_SECONDS = 15  # while working, tool counts reach the hub at most this often
 TAIL_BYTES = 400_000
-SAFE = re.compile(r"[^A-Za-z0-9._:@-]")
+SAFE_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._:@-")
+
+
+def safe_id(value):
+    return "".join(c if c in SAFE_CHARS else "-" for c in str(value or ""))[:128]
 
 
 def host_names():
+    import re
+    import socket
     names = [n.strip() for n in os.environ.get("LABMON_HOST_NAMES", "").split(",") if n.strip()]
     names.append(socket.gethostname().split(".")[0])
     return [re.sub(r"[^A-Za-z0-9._-]", "-", n)[:64] for n in dict.fromkeys(names)]
 
 
 def first_line(text, limit=200):
+    import re
     for line in str(text or "").splitlines():
         line = re.sub(r"^[#>*\-\s`]+", "", line).replace("**", "").replace("`", "").strip()
         if line:
@@ -151,13 +154,17 @@ def classify(event):
             return ("question", first_line(message))
         return None  # "waiting for your input" comes after Stop, which already said finished
     if name == "Stop":
-        return None if event.get("stop_hook_active") else ("stop", last_message(event))
+        if event.get("stop_hook_active"):
+            return None
+        given = event.get("last_assistant_message")
+        return ("stop", first_line(given) if isinstance(given, str) else "")  # else read from the transcript, in the background
     if name == "SessionEnd":
         return ("session_end", "")
     return None
 
 
 def git(folder, *args):
+    import subprocess
     try:
         out = subprocess.run(["git", "-C", folder, *args], capture_output=True, text=True, timeout=2)
         return out.stdout.strip() if out.returncode == 0 else ""
@@ -166,6 +173,7 @@ def git(folder, *args):
 
 
 def send(url, arguments):
+    import urllib.request
     body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                        "params": {"name": "agent_report", "arguments": arguments}}).encode()
     request = urllib.request.Request(url, data=body, method="POST", headers={
@@ -174,51 +182,34 @@ def send(url, arguments):
         response.read(65536)
 
 
-def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--tool", choices=("claude", "codex", "other"), default="claude")
-    parser.add_argument("--url", default=os.environ.get("LABMON_MCP_URL", ""))
-    parser.add_argument("--foreground", action="store_true", help="send before exiting (for trying it)")
-    args = parser.parse_args(argv)
-    try:
-        raw = sys.stdin.read() if not sys.stdin.isatty() else ""
-        event = json.loads(raw) if raw.strip() else {}
-    except (ValueError, OSError):
-        return 0
-    session = SAFE.sub("-", str(event.get("session_id") or ""))[:128]
-    found = classify(event) if isinstance(event, dict) else None
-    if not args.url or not session or not found:
-        return 0
-    kind, detail = found
-    state = {"session_start": "idle", "prompt": "working", "tool": "working", "permission": "needs-you",
-             "question": "needs-you", "stop": "finished", "session_end": "ended"}[kind]
-    cache = CACHE / f"{args.tool}-{session}"
-    try:
-        memory = json.loads(cache.read_text())
-        memory = memory if isinstance(memory, dict) else {}
-    except (OSError, ValueError):
-        memory = {}
-    now = time.time()
-    if kind == "tool":
-        memory["tools"] = int(memory.get("tools") or 0) + 1
-        if event.get("tool_name"):
-            memory["lastTool"] = str(event["tool_name"])[:64]
-    quiet = kind == "tool" and memory.get("state") == "working" and now - float(memory.get("sent") or 0) < HEARTBEAT_SECONDS
-    memory["state"] = state
-    if not quiet:
-        memory["sent"] = now
-    try:
-        CACHE.mkdir(parents=True, exist_ok=True, mode=0o700)
-        if kind == "session_end":
-            cache.unlink(missing_ok=True)
-        else:
-            cache.write_text(json.dumps(memory))
-    except OSError:
-        pass
-    if quiet:
-        return 0  # counted; the next heartbeat carries it
+def parse_args(argv):
+    """--tool, --url and --foreground, without argparse: it costs time on every tool call."""
+    args = {"tool": "claude", "url": os.environ.get("LABMON_MCP_URL", ""), "foreground": False}
+    items = list(argv)
+    if any(a in ("-h", "--help") for a in items):
+        print(__doc__)
+        raise SystemExit(0)
+    while items:
+        item = items.pop(0)
+        if item == "--foreground":
+            args["foreground"] = True
+        elif item in ("--tool", "--url") and items:
+            args[item[2:]] = items.pop(0)
+        elif item.startswith(("--tool=", "--url=")):
+            key, _, value = item[2:].partition("=")
+            args[key] = value
+    if args["tool"] not in ("claude", "codex", "other"):
+        args["tool"] = "other"
+    return args
+
+
+def build(args, event, kind, detail, session, memory):
+    """The agent_report arguments: Git, the transcript's numbers and the project hints. Runs in the background."""
+    import re
     names = host_names()
-    arguments = {"event": kind, "tool": args.tool, "host": names[0], "session": session, "detail": detail}
+    if kind == "stop" and not detail:
+        detail = last_message(event)
+    arguments = {"event": kind, "tool": args["tool"], "host": names[0], "session": session, "detail": detail}
     stats = transcript_stats(event.get("transcript_path"))
     if event.get("model") and isinstance(event.get("model"), str):
         stats.setdefault("model", event["model"])
@@ -239,10 +230,65 @@ def main(argv=None):
                 arguments["remote"] = re.sub(r"^([a-z][a-z0-9+.-]*://)[^@/]+@", r"\1", remote, flags=re.I)
     if stats:
         arguments["stats"] = {k: v for k, v in stats.items() if v not in (None, "")}
-    if not args.foreground and hasattr(os, "fork"):
+    return arguments
+
+
+def report(args, event, kind, detail, session, memory):
+    try:
+        send(args["url"], build(args, event, kind, detail, session, memory))
+    except Exception as error:  # noqa: BLE001 - never disturb the agent
+        if args["foreground"]:
+            print(f"labmon_agent_state: {error}", file=sys.stderr)
+
+
+def main(argv=None):
+    args = parse_args(sys.argv[1:] if argv is None else argv)
+    try:
+        raw = sys.stdin.read() if not sys.stdin.isatty() else ""
+        event = json.loads(raw) if raw.strip() else {}
+    except (ValueError, OSError):
+        return 0
+    if not isinstance(event, dict):
+        return 0
+    session = safe_id(event.get("session_id"))
+    found = classify(event)
+    if not args["url"] or not session or not found:
+        return 0
+    kind, detail = found
+    state = {"session_start": "idle", "prompt": "working", "tool": "working", "permission": "needs-you",
+             "question": "needs-you", "stop": "finished", "session_end": "ended"}[kind]
+    cache = os.path.join(CACHE, f"{args['tool']}-{session}")
+    try:
+        with open(cache, encoding="utf-8") as handle:
+            memory = json.load(handle)
+        memory = memory if isinstance(memory, dict) else {}
+    except (OSError, ValueError):
+        memory = {}
+    now = time.time()
+    if kind == "tool":
+        memory["tools"] = int(memory.get("tools") or 0) + 1
+        if event.get("tool_name"):
+            memory["lastTool"] = str(event["tool_name"])[:64]
+    quiet = kind == "tool" and memory.get("state") == "working" and now - float(memory.get("sent") or 0) < HEARTBEAT_SECONDS
+    memory["state"] = state
+    if not quiet:
+        memory["sent"] = now
+    try:
+        os.makedirs(CACHE, mode=0o700, exist_ok=True)
+        if kind == "session_end":
+            if os.path.exists(cache):
+                os.unlink(cache)
+        else:
+            with open(cache, "w", encoding="utf-8") as handle:
+                json.dump(memory, handle)
+    except OSError:
+        pass
+    if quiet:
+        return 0  # counted; the next heartbeat carries it
+    if not args["foreground"] and hasattr(os, "fork"):
         try:
             if os.fork() != 0:
-                return 0  # the agent goes on; the child reports
+                return 0  # the agent goes on; the child gathers the numbers and reports
             os.setsid()
             # Let go of the hook's pipes, so Claude Code or Codex does not wait for this process.
             devnull = os.open(os.devnull, os.O_RDWR)
@@ -251,16 +297,9 @@ def main(argv=None):
         except OSError:
             pass
         else:
-            try:
-                send(args.url, arguments)
-            except Exception:  # noqa: BLE001 - never disturb the agent
-                pass
+            report(args, event, kind, detail, session, memory)
             os._exit(0)
-    try:
-        send(args.url, arguments)
-    except Exception as error:  # noqa: BLE001
-        if args.foreground:
-            print(f"labmon_agent_state: {error}", file=sys.stderr)
+    report(args, event, kind, detail, session, memory)
     return 0
 
 
