@@ -1,7 +1,7 @@
 // Run with: node --test tests/js/
 import test from "node:test";
 import assert from "node:assert/strict";
-import { renderAgents, forHowLong, agentsNeedingYou, clock, tokens, modelName, shortPath } from "../../assets/js/agents.js";
+import { renderAgents, renderAgentPanel, stretchTip, forHowLong, agentsNeedingYou, clock, tokens, modelName, shortPath } from "../../assets/js/agents.js";
 import { attentionItems } from "../../assets/js/health.js";
 import { BUILTIN_PAGES } from "../../assets/js/dashboard.js";
 
@@ -80,4 +80,64 @@ test("the page offers its own update rate, kept per browser", async () => {
   const html = renderAgents(data, { refreshSeconds: 10, refreshChoices: AGENTS_REFRESH });
   assert.match(html, /<select id="agents-rate" data-agents-rate/);
   assert.match(html, /<option value="10" selected>10 s<\/option>/);
+});
+
+test("within a group the most recent change comes first", () => {
+  const finished = (name, since) => session({ session: name, state: "finished", detail: name, sinceSeconds: since });
+  const html = renderAgents({ projects: [], agents: { sessions: [finished("old", 2520), finished("new", 20), finished("mid", 840)], counts: { finished: 3 } } });
+  const at = (name) => html.indexOf(`data-agent-id="ms1:claude:${name}"`);
+  assert.ok(at("new") < at("mid") && at("mid") < at("old"));
+});
+
+test("each stretch of the hour strip carries what it was about, and each card opens its panel", () => {
+  const now = new Date(2026, 11, 5, 12, 0, 0);
+  const tip = stretchTip(["working", 900, 300, { turn: 3, tools: 18, toolNames: ["Bash", "Edit"] }], now);
+  assert.deepEqual(tip.split("\n").slice(0, 1), ["Working · turn 3"]);
+  assert.match(tip, /11:45.* – 11:55.* · 10 min/);
+  assert.match(tip, /18 tool calls: Bash, Edit/);
+  assert.match(stretchTip(["needs-you", 120, 0, { detail: "Allow Bash?" }], now), /Needs you\n.* – now · 2 min\nAllow Bash\?/);
+  const html = renderAgents({ projects: [], agents: { sessions: [session({ session: "x",
+    timeline: [["needs-you", 600, 0, { detail: 'Run "rm"?' }]] })], counts: { working: 1 } } }, { now });
+  assert.match(html, /data-agent-open="ms1:claude:x" tabindex="0"/);
+  assert.match(html, /data-agent-strip/);
+  assert.match(html, /data-tip="Needs you\n[^"]*\nRun &quot;rm&quot;\?"/, "the hover text is escaped");
+});
+
+test("the agent panel shows everything reported and the history, newest first", () => {
+  const now = new Date(2026, 11, 5, 12, 0, 0);
+  const id = "ms1:claude:b";
+  const detail = { session: data.agents.sessions[1], events: [
+    { state: "finished", at: "2026-12-05T11:50:00Z", secondsAgo: 600, seconds: 600, turn: 2, detail: "Tests pass." },
+    { state: "working", at: "2026-12-05T11:40:00Z", secondsAgo: 1200, seconds: 600, turn: 2, tools: 7, toolNames: ["shell"] },
+  ] };
+  const loading = renderAgentPanel(data, id, null, { now, loading: true });
+  assert.match(loading, /Loading…/);
+  const html = renderAgentPanel(data, id, detail, { now });
+  assert.match(html, /<h2 id="detail-title">LabMon<\/h2>/);
+  assert.match(html, /<strong>Said:<\/strong> Tests pass\./);
+  assert.match(html, /<dt>Context<\/dt><dd>118k tokens of 475k \(25%\)<\/dd>/);
+  assert.match(html, /<dt>Folder<\/dt><dd>\/Users\/me\/code\/labmon<\/dd>/);
+  assert.ok(html.indexOf("<strong>Finished</strong>") < html.indexOf("<strong>Working</strong>"));
+  assert.match(html, /<p>7 tool calls: shell<\/p>/);
+  assert.match(html, /History <span class="count">2<\/span>/);
+  assert.match(renderAgentPanel(data, "ms1:claude:nobody", null), /Agent not found/);
+});
+
+test("an agent whose turn ended while a background command runs shows under Working", () => {
+  const html = renderAgents({ projects: [], agents: { sessions: [session({ session: "bg", state: "background", sinceSeconds: 3120, turnSeconds: 3300,
+    detail: "Build 142 is underway.", stats: { backgroundTasks: 1 } })], counts: { background: 1 }, workingMachines: 1 } });
+  assert.match(html, /group-title">Working <span class="count">1/);
+  assert.match(html, /class="pill pill-info">.*Background/);
+  assert.match(html, /in the background 52 min/);
+  assert.match(html, /Waiting on<\/span> 1 background command; it picks up again when it finishes/);
+  assert.match(html, /on 1 machine, 1 in the background/);
+});
+
+test("the page offers a window and says when nothing happened within it", () => {
+  const choices = [[3600, "1 h"], [21600, "6 h"]];
+  const html = renderAgents({ projects: [], agents: { sessions: [], counts: {}, windowSeconds: 21600, timelineSeconds: 21600 } }, { windowSeconds: 21600, windowChoices: choices });
+  assert.match(html, /<select id="agents-window" data-agents-window[^>]*><option value="3600">1 h<\/option><option value="21600" selected>6 h<\/option>/);
+  assert.match(html, /No agents in the last 6 h/);
+  const strip = renderAgents({ projects: [], agents: { sessions: [session({})], counts: { working: 1 }, timelineSeconds: 21600 } });
+  assert.match(strip, /<span>6 h ago<\/span><span>now<\/span>/);
 });

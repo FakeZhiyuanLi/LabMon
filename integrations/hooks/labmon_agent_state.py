@@ -7,7 +7,13 @@ the hub's agent_report tool:
   session starts          -> idle        user sends a prompt     -> working
   a tool ran              -> working     permission prompt       -> needs you
   the agent asks a question -> needs you turn finished           -> finished
-  session ends            -> ended
+  session ends            -> ended       turn finished, but a background command still runs -> background
+
+A Claude Code turn can end while a command it started in the background still runs (and the agent
+picks up again when it finishes). At Stop the hook looks for those: Bash shells that are children of
+this session's Claude Code process. If there are any it reports background, then a background
+process watches them and reports finished once they have all exited, unless the agent did something
+new first.
 
 Only the state, one short line (the question, the permission asked for, or the first line of the
 agent's last message) and a few numbers are sent, never the conversation: the model, Git branch and
@@ -34,6 +40,10 @@ import time
 CACHE = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache"), "labmon-agent-state")
 TIMEOUT_SECONDS = 5
 HEARTBEAT_SECONDS = 15  # while working, tool counts reach the hub at most this often
+WATCH_SECONDS = 15      # how often a background command is looked at
+WATCH_GRACE_SECONDS = 20  # after the last one exits, time for the agent to pick up again before "finished"
+WATCH_LIMIT_SECONDS = 24 * 3600
+SHELL_MARK = "shell-snapshots"  # in the command line of every Bash shell Claude Code starts
 TAIL_BYTES = 400_000
 SAFE_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._:@-")
 
@@ -163,6 +173,71 @@ def classify(event):
     return None
 
 
+def find_background_shells(table, start):
+    """Bash tool shells under the agent process that ran this hook: ``table`` is (pid, ppid, command) rows, ``start`` the hook's parent."""
+    parent = {pid: ppid for pid, ppid, _ in table}
+    mine, pid = set(), start
+    while pid and pid not in mine and pid != 1:  # the hook's own ancestors, up to the agent and beyond
+        mine.add(pid)
+        pid = parent.get(pid)
+    return sorted(pid for pid, ppid, command in table if SHELL_MARK in command and ppid in mine and pid not in mine)
+
+
+def background_shells(start):
+    """Running Bash shells of this Claude Code session, at the end of a turn. Empty when ps is unavailable."""
+    import subprocess
+    try:
+        out = subprocess.run(["ps", "-axo", "pid=,ppid=,command="], capture_output=True, text=True, timeout=2).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    table = []
+    for line in out.splitlines():
+        parts = line.split(None, 2)
+        if len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit():
+            table.append((int(parts[0]), int(parts[1]), parts[2] if len(parts) > 2 else ""))
+    return find_background_shells(table, start)
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True  # it exists, owned by someone else
+    return True
+
+
+def watch(args, event, detail, session, memory, shells, cache, clock=time.time, sleep=time.sleep):
+    """After a background report: once the shells have exited and the agent did nothing new, report finished."""
+    began, mark = clock(), memory.get("sent")
+
+    def unchanged():
+        try:
+            with open(cache, encoding="utf-8") as handle:
+                now = json.load(handle)
+        except (OSError, ValueError):
+            return False
+        return isinstance(now, dict) and now.get("state") == "background" and now.get("sent") == mark
+
+    while any(alive(pid) for pid in shells):
+        if clock() - began > WATCH_LIMIT_SECONDS or not unchanged():
+            return False
+        sleep(WATCH_SECONDS)
+    sleep(WATCH_GRACE_SECONDS)
+    if not unchanged():
+        return False
+    memory.update(state="finished", sent=clock())
+    memory.pop("background", None)
+    try:
+        with open(cache, "w", encoding="utf-8") as handle:
+            json.dump(memory, handle)
+    except OSError:
+        pass
+    report(args, event, "stop", detail, session, memory)
+    return True
+
+
 def git(folder, *args):
     import subprocess
     try:
@@ -207,21 +282,23 @@ def build(args, event, kind, detail, session, memory):
     """The agent_report arguments: Git, the transcript's numbers and the project hints. Runs in the background."""
     import re
     names = host_names()
-    if kind == "stop" and not detail:
+    if kind in ("stop", "background") and not detail:
         detail = last_message(event)
     arguments = {"event": kind, "tool": args["tool"], "host": names[0], "session": session, "detail": detail}
     stats = transcript_stats(event.get("transcript_path"))
     if event.get("model") and isinstance(event.get("model"), str):
         stats.setdefault("model", event["model"])
     stats.update({k: memory[k] for k in ("tools", "lastTool") if memory.get(k) is not None})
+    if kind == "background":
+        stats["backgroundTasks"] = len(memory.get("background") or [])
     folder = event.get("cwd") or os.getcwd()
-    if kind in ("session_start", "prompt", "stop") and isinstance(folder, str):
+    if kind in ("session_start", "prompt", "stop", "background") and isinstance(folder, str):
         top = git(folder, "rev-parse", "--show-toplevel")
         if top:
             stats.setdefault("branch", git(top, "rev-parse", "--abbrev-ref", "HEAD"))
             changed = git(top, "status", "--porcelain", "--untracked-files=normal")
             stats["changedFiles"] = len([line for line in changed.splitlines() if line.strip()])
-        if kind != "stop":
+        if kind not in ("stop", "background"):
             remote = git(top or folder, "config", "--get", "remote.origin.url")
             arguments.update({"cwd": os.path.realpath(folder), "home": os.path.realpath(os.path.expanduser("~"))})
             if top:
@@ -255,8 +332,11 @@ def main(argv=None):
     if not args["url"] or not session or not found:
         return 0
     kind, detail = found
+    shells = background_shells(os.getppid()) if kind == "stop" and args["tool"] == "claude" else []
+    if shells:
+        kind = "background"
     state = {"session_start": "idle", "prompt": "working", "tool": "working", "permission": "needs-you",
-             "question": "needs-you", "stop": "finished", "session_end": "ended"}[kind]
+             "question": "needs-you", "stop": "finished", "background": "background", "session_end": "ended"}[kind]
     cache = os.path.join(CACHE, f"{args['tool']}-{session}")
     try:
         with open(cache, encoding="utf-8") as handle:
@@ -271,6 +351,10 @@ def main(argv=None):
             memory["lastTool"] = str(event["tool_name"])[:64]
     quiet = kind == "tool" and memory.get("state") == "working" and now - float(memory.get("sent") or 0) < HEARTBEAT_SECONDS
     memory["state"] = state
+    if shells:
+        memory["background"] = shells
+    else:
+        memory.pop("background", None)
     if not quiet:
         memory["sent"] = now
     try:
@@ -298,6 +382,8 @@ def main(argv=None):
             pass
         else:
             report(args, event, kind, detail, session, memory)
+            if shells:
+                watch(args, event, detail, session, memory, shells, cache)
             os._exit(0)
     report(args, event, kind, detail, session, memory)
     return 0

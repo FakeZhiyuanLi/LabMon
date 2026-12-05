@@ -72,9 +72,11 @@ and the change goes live only when you approve it.
   tools.
 - **Your coding agents at a glance.** The Agents page, with a wall view for a
   spare monitor, shows every Claude Code and Codex session on your machines:
-  which need you (a permission prompt or a question), which are working and
-  which finished, with the question or the last message, and a phone alert when
-  one has waited for you for a few minutes. The agents' own hooks report it.
+  which need you (a permission prompt or a question), which are working (or
+  waiting on a background command) and which finished, with the question or the
+  last message, a strip of what each did (hover it for details), a panel with
+  its history, and a phone alert when one has waited for you for a few minutes.
+  The agents' own hooks report it.
 - **Context that carries between agent sessions.** List a project's folders
   and repositories, and an agent that starts work there reads its state, open
   tasks and the last session's handoff, with a hook for Claude Code and Codex

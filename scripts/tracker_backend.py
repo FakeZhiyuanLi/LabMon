@@ -1257,7 +1257,7 @@ class TrackerApp:
             if path == "/api/activity":
                 return 200, {"activity": self.store.activity()}
             if path == "/api/agents":
-                return 200, self.agents.summary()
+                return 200, self.agents.summary(self.agents.window(query.get("window", [""])[0]))
             if path == "/api/dashboard":
                 return 200, self.dashboard_view(query)
             if path == "/api/dashboard/catalog":
@@ -1294,6 +1294,12 @@ class TrackerApp:
             found = re.fullmatch(r"/api/history/(service|environment)/([a-z][a-z0-9-]{0,62})/([^/]{1,200})", path)
             if found:
                 return 200, self.item_history(found[1], found[2], unquote(found[3]))
+            found = re.fullmatch(r"/api/agents/session/([^/]{1,300})", path)
+            if found:
+                try:
+                    return 200, self.agents.history(unquote(found[1]))
+                except AgentError as error:
+                    raise APIError(404, "not_found", str(error))
             found = re.fullmatch(r"/api/processes/([a-z][a-z0-9-]{0,62})", path)
             if found:
                 return 200, self.process_view(found[1])

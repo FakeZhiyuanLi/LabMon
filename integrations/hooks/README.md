@@ -84,7 +84,15 @@ strip.
 | UserPromptSubmit, PostToolUse | Working |
 | Notification (permission prompt), PermissionRequest, the AskUserQuestion tool | Needs you |
 | Stop | Finished (until the next prompt) |
+| Stop, while a command the agent started in the background still runs (Claude Code) | Background, then Finished once those commands exit, unless the agent picks up again first |
 | SessionEnd | Ended |
+
+Hovering a stretch of the strip shows what happened in it: the turn, when and
+for how long, the tool calls made and the tools seen, the question or the last
+message. Clicking a card opens a panel with everything the agent reported and
+its history of state changes. The page shows the agents heard from in the last
+1 h, 6 h (the default), 12 h, 24 h or 3 days, chosen on the page and saved in
+the browser.
 
 **Claude Code** (`~/.claude/settings.json`): run the same command on each of
 these events. Copy the script to `~/.local/share/labmon-agent/` first.

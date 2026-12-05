@@ -253,13 +253,17 @@ def seed(app, now):
         ("working", "claude", "media", "c09e44", "/home/demo/code/media-stack", "Media server", "", 2 * 60),
         ("idle", "claude", "vps", "d5512a", "/home/demo/code/site", "Personal website", "", 40 * 60),
         ("working", "codex", "pi", "e88f02", "/home/demo/code/zigbee", None, "", 26 * 60),
+        ("background", "claude", "gpu", "f31b7c", "/home/demo/code/llm-lab", "Local LLM experiments",
+         "The 8-bit evaluation is running in the background; I'll compare it with the baseline when it ends.", 18 * 60),
     ]
-    event = {"needs-you": "permission", "finished": "stop", "working": "prompt", "idle": "session_start"}
+    event = {"needs-you": "permission", "finished": "stop", "working": "prompt", "idle": "session_start", "background": "background"}
     stats = {
         "a1f3c9": {"model": "claude-opus-5-5", "effort": "high", "branch": "quantize-8bit", "changedFiles": 4, "contextTokens": 142000, "tools": 61, "lastTool": "Bash"},
         "b72d10": {"model": "gpt-6.2-sol", "branch": "main", "contextTokens": 118000, "contextWindow": 475000, "tokensUsed": 2400000, "tools": 88, "lastTool": "apply_patch"},
         "c09e44": {"model": "claude-sonnet-5-5", "branch": "jellyfin-hw", "changedFiles": 2, "contextTokens": 63000, "tools": 23, "lastTool": "Edit"},
         "d5512a": {"model": "claude-haiku-5-5", "branch": "main", "contextTokens": 9000, "tools": 3, "lastTool": "Read"},
+        "f31b7c": {"model": "claude-opus-5-5", "effort": "medium", "branch": "eval-8bit", "contextTokens": 88000, "tools": 34, "lastTool": "Bash",
+                   "backgroundTasks": 1},
         "e88f02": {"model": "gpt-6.1-sol", "branch": "pairing", "contextTokens": 301000, "contextWindow": 475000, "tools": 140, "lastTool": "shell"},
     }
     # Each session's last hour as (state, minutes ago it began), oldest first.
@@ -269,8 +273,15 @@ def seed(app, now):
         "c09e44": [("finished", 75), ("working", 2)],
         "d5512a": [("working", 64), ("finished", 47), ("idle", 40)],
         "e88f02": [("working", 50), ("needs-you", 35), ("working", 33)],
+        "f31b7c": [("working", 29), ("background", 18)],
     }
-    turns = {"a1f3c9": (6, 31 * 60), "b72d10": (9, 39 * 60), "c09e44": (3, 2 * 60), "d5512a": (2, None), "e88f02": (14, 33 * 60)}
+    DEMO_TOOLS = {"a1f3c9": ["Bash", "Read", "Edit", "Grep"], "b72d10": ["shell", "apply_patch", "read_file"], "c09e44": ["Read", "Edit", "Bash"],
+                  "d5512a": ["Read", "Edit", "Write"], "e88f02": ["shell", "apply_patch", "update_plan"],
+                  "f31b7c": ["Read", "Edit", "Bash"]}
+    EARLIER = {("a1f3c9", 2): "Quantized the 7B model to 8 bits; perplexity rose 0.3.", ("b72d10", 1): "Allow shell: rclone ls offsite:photos?",
+               ("c09e44", 0): "Hardware transcoding is on; the test file plays at 4x.", ("d5512a", 1): "Updated the about page and the RSS feed.",
+               ("e88f02", 1): "Allow shell: zigbee2mqtt restart?"}
+    turns = {"a1f3c9": (6, 31 * 60), "b72d10": (9, 39 * 60), "c09e44": (3, 2 * 60), "d5512a": (2, None), "e88f02": (14, 33 * 60), "f31b7c": (1, 29 * 60)}
     for state, tool, host, session, cwd, project, detail, age in agents:
         ident = f"{host}:{tool}:{session}"
         app.agents.report(event[state], tool=tool, host=host, session=session, cwd=cwd, project_id=projects.get(project), detail=detail,
@@ -281,7 +292,15 @@ def seed(app, now):
                        (now - age, now - (age if state != "working" else 40), now - 80 * 60, count,
                         now - turn_age if turn_age else None, 14 * 60 + 5, ident))
             db.execute("DELETE FROM agent_events WHERE session_id=?", (ident,))
-            db.executemany("INSERT INTO agent_events VALUES (?,?,?)", [(ident, s, now - m * 60) for s, m in history[session]])
+            marks, turn, tools = [], max(1, count - 3), max(0, stats[session]["tools"] - 30)
+            for index, (s, m) in enumerate(history[session]):
+                turn += s == "working" and index > 0 and history[session][index - 1][0] != "needs-you"
+                names = DEMO_TOOLS[session][: 2 + index % 3] if s == "working" else None
+                said = detail if index + 1 == len(history[session]) else EARLIER.get((session, index))
+                marks.append((ident, s, now - m * 60, said if s in ("needs-you", "finished") else None, turn if s != "idle" else None,
+                              tools, json.dumps(names) if names else None))
+                tools += 9 if s == "working" else 0
+            db.executemany("INSERT INTO agent_events (session_id, state, at, detail, turn, tools, tool_names) VALUES (?,?,?,?,?,?,?)", marks)
     # History: a day at poll resolution and 30 days of hourly averages, so every chart range has data.
     with store.connection(True) as db:
         for node in NODES:

@@ -11,11 +11,11 @@ import { renderNodes, selectedNodeId } from "./nodes.js";
 import { renderProjectList, renderProjectDetail, renderProjectPanel, defaultProjectFilters } from "./projects.js";
 import { renderTasks, defaultTaskFilters } from "./tasks.js";
 import { renderActivity, defaultActivityFilters, expandedNotes } from "./activity.js";
-import { renderAgents, agentsNeedingYou } from "./agents.js";
+import { renderAgents, renderAgentPanel, agentsNeedingYou } from "./agents.js";
 import { renderServices, defaultServiceFilters, failedServiceCount } from "./services.js";
 import { renderTailnet } from "./tailnet.js";
 import { renderCatalog, renderCatalogCard, defaultCatalogFilters } from "./catalog.js";
-import { loadPrefs, prefs, updatePrefs, resetPrefs, applyPrefs, settingsHTML, nextSort, AGENTS_REFRESH } from "./prefs.js";
+import { loadPrefs, prefs, updatePrefs, resetPrefs, applyPrefs, settingsHTML, nextSort, AGENTS_REFRESH, AGENTS_WINDOW } from "./prefs.js";
 import { loadEditor, newEditor, clearEditor, saveEditor, renderLayoutEditor, layoutClick, layoutInput, localProblems } from "./layout.js";
 import { shortcutHandler, helpHTML } from "./shortcuts.js";
 import { renderSettings, settingsInput, cloneValues } from "./settings.js";
@@ -54,6 +54,8 @@ const state = {
   breakdownPending: false, // a side panel update held back while a chart in it is read
   detailBack: null, // the breakdown or project to return to from a service's history
   project: null, // the project open in the side panel
+  agent: null, // the coding agent open in the side panel, and its history once loaded
+  agentDetail: null,
   pointerDown: false,
   pendingRender: false,
   lastHTML: "",
@@ -94,7 +96,9 @@ function viewHTML() {
   if (route.view === "tasks") return renderTasks(data, filters.tasks);
   if (route.view === "activity") return renderActivity(data, filters.activity);
   if (route.view === "agents") {
-    return renderAgents(data, { wall: route.id === "wall", refreshSeconds: prefs().agentsRefreshSeconds, refreshChoices: AGENTS_REFRESH });
+    if (!windowedAgents()) queueMicrotask(loadAgents); // the overview carries the default window; fetch the chosen one
+    return renderAgents(withAgents(data), { wall: route.id === "wall", refreshSeconds: prefs().agentsRefreshSeconds, refreshChoices: AGENTS_REFRESH,
+      windowSeconds: prefs().agentsWindowSeconds, windowChoices: AGENTS_WINDOW });
   }
   if (route.view === "tailnet") return renderTailnet(data);
   if (route.view === "settings") return renderSettings(state.settings, route.id || "");
@@ -140,6 +144,8 @@ function render() {
   state.pendingRender = false;
   renderChrome();
   renderProjectBody();
+  renderAgentBody();
+  refreshAgentTip();
 }
 
 function renderNav() {
@@ -499,6 +505,7 @@ async function openDetail(key) {
   state.breakdown = null;
   state.metric = null;
   state.project = null;
+  state.agent = null;
   forgetDrawerHover();
   $("#detail").classList.remove("drawer-wide");
   $("#detail-kind").textContent = "History";
@@ -568,6 +575,7 @@ function openTotal(kind, nodeIds = null) {
   state.breakdown = { kind, nodeIds, processes: new Map() };
   state.metric = null;
   state.project = null;
+  state.agent = null;
   state.detailBack = null;
   forgetDrawerHover();
   $("#detail").classList.remove("drawer-wide");
@@ -595,6 +603,7 @@ function renderProjectBody() {
 }
 function openProject(id) {
   if (!(state.data?.projects || []).some((p) => p.id === id)) return;
+  state.agent = null;
   state.breakdown = null;
   state.metric = null;
   state.detailBack = null;
@@ -609,6 +618,119 @@ function openProject(id) {
   renderProjectBody();
   $("#detail-body").scrollTop = 0;
 }
+
+// One coding agent (agents.js): what its hooks reported and its history, kept live while open.
+let agentHTML = "";
+function renderAgentBody() {
+  if (!state.agent || !state.data || !$("#detail").open) return;
+  const html = renderAgentPanel(withAgents(state.data), state.agent, state.agentDetail, { loading: !state.agentDetail });
+  if (html === agentHTML) return;
+  const body = $("#detail-body");
+  const top = body.scrollTop;
+  body.innerHTML = html;
+  body.scrollTop = top;
+  agentHTML = html;
+}
+async function loadAgentDetail() {
+  const id = state.agent;
+  if (!id) return;
+  try {
+    const detail = await api.agentSession(id);
+    if (state.agent === id) {
+      state.agentDetail = detail;
+      renderAgentBody();
+    }
+  } catch {
+    // an agent that ended long ago: the panel shows what the page has
+  }
+}
+function openAgent(id) {
+  if (!((withAgents(state.data || {}).agents || {}).sessions || []).some((s) => s.id === id)) return;
+  state.breakdown = null;
+  state.metric = null;
+  state.project = null;
+  state.detailBack = null;
+  state.agent = id;
+  state.agentDetail = null;
+  agentHTML = "";
+  hideAgentTip();
+  forgetDrawerHover();
+  ++detailRequest;
+  $("#detail").classList.remove("drawer-wide");
+  $("#detail-kind").textContent = "Agent";
+  const dialog = $("#detail");
+  if (!dialog.open) dialog.showModal();
+  renderAgentBody();
+  $("#detail-body").scrollTop = 0;
+  loadAgentDetail();
+}
+
+// The hover card of an agent's hour strip: whichever stretch is under the pointer (or nearest, for thin ones).
+let agentTipAt = null;
+function agentTip() {
+  let tip = document.getElementById("agent-tip");
+  if (!tip) {
+    tip = document.createElement("div");
+    tip.id = "agent-tip";
+    tip.className = "agent-tip";
+    tip.setAttribute("role", "tooltip");
+    // A popover sits in the top layer, so the card shows over the side panel too.
+    if (tip.showPopover) tip.popover = "manual";
+    tip.hidden = true;
+    document.body.append(tip);
+  }
+  return tip;
+}
+function setTipShown(tip, shown) {
+  if (tip.hidden === !shown) return;
+  tip.hidden = !shown;
+  if (!tip.showPopover) return;
+  if (shown) tip.showPopover();
+  else if (tip.matches(":popover-open")) tip.hidePopover();
+}
+function hideAgentTip() {
+  agentTipAt = null;
+  const tip = document.getElementById("agent-tip");
+  if (tip) setTipShown(tip, false);
+}
+function showAgentTip(x, y) {
+  const under = document.elementFromPoint(x, y);
+  const area = under?.closest?.("[data-agent-strip]");
+  if (!area) return hideAgentTip();
+  agentTipAt = { x, y };
+  let best = null, gap = 7;
+  for (const seg of area.querySelectorAll(".seg[data-tip]")) {
+    const r = seg.getBoundingClientRect();
+    const d = x < r.left ? r.left - x : x > r.right ? x - r.right : 0;
+    if (d < gap || (d === 0 && gap === 0)) [best, gap] = [seg, d];
+  }
+  const tip = agentTip();
+  if (!best) return setTipShown(tip, false);
+  const [first, ...rest] = best.dataset.tip.split("\n");
+  tip.replaceChildren(Object.assign(document.createElement("strong"), { textContent: first }),
+    ...rest.map((line) => Object.assign(document.createElement("span"), { textContent: line })));
+  tip.dataset.state = [...best.classList].find((c) => c.startsWith("seg-"))?.slice(4) || "";
+  setTipShown(tip, true);
+  const box = tip.getBoundingClientRect();
+  const top = area.getBoundingClientRect().top;
+  const left = Math.min(Math.max(8, x - box.width / 2), innerWidth - box.width - 8);
+  tip.style.left = `${left}px`;
+  tip.style.top = `${top - box.height - 8 < 8 ? area.getBoundingClientRect().bottom + 8 : top - box.height - 8}px`;
+}
+// After a refresh redraws the strip, the card follows the new data under the same pointer.
+function refreshAgentTip() {
+  if (agentTipAt) showAgentTip(agentTipAt.x, agentTipAt.y);
+}
+document.addEventListener("pointermove", (event) => {
+  if (event.pointerType === "touch") return;
+  if (event.target.closest?.("[data-agent-strip]")) showAgentTip(event.clientX, event.clientY);
+  else if (agentTipAt) hideAgentTip();
+});
+document.addEventListener("pointerdown", (event) => {
+  if (event.pointerType === "touch" && event.target.closest?.("[data-agent-strip]")) showAgentTip(event.clientX, event.clientY);
+  else if (agentTipAt && !event.target.closest?.("[data-agent-strip]")) hideAgentTip();
+});
+addEventListener("scroll", hideAgentTip, true);
 
 // One node's resource, expanded (metric.js): a large chart over a chosen range, kept live while open.
 let metricHTML = "";
@@ -660,6 +782,7 @@ function openMetric(kind, nodeId, range = null) {
   else if (!state.metric) state.detailBack = null;
   state.breakdown = null;
   state.project = null;
+  state.agent = null;
   const keep = state.metric && state.metric.node === nodeId ? state.metric.range : null;
   state.metric = { kind, node: nodeId, range: range || keep || (onNodePage(nodeId) ? state.range : "24h"), processes: null };
   metricHTML = "";
@@ -751,6 +874,13 @@ document.addEventListener("click", (event) => {
   if (event.target.closest("[data-total-back]") && state.detailBack) {
     if (state.detailBack.project) openProject(state.detailBack.project);
     else openTotal(state.detailBack.kind, state.detailBack.nodeIds);
+    return;
+  }
+  // An agent card opens its panel, unless the click was on one of its links or controls, or selected text.
+  const agentCard = event.target.closest("[data-agent-open]");
+  if (agentCard && !event.defaultPrevented && !event.target.closest("a, button, input, select, textarea, label, summary, [data-agent-strip]")
+      && !(event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) && !String(getSelection?.() || "").length) {
+    openAgent(agentCard.dataset.agentOpen);
     return;
   }
   // A project card opens its panel; its name is a real link, so a modified click still opens the page in a new tab.
@@ -865,6 +995,11 @@ $("#view").addEventListener("input", (event) => {
   if (event.target.tagName === "INPUT" && event.target.type !== "checkbox") onFilter(event);
 });
 $("#view").addEventListener("change", async (event) => {
+  if (event.target.matches?.("[data-agents-window]")) {
+    updatePrefs({ agentsWindowSeconds: Number(event.target.value) });
+    loadAgents();
+    return;
+  }
   if (event.target.matches?.("[data-agents-rate]")) {
     updatePrefs({ agentsRefreshSeconds: Number(event.target.value) });
     scheduleAgentsPoll();
@@ -933,8 +1068,9 @@ $("#refresh").addEventListener("click", () => refresh());
 function activateKey(event) {
   if (event.key !== "Enter" && event.key !== " ") return;
   const el = event.target;
-  if (!el.matches?.("[data-history], [data-metric]") || /^(A|BUTTON)$/.test(el.tagName)) return;
+  if (!el.matches?.("[data-history], [data-metric], [data-agent-open]") || /^(A|BUTTON)$/.test(el.tagName)) return;
   event.preventDefault();
+  if (el.dataset.agentOpen) return openAgent(el.dataset.agentOpen);
   if (el.dataset.metric) openMetric(el.dataset.metric, el.dataset.metricNode, el.dataset.metricRange || null);
   else openDetail(el.dataset.history);
 }
@@ -945,10 +1081,13 @@ $("#detail").addEventListener("close", () => {
   state.breakdown = null;
   state.metric = null;
   state.project = null;
+  state.agent = null;
   state.detailBack = null;
   breakdownHTML = "";
   metricHTML = "";
   projectHTML = "";
+  agentHTML = "";
+  state.agentDetail = null;
   forgetDrawerHover();
   $("#detail").classList.remove("drawer-wide");
   if (state.route.view === "nodes" && state.route.sub) {
@@ -986,15 +1125,24 @@ function schedulePoll() {
 // Paused refresh pauses it too.
 let agentsTimer = null;
 let agentsLoading = false;
+// The agents for the window chosen on the page (prefs.agentsWindowSeconds), kept apart from the overview's default.
+function windowedAgents() {
+  return state.agentsWindow && state.agentsWindow.seconds === prefs().agentsWindowSeconds ? state.agentsWindow.agents : null;
+}
+function withAgents(data) {
+  return windowedAgents() ? { ...data, agents: windowedAgents() } : data;
+}
 async function loadAgents() {
   if (agentsLoading || !state.data || document.hidden) return;
   agentsLoading = true;
   try {
-    const agents = await api.agents();
+    const seconds = prefs().agentsWindowSeconds;
+    const agents = await api.agents(seconds);
     if (state.data) {
-      state.data = { ...state.data, agents };
+      state.agentsWindow = { seconds, agents };
       renderSoon();
     }
+    if (state.agent && $("#detail").open) await loadAgentDetail();
   } catch {
     // the regular poll reports connection problems
   } finally {
@@ -1033,6 +1181,8 @@ $("#settings-form").addEventListener("change", (event) => {
   else if (t.name === "refreshSeconds") {
     updatePrefs({ refreshSeconds: Number(t.value) });
     schedulePoll();
+  } else if (t.name === "agentsWindowSeconds") {
+    updatePrefs({ agentsWindowSeconds: Number(t.value) });
   } else if (t.name === "agentsRefreshSeconds") {
     updatePrefs({ agentsRefreshSeconds: Number(t.value) });
     scheduleAgentsPoll();

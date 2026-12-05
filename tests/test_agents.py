@@ -130,13 +130,64 @@ class StatsTests(unittest.TestCase):
         self.assertEqual(timeline[0][1], 780, "the strip starts when the session did (13 minutes ago)")
         self.clock.now += 3600
         later = self.agents.sessions()[0]["timeline"]
-        self.assertEqual(later, [["working", 3600, 0]], "an hour later, the strip begins in the state the session was in then")
+        self.assertEqual([seg[:3] for seg in later], [["working", 3600, 0]], "an hour later, the strip begins in the state the session was in then")
+        self.assertEqual(later[0][3], {"turn": 2, "tools": 0}, "and keeps what that stretch was about, without the last turn's tool")
         self.assertEqual(timeline[-1][2], 0)
         summary = self.agents.summary()
         self.assertEqual((summary["turns"], summary["toolCalls"], summary["machines"]), (2, 12, 1))
 
+    def test_each_stretch_says_what_it_was_about_and_the_history_lists_them(self):
+        self.report("prompt", {"tools": 5})
+        self.clock.now += 20
+        self.report("tool", {"tools": 9, "lastTool": "Read"})
+        self.clock.now += 20
+        self.report("tool", {"tools": 14, "lastTool": "Edit"})
+        self.report("tool", {"tools": 15, "lastTool": "Read"})
+        self.clock.now += 20
+        done = self.report("stop", {"tools": 17}, "All tests pass.")
+        work, end = done["timeline"]
+        self.assertEqual(work[3], {"turn": 1, "tools": 12, "toolNames": ["Read", "Edit"]}, "tool calls made and tools seen while working")
+        self.assertEqual(end[3], {"turn": 1, "detail": "All tests pass."})
+        self.clock.now += 30
+        detail = self.agents.history(done["id"])
+        self.assertEqual(detail["session"]["id"], done["id"])
+        self.assertEqual([e["state"] for e in detail["events"]], ["finished", "working"], "newest first")
+        self.assertEqual((detail["events"][0]["seconds"], detail["events"][0]["secondsAgo"]), (30, 30))
+        self.assertEqual((detail["events"][1]["seconds"], detail["events"][1]["tools"], detail["events"][1]["turn"]), (60, 12, 1))
+        with self.assertRaises(AgentError):
+            self.agents.history("ms1:claude:nobody")
+
+    def test_a_turn_that_ends_with_a_background_command_still_running(self):
+        self.report("prompt", {"tools": 1})
+        self.clock.now += 60
+        waiting = self.report("background", {"backgroundTasks": 1}, "Build 142 is underway.")
+        self.assertEqual((waiting["state"], waiting["detail"], waiting["stats"]["backgroundTasks"]), ("background", "Build 142 is underway.", 1))
+        self.assertEqual(waiting["turnSeconds"], 60, "the turn's clock keeps running")
+        self.assertEqual(self.agents.summary()["workingMachines"], 1)
+        self.clock.now += 600
+        done = self.report("stop", None, "Build 142 passed.")
+        self.assertEqual((done["state"], done["lastTurnSeconds"]), ("finished", 660))
+
+    def test_a_chosen_window_sets_which_agents_show_and_how_long_their_strips_are(self):
+        self.report("stop", None, "Old work.")
+        self.agents.report("permission", tool="claude", host="ms1", session="asks", detail="Allow Bash?")
+        self.clock.now += 3 * 3600
+        self.agents.report("prompt", tool="claude", host="ms1", session="fresh")
+        self.assertIsNone(self.agents.window("999"))
+        self.assertEqual(self.agents.window("21600"), 21600)
+        hour = self.agents.summary(3600)
+        self.assertEqual(sorted(s["session"] for s in hour["sessions"]), ["asks", "fresh"], "older ones drop out, but not one that needs you")
+        self.assertEqual((hour["timelineSeconds"], hour["windowSeconds"]), (3600, 3600))
+        day = self.agents.summary(86400)
+        self.assertEqual(len(day["sessions"]), 3)
+        old = next(s for s in day["sessions"] if s["session"] == "s1")
+        self.assertEqual(old["timeline"][0][:3], ["finished", 3 * 3600, 0], "a day's strip reaches back to the old turn")
+
     def test_an_older_agent_table_gains_the_new_columns(self):
         with self.store.connection(True) as db:
+            db.execute("DROP TABLE agent_events")
+            db.execute("CREATE TABLE agent_events (session_id TEXT NOT NULL, state TEXT NOT NULL, at REAL NOT NULL)")
+            db.execute("INSERT INTO agent_events VALUES ('ms1:claude:old','working',?)", (NOW - 60,))
             db.execute("DROP TABLE agent_sessions")
             db.execute("CREATE TABLE agent_sessions (id TEXT PRIMARY KEY, tool TEXT NOT NULL, host TEXT NOT NULL, session TEXT NOT NULL, cwd TEXT, "
                        "project_id TEXT, state TEXT NOT NULL, detail TEXT, state_since REAL NOT NULL, updated_at REAL NOT NULL, started_at REAL NOT NULL, "
@@ -144,7 +195,7 @@ class StatsTests(unittest.TestCase):
             db.execute("INSERT INTO agent_sessions VALUES ('ms1:claude:old','claude','ms1','old',NULL,NULL,'working',NULL,?,?,?,NULL,0)", (NOW, NOW, NOW))
         agents = AgentStore(self.store)
         old = agents.sessions()[0]
-        self.assertEqual((old["turns"], old["stats"], old["timeline"]), (0, {}, []))
+        self.assertEqual((old["turns"], old["stats"], old["timeline"]), (0, {}, [["working", 60, 0, {}]]))
         self.assertEqual(agents.report("prompt", tool="claude", host="ms1", session="old")["turns"], 1)
 
 
@@ -233,6 +284,37 @@ class HookTests(unittest.TestCase):
         ]
         for event, expected in cases:
             self.assertEqual(hook.classify(event), expected, event)
+
+    def test_background_shells_are_the_bash_shells_under_this_agent(self):
+        table = [
+            (1, 0, "launchd"), (100, 1, "/Applications/Claude.app/claude"), (200, 100, "/bin/zsh -c source ~/.claude/shell-snapshots/s.sh && eval 'sleep 600'"),
+            (210, 100, "node mcp-server.js"), (300, 100, "/bin/sh -c python3 labmon_agent_state.py"), (400, 1, "/other/claude"),
+            (410, 400, "/bin/zsh -c source ~/.claude/shell-snapshots/t.sh && eval 'make'"),
+        ]
+        self.assertEqual(hook.find_background_shells(table, 300), [200], "only this session's Bash shells, not its MCP servers or another session's")
+        self.assertEqual(hook.find_background_shells(table[:2] + table[3:5], 300), [])
+
+    def test_a_watched_background_command_ends_in_finished_unless_the_agent_moved_on(self):
+        sent = []
+        clock = [1000.0]
+        with tempfile.TemporaryDirectory() as temp:
+            cache = os.path.join(temp, "claude-s1")
+            memory = {"state": "background", "sent": 1000.0, "background": [999999]}
+            Path(cache).write_text(json.dumps(memory))
+            original = (hook.report, hook.alive)
+            self.addCleanup(lambda: (setattr(hook, "report", original[0]), setattr(hook, "alive", original[1])))
+            hook.report = lambda args, event, kind, detail, session, memory: sent.append((kind, detail))
+            running = [True, True, False]
+            hook.alive = lambda pid: running.pop(0) if running else False
+            sleep = lambda seconds: clock.__setitem__(0, clock[0] + seconds)
+            self.assertTrue(hook.watch({}, {}, "Build 142 is underway.", "s1", dict(memory), [999999], cache, clock=lambda: clock[0], sleep=sleep))
+            self.assertEqual(sent, [("stop", "Build 142 is underway.")])
+            self.assertEqual(json.loads(Path(cache).read_text())["state"], "finished")
+            # The agent picked up again (a tool call rewrote the cache): the watcher leaves it alone.
+            Path(cache).write_text(json.dumps({"state": "working", "sent": 1200.0}))
+            running[:] = [True]
+            self.assertFalse(hook.watch({}, {}, "", "s1", dict(memory), [999999], cache, clock=lambda: clock[0], sleep=sleep))
+            self.assertEqual(len(sent), 1)
 
     def test_the_last_message_comes_from_a_claude_or_codex_transcript(self):
         with tempfile.TemporaryDirectory() as temp:
