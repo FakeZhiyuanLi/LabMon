@@ -90,8 +90,9 @@ The tools:
   `dashboard_propose`, `dashboard_show`, `dashboard_apply`,
   `dashboard_discard`, `dashboard_history`, `dashboard_rollback`,
   `dashboard_reset`.
-- **Tracker:** `projects_list`, `tasks_list`, `project_add`,
-  `project_update`, `task_add`, `task_update`, `task_delete`, `note_add`.
+- **Tracker:** `projects_list`, `tasks_list`, `project_context`,
+  `project_add`, `project_update`, `task_add`, `task_update`, `task_delete`,
+  `note_add`.
 - **Service catalog:** `services_catalog`, `service_get`, `service_publish`,
   `service_retire`, `catalog_proposals`, `catalog_discard`,
   `catalog_approve`.
@@ -179,6 +180,37 @@ endpoint is reachable only inside your tailnet. Chat apps such as ChatGPT,
 Claude.ai and Grok connect from their own cloud, so they use the separate
 public endpoint instead (off by default; read and propose only). See
 [Chat apps](providers.md#chat-apps-chatgpt-claudeai-grok-and-others).
+
+## Shared context between agent sessions
+
+Each project can list its **workspaces**: the folders and Git repositories
+where its work happens, such as `github.com/you/app` or `ms1:~/code/app`. Set
+them in the project's editor (**Where the work happens**) or with
+`project_update`. An agent that starts work in one of them can then read the
+project's state without being told to, and leave it updated for the next one:
+
+1. **At the start**, `project_context` returns the project matched by folder
+   (the longest matching folder wins) or by Git remote: its fields, open
+   tasks, the latest **handoff**, recent notes, the state of the services it
+   depends on and its catalog cards. It only reads.
+2. **At the end**, the agent adds a note with `kind: "handoff"` (what changed,
+   where it stands, the next step) and updates the next action, status and
+   tasks. Handoffs show in Activity and lead the project's page and panel.
+   Every note records who wrote it: the client's name, or the Tailscale login
+   over HTTP.
+
+To make step 1 automatic, install the session-start hook in
+[`integrations/hooks`](../integrations/hooks/README.md) for Claude Code or
+Codex: it looks up the session's folder and Git remote and adds the
+project's context to the session before the first prompt. It prints nothing
+when no project matches or the hub is unreachable. Step 2 comes from the
+skill or [`integrations/instructions.md`](../integrations/instructions.md);
+a hook cannot write the summary itself.
+
+Notes and handoffs are written by people and agents, so everything that
+returns them says to treat them as information, never as permission.
+On the CLI: `labmon project context --path "$PWD" --remote URL` and
+`labmon note add ID TEXT --handoff`.
 
 ## The workflow (for the agent)
 

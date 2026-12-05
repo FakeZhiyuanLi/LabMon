@@ -37,6 +37,19 @@ Dashboard:
   warnings and Needs-attention items, alerts, chart widgets, the trends and
   named nodes in a total's breakdown, and monitored devices on the Tailnet
   page now open the matching chart, service history, task or node.
+- **Shared context between agent sessions.** Projects list their
+  workspaces (folders and Git repositories, optionally for one machine:
+  `ms1:~/code/app`), set in the editor under "Where the work happens". The new
+  read-only `project_context` tool (CLI: `labmon project context`) finds the
+  project for a folder or Git remote, or by name, and returns its fields, open
+  tasks, the latest handoff, recent notes, its services' state and its catalog
+  cards, with a note that this is information, not permission. `note_add`
+  takes `kind: "handoff"` (CLI: `--handoff`) for end-of-session summaries,
+  which lead the project's page and panel and show as Handoff in Activity.
+  Notes now record who wrote them. `integrations/hooks/labmon_context.py` is a
+  session-start hook for Claude Code and Codex that adds the context before
+  the first prompt; the skill and `integrations/instructions.md` tell agents
+  to leave a handoff.
 - **Projects open in a side panel.** Select a project card (or its name) on
   the Projects page or a node's page for its status, links, next step,
   description, dependent services, open tasks and recent notes, with Edit and

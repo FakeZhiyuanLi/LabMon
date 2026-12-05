@@ -39,7 +39,8 @@ NODES = [
 ]
 PROJECTS = [
     ({"name": "Family photo backup", "node": "nas", "status": "active", "description": "Nightly Restic backup of the photo library to the NAS and an offsite bucket.",
-      "nextAction": "Test a full restore of one album", "links": [{"label": "Restic docs", "url": "https://restic.net/"}]},
+      "nextAction": "Test a full restore of one album", "links": [{"label": "Restic docs", "url": "https://restic.net/"}],
+      "workspaces": ["github.com/example/photo-backup", "nas:~/backup-scripts"]},
      [("Test a full restore", "todo", "high"), ("Add offsite copy", "in_progress", "medium"), ("Set up retention policy", "done", "medium")]),
     ({"name": "Media server", "node": "media", "status": "active", "description": "Jellyfin for the living room and phones.",
       "links": [{"label": "Jellyfin", "url": "https://jellyfin.org/"}]},
@@ -239,6 +240,9 @@ def seed(app, now):
             store.create_task({"projectId": project["id"], "title": title, "status": status, "priority": priority})
     first = store.projects()[0]["id"]
     store.add_note({"projectId": first, "text": "Restore of the 2023 album worked; 41 GB in 12 minutes."})
+    store.add_note({"projectId": first, "kind": "handoff", "text": "Added the offsite copy to the nightly job; the first upload is running.\n"
+                    "Works: local snapshots, retention dry run.\nUnverified: offsite restore.\nNext: restore one album from the offsite bucket."},
+                   author="claude-code")
     # History: a day at poll resolution and 30 days of hourly averages, so every chart range has data.
     with store.connection(True) as db:
         for node in NODES:

@@ -35,6 +35,7 @@ try:
     from health_checks import CheckRunner, check_hosts, spec_checks
     from node_inventory import AMP_NAME as ENVIRONMENTS_AMP, mark_stale, parse_environments, with_kind
     from node_registry import is_monitored, load_registry
+    from project_context import WorkspaceError, checked_workspaces
     from ssh_collector import DEFAULT_KEY as DEFAULT_SSH_KEY, HostKeyChanged, SshReader
 except ImportError:  # pragma: no cover - imported as scripts.tracker_backend
     from scripts.alerts import AlertConfig, AlertEngine, describe_targets
@@ -46,6 +47,7 @@ except ImportError:  # pragma: no cover - imported as scripts.tracker_backend
     from scripts.health_checks import CheckRunner, check_hosts, spec_checks
     from scripts.node_inventory import AMP_NAME as ENVIRONMENTS_AMP, mark_stale, parse_environments, with_kind
     from scripts.node_registry import is_monitored, load_registry
+    from scripts.project_context import WorkspaceError, checked_workspaces
     from scripts.ssh_collector import DEFAULT_KEY as DEFAULT_SSH_KEY, HostKeyChanged, SshReader
 
 
@@ -68,6 +70,7 @@ HISTORY_KEYS = ("cpuPercent", "memoryPercent", "diskPercent", "networkRxBytesPer
                 "temperatureC", "cpuFreqPercent", "throttleEvents", "throttledSeconds")
 SUMMED_KEYS = {"throttleEvents", "throttledSeconds"}  # hourly rollups add these up instead of averaging
 PROJECT_STATUSES = {"planned", "active", "review", "blocked", "paused", "done", "archived"}
+NOTE_KINDS = ("note", "handoff")
 TASK_STATUSES = {"todo", "in_progress", "review", "done"}
 PRIORITIES = {"low", "medium", "high", "urgent"}
 PLUGIN_NAMES = ("cpu", "mem", "fs", "network", "load", "uptime", "sensors", "amps")
@@ -262,7 +265,7 @@ def validate_fields(data, kind, creating=False, places=frozenset(NON_NODE_PLACES
     text_limits = {"name": 120, "description": 4000, "owner": 120, "nextAction": 500} if kind == "project" else {"title": 200, "description": 4000, "owner": 120, "projectId": 80}
     allowed = set(text_limits) | {"status", "priority", "dueDate", "revision"}
     if kind == "project":
-        allowed |= {"node", "progress", "links", "services"}
+        allowed |= {"node", "progress", "links", "services", "workspaces"}
     if set(data) - allowed:
         raise APIError(400, "unknown_field", "Request contains unsupported fields")
     out = {field: bounded_text(data[field], field, limit, field in {"name", "title", "projectId"}) for field, limit in text_limits.items() if field in data}
@@ -288,6 +291,11 @@ def validate_fields(data, kind, creating=False, places=frozenset(NON_NODE_PLACES
         out["links"] = checked_links(data["links"])
     if "services" in data:
         out["services"] = checked_services(data["services"], places)
+    if "workspaces" in data:
+        try:
+            out["workspaces"] = checked_workspaces(data["workspaces"])
+        except WorkspaceError as error:
+            raise APIError(400, "invalid_field", str(error))
     return out
 
 
@@ -330,6 +338,10 @@ class TrackerStore:
                 CREATE TABLE IF NOT EXISTS check_hourly (url TEXT NOT NULL, hour REAL NOT NULL, up INTEGER NOT NULL, total INTEGER NOT NULL,
                     PRIMARY KEY(url,hour));
             """)
+            # Notes record who wrote them (an agent's client name or a Tailscale login); older databases gain the column.
+            if "author" not in {row[1] for row in db.execute("PRAGMA table_info(activity)")}:
+                db.execute("ALTER TABLE activity ADD COLUMN author TEXT")
+            db.execute("CREATE INDEX IF NOT EXISTS activity_project_idx ON activity(project_id, id)")
         os.chmod(self.path, 0o600)
 
     @contextlib.contextmanager
@@ -355,10 +367,12 @@ class TrackerStore:
         now = iso(self.clock())
         return {"id": ident or uuid.uuid4().hex, "name": "", "node": "unassigned", "description": "", "status": "planned", "priority": "medium", "owner": "", "dueDate": "", "progress": None, "nextAction": "", "links": [], "revision": 1, "createdAt": now, "updatedAt": now, **data}
 
-    def _activity(self, db, project, kind, text):
+    def _activity(self, db, project, kind, text, author=None):
         now = iso(self.clock())
-        cur = db.execute("INSERT INTO activity(project_id,kind,text,created_at) VALUES (?,?,?,?)", (project, kind, text, now))
-        return {"id": str(cur.lastrowid), "projectId": project, "kind": kind, "text": text, "createdAt": now}
+        author = clean_text(author, 120) if author else None
+        cur = db.execute("INSERT INTO activity(project_id,kind,text,created_at,author) VALUES (?,?,?,?,?)", (project, kind, text, now, author))
+        row = {"id": str(cur.lastrowid), "projectId": project, "kind": kind, "text": text, "createdAt": now}
+        return {**row, "author": author} if author else row
 
     @staticmethod
     def _read(db, table, ident):
@@ -390,9 +404,21 @@ class TrackerStore:
         with self.connection() as db:
             return [json.loads(row[0]) for row in db.execute("SELECT document FROM tasks ORDER BY rowid")]
 
+    @staticmethod
+    def _activity_row(row):
+        out = {"id": str(row[0]), "projectId": row[1], "kind": row[2], "text": row[3], "createdAt": row[4]}
+        return {**out, "author": row[5]} if row[5] else out
+
     def activity(self, limit=200):
         with self.connection() as db:
-            return [{"id": str(row[0]), "projectId": row[1], "kind": row[2], "text": row[3], "createdAt": row[4]} for row in db.execute("SELECT id,project_id,kind,text,created_at FROM activity ORDER BY id DESC LIMIT ?", (min(max(limit, 1), 500),))]
+            return [self._activity_row(row) for row in db.execute("SELECT id,project_id,kind,text,created_at,author FROM activity ORDER BY id DESC LIMIT ?", (min(max(limit, 1), 500),))]
+
+    def activity_of(self, project_id, limit=50):
+        """One project's activity, newest first."""
+        with self.connection() as db:
+            return [self._activity_row(row) for row in db.execute(
+                "SELECT id,project_id,kind,text,created_at,author FROM activity WHERE project_id=? ORDER BY id DESC LIMIT ?",
+                (project_id, min(max(limit, 1), 500)))]
 
     def create_project(self, data, author=None):
         fields = validate_fields(data, "project", True, self.places)
@@ -447,14 +473,18 @@ class TrackerStore:
             db.execute("DELETE FROM tasks WHERE id=?", (ident,))
             self._activity(db, task["projectId"], "task", "Deleted task: " + task["title"])
 
-    def add_note(self, data):
-        if not isinstance(data, dict) or set(data) - {"projectId", "text"}:
-            raise APIError(400, "invalid_field", "Notes need projectId and text")
+    def add_note(self, data, author=None):
+        """A note, or a handoff: an end-of-session summary that the next agent on this project reads first."""
+        if not isinstance(data, dict) or set(data) - {"projectId", "text", "kind"}:
+            raise APIError(400, "invalid_field", "Notes need projectId and text (and optionally kind)")
         project = bounded_text(data.get("projectId"), "projectId", 80, True)
         text = bounded_text(data.get("text"), "text", 4000, True)
+        kind = data.get("kind", "note")
+        if kind not in NOTE_KINDS:
+            raise APIError(400, "invalid_field", "kind must be note or handoff")
         with self.connection(True) as db:
             self._read(db, "projects", project)
-            return self._activity(db, project, "note", text)
+            return self._activity(db, project, kind, text, author)
 
     def save_history(self, node, metrics, timestamp):
         self.save_history_many([(node, metrics, timestamp)])
@@ -1208,7 +1238,7 @@ class TrackerApp:
             if path == "/api/tasks":
                 return 201, {"task": self.store.create_task(body)}
             if path == "/api/notes":
-                return 201, {"note": self.store.add_note(body)}
+                return 201, {"note": self.store.add_note(body, author=author)}
             if path == "/api/dashboard/proposals":
                 return 201, self.propose_layout(body, author=author)
             if path == "/api/settings/test-notification":

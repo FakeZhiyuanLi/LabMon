@@ -25,7 +25,10 @@ Tracker data:
   task add JSON                     add a task
   task update ID JSON               change a task
   task delete ID                    delete a task
-  note add PROJECT_ID TEXT          add a note to a project
+  project context [ID|NAME] [--path P --remote R]
+                                    a project's shared context for an agent
+  note add PROJECT_ID TEXT [--handoff]
+                                    add a note (or an end-of-session handoff)
 
 Service catalog (cards say what runs where and how to use it):
   catalog list [--query Q] [--kind K] [--node N] [--tag T]
@@ -120,7 +123,8 @@ COMMANDS = {
     "task add": (ops.task_add, lambda a: (read_json(a.json),)),
     "task update": (ops.task_update, lambda a: (a.id, read_json(a.json))),
     "task delete": (ops.task_delete, lambda a: (a.id,)),
-    "note add": (ops.note_add, lambda a: (a.project, a.text)),
+    "note add": (ops.note_add, lambda a: (a.project, a.text, "handoff" if a.handoff else "note")),
+    "project context": (ops.project_context, lambda a: (a.project or "", a.path, a.remote, a.home, a.host, a.notes)),
     "catalog list": (ops.catalog_list, lambda a: (a.query, a.kind, a.node, a.tag)),
     "catalog show": (ops.catalog_get, lambda a: (a.service,)),
     "catalog publish": (ops.catalog_publish, lambda a: (read_json(a.card), a.note)),
@@ -189,6 +193,12 @@ def build_parser():
                 p.add_argument("id")
             if action != "delete":
                 p.add_argument("json", help="file path, '-' for stdin, or inline JSON")
+        if group == "project":
+            context = sub_group.add_parser("context", help="a project's shared context, by id or name, or by folder and Git remote")
+            context.add_argument("project", nargs="?", help="project id or exact name")
+            for flag in ("path", "remote", "home", "host"):
+                context.add_argument("--" + flag, default="")
+            context.add_argument("--notes", type=int, default=6)
     catalog = _group(sub, "catalog", "the service catalog")
     listing = catalog.add_parser("list")
     for flag in ("query", "kind", "node", "tag"):
@@ -211,6 +221,7 @@ def build_parser():
     note = _group(sub, "note").add_parser("add")
     note.add_argument("project")
     note.add_argument("text")
+    note.add_argument("--handoff", action="store_true", help="an end-of-session handoff for the next agent")
     return parser
 
 

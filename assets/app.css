@@ -872,3 +872,14 @@ dialog.drawer.drawer-wide { width: min(860px, 100vw); }
 @container (max-width: 700px) {
   .split, .split-wide { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* ---- shared project context: workspaces and handoffs --------------------------------- */
+.tag-handoff { color: var(--ok); background: color-mix(in srgb, var(--ok) 12%, transparent); }
+.ws-list { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.ws-list code { display: inline-block; padding: 1px 7px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--surface-2); font: 11.5px/20px var(--mono); color: var(--text-2); overflow-wrap: anywhere; }
+.handoff { padding: 10px 14px; margin-bottom: 14px; border: 1px solid color-mix(in srgb, var(--ok) 30%, var(--line)); border-radius: var(--radius-sm); background: color-mix(in srgb, var(--ok) 5%, var(--surface)); }
+.drawer-body .handoff { margin-bottom: 0; }
+.handoff-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
+.handoff-text { white-space: pre-line; overflow-wrap: anywhere; color: var(--text); font-size: 13px; }
+.feed li.is-written .feed-text { white-space: pre-line; }
+.detail-section .facts + .sub-head, .detail-section .prose + .sub-head { margin-top: 14px; }

@@ -70,6 +70,11 @@ and the change goes live only when you approve it.
 - **Agents that can look things up.** Ask *"why is the NAS slow?"* and your
   agent reads live metrics, history, checks and alerts through read-only MCP
   tools.
+- **Context that carries between agent sessions.** List a project's folders
+  and repositories, and an agent that starts work there reads its state, open
+  tasks and the last session's handoff, with a hook for Claude Code and Codex
+  that does it before your first prompt. At the end it leaves a handoff for
+  the next one.
 
 ![The CPU breakdown panel beside the home page in labmon demo: cores in use, the busiest and hottest node, each node with load, temperature, a 24-hour trend and its summary, and a hover readout with the exact value, busy cores, temperature and time](site/breakdown.jpg)
 

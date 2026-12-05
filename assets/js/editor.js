@@ -48,6 +48,9 @@ function projectForm(data, p) {
     servicePicker(data, p) +
     area("Description", "description", p.description, 'maxlength="4000"') +
     area("Next action", "nextAction", p.nextAction, 'maxlength="500" rows="2"') +
+    `<details class="more-fields"${(p.workspaces || []).length ? " open" : ""}><summary>Where the work happens</summary>` +
+    area("Folders and Git repositories, one per line", "workspaces", (p.workspaces || []).join("\n"), 'rows="3" maxlength="3700" spellcheck="false" placeholder="github.com/owner/repo&#10;ms1:~/code/app"') +
+    `<p class="field-help">An agent that starts work in one of these reads this project's state, tasks and latest handoff first.</p></details>` +
     `<details class="more-fields"${p.owner || p.dueDate || isNum(p.progress) || (p.priority && p.priority !== "medium") ? " open" : ""}><summary>Planning details</summary>` +
     `<div class="grid-2">${select("Priority", "priority", PRIORITIES.map((x) => [x, label(x)]), p.priority || "medium")}` +
     `${field("Owner", "owner", p.owner, 'maxlength="120"')}${field("Due date", "dueDate", p.dueDate, 'type="date"')}` +
@@ -94,6 +97,7 @@ function payload(kind, form, editing) {
     v.links = collectLinks(form);
     if ($$('input[name="service-ref"]', form).length) v.services = $$('input[name="service-ref"]:checked', form).map((i) => i.value);
     v.progress = v.progress === "" || v.progress == null ? null : Number(v.progress);
+    v.workspaces = String(v.workspaces || "").split("\n").map((line) => line.trim()).filter(Boolean);
   }
   if (editing) v.revision = editing.revision;
   return v;

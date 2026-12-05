@@ -4,7 +4,7 @@ import { projectCards } from "./catalog.js";
 import { esc, label, ago, shortDate, isOverdue, isNum, daysSince, dateTime } from "./format.js";
 import { dot, projectPill, linkButtons, placeChip, empty, sectionHead, NON_NODE_LABELS, historyAttrs } from "./ui.js";
 import { serviceLevel, serviceText } from "./health.js";
-import { collapseRepeats, repeatBadge, activityTag } from "./activity.js";
+import { collapseRepeats, repeatBadge, activityTag, isWritten } from "./activity.js";
 
 const GROUPS = [
   ["active", "Live"],
@@ -25,6 +25,24 @@ export function quietness(p, rules) {
   if (days >= (rules?.quiet_days ?? 30)) return { level: "neutral", text: "Quiet", days: Math.floor(days) };
   return null;
 }
+// A note in a project's feed: handoffs and notes keep their line breaks and say who wrote them.
+const feedItem = (a) =>
+  `<li${isWritten(a) ? ' class="is-written"' : ""}><span class="feed-text">${activityTag(a)}${esc(a.text)}${repeatBadge(a)}</span>` +
+  `<span class="feed-meta">${a.repeat > 1 ? "latest " : ""}${esc(ago(a.createdAt))}${a.author ? ` · by ${esc(a.author)}` : ""}</span></li>`;
+
+// Where the project's work happens: agents starting in one of these read its context (project_context).
+const workspacesList = (p) =>
+  (p.workspaces || []).length
+    ? `<h3 class="sub-head">Where the work happens</h3><ul class="ws-list">${p.workspaces.map((w) => `<li><code>${esc(w)}</code></li>`).join("")}</ul>`
+    : "";
+
+function latestHandoff(p, activity) {
+  const h = activity.find((a) => a.projectId === p.id && a.kind === "handoff");
+  if (!h) return "";
+  return `<div class="handoff"><p class="handoff-head"><span class="tag tag-handoff">Latest handoff</span>` +
+    `<span class="feed-meta">${esc(ago(h.createdAt))}${h.author ? ` · by ${esc(h.author)}` : ""}</span></p><p class="handoff-text">${esc(h.text)}</p></div>`;
+}
+
 const quietTag = (q) => (q ? ` <span class="tag ${q.level === "warn" ? "tag-warn" : "tag-muted"}" title="No activity for ${q.days} days">${esc(q.text)}</span>` : "");
 
 export const defaultProjectFilters = () => ({ q: "", node: "all", status: "all" });
@@ -138,7 +156,7 @@ function history(project, activity) {
   const mine = collapseRepeats(activity.filter((a) => a.projectId === project.id)).slice(0, 15);
   const action = `<button class="btn small" type="button" data-action="new-note" data-project="${esc(project.id)}">Add note</button>`;
   const body = mine.length
-    ? `<ul class="feed">${mine.map((a) => `<li><span class="feed-text">${activityTag(a)}${esc(a.text)}${repeatBadge(a)}</span><span class="feed-meta">${a.repeat > 1 ? "latest " : ""}${esc(ago(a.createdAt))}</span></li>`).join("")}</ul>`
+    ? `<ul class="feed">${mine.map((a) => feedItem(a)).join("")}</ul>`
     : empty("No notes or changes yet");
   return `<section class="panel">${sectionHead("Notes & history", { action })}${body}</section>`;
 }
@@ -196,8 +214,10 @@ export function renderProjectPanel(data, id) {
     ((p.links || []).length ? `<div class="detail-links">${linkButtons(p.links, { max: 12 })}</div>` : "") +
     (p.nextAction ? `<div class="callout callout-info"><strong>Next:</strong> ${esc(p.nextAction)}</div>` : "") +
     (q && q.level === "warn" ? `<div class="callout callout-warn">${dot("warn")}No activity for ${q.days} days. If it is finished or abandoned, archive it.</div>` : "") +
+    latestHandoff(p, data.activity || []) +
     section("About", (p.description ? `<p class="prose">${esc(p.description)}</p>` : `<p class="muted-note">No description yet.</p>`) +
-      (facts.length ? `<dl class="facts drawer-facts">${facts.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>` : "")) +
+      (facts.length ? `<dl class="facts drawer-facts">${facts.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>` : "") +
+      workspacesList(p)) +
     (services ? `<section class="detail-section">${services}</section>` : "") +
     (cards ? `<section class="detail-section">${cards}</section>` : "") +
     section(
@@ -209,7 +229,7 @@ export function renderProjectPanel(data, id) {
     section(
       "Notes & history",
       notes.length
-        ? `<ul class="feed">${notes.map((a) => `<li><span class="feed-text">${activityTag(a)}${esc(a.text)}${repeatBadge(a)}</span><span class="feed-meta">${a.repeat > 1 ? "latest " : ""}${esc(ago(a.createdAt))}</span></li>`).join("")}</ul>`
+        ? `<ul class="feed">${notes.map((a) => feedItem(a)).join("")}</ul>`
         : `<p class="muted-note">No notes or changes yet.</p>`,
       { action: `<button class="btn small" type="button" data-action="new-note" data-project="${esc(p.id)}">Add note</button>` },
     ) +
@@ -233,9 +253,11 @@ export function renderProjectDetail(data, id) {
     (q && q.level === "warn" ? `<div class="callout callout-warn">${dot("warn")}No activity for ${q.days} days. If it is finished or abandoned, archive it; it stays here under Archived and can be restored.</div>` : "") +
     ((p.links || []).length ? `<div class="detail-links">${linkButtons(p.links, { max: 12 })}</div>` : "") +
     (p.nextAction ? `<div class="callout callout-info"><strong>Next:</strong> ${esc(p.nextAction)}</div>` : "") +
+    latestHandoff(p, data.activity || []) +
     `<div class="split split-wide"><section class="panel">${sectionHead("About")}` +
     (p.description ? `<p class="prose">${esc(p.description)}</p>` : empty("No description", "", `<button class="btn small" type="button" data-action="edit-project" data-id="${esc(p.id)}">Add one</button>`)) +
     `<dl class="facts">${facts.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>` +
+    workspacesList(p) +
     linkedServices(p, data.nodes || []) +
     projectCards(data.catalog, p.id) +
     `</section>` +

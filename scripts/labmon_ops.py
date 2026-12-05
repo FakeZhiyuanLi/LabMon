@@ -27,6 +27,7 @@ from dashboard_store import DashboardError, DashboardStore
 from labmon_config import ConfigError, config_path, load_config, tailscale_binary
 from node_registry import RegistryError
 from oauth_store import OAuthError, OAuthStore
+from project_context import build_context, find_project
 from tailnet_devices import TailnetDevices
 from tracker_backend import APIError, TrackerStore, load_node_config, parse_time
 
@@ -200,8 +201,45 @@ def task_delete(ctx, task_id):
     return {"deleted": task_id}
 
 
-def note_add(ctx, project_id, text):
-    return {"note": ctx.store.add_note({"projectId": project_id, "text": text})}
+def note_add(ctx, project_id, text, kind="note"):
+    return {"note": ctx.store.add_note({"projectId": project_id, "text": text, "kind": kind or "note"}, author=ctx.author)}
+
+
+def _service_states(ctx, refs):
+    latest, rows = ctx.store.latest(), []
+    for ref in refs or []:
+        node_id, _, name = ref.partition("/")
+        node = latest.get(node_id) or {}
+        service = next((x for x in node.get("services") or [] if x.get("name") == name), None)
+        rows.append({"ref": ref, "state": service.get("state") if service else "not reported", "subState": (service or {}).get("subState")})
+    return rows
+
+
+def project_context(ctx, project="", path="", remote="", home="", host="", notes=6):
+    """One project's state for an agent starting work: by id or name, or by the folder and Git remote it works in."""
+    projects = ctx.store.projects()
+    if project:
+        wanted = project.strip().lower()
+        match = next((p for p in projects if p["id"] == project or p["name"].lower() == wanted), None)
+        if match is None:
+            raise OpError(f"no project with id or name {project!r}")
+        how, others = "name", []
+    elif path or remote:
+        match, how, others = find_project(projects, path=path or None, remote=remote or None, home=home or None, host=host or None)
+        if match is None:
+            unmapped = [{"id": p["id"], "name": p["name"]} for p in projects if not p.get("workspaces") and p.get("status") != "archived"]
+            return {"found": False, "projectsWithoutWorkspaces": unmapped,
+                    "hint": "No project lists this folder or Git remote. If the work belongs to one, add the folder or remote to "
+                            "its workspaces with project_update (ask the user if unsure which project)."}
+    else:
+        raise OpError("give a project (id or name), or a path and/or remote to look it up")
+    tasks = [t for t in ctx.store.tasks() if t["projectId"] == match["id"]]
+    cards = [{k: c.get(k) for k in ("id", "name", "summary", "kind", "node", "endpoint")}
+             for c in ctx.catalog.services() if c.get("project") == match["id"] and c.get("status", "active") == "active"]
+    count = min(max(int(notes or 6), 1), 30)
+    context = build_context(match, tasks, ctx.store.activity_of(match["id"], limit=60), _service_states(ctx, match.get("services")), cards, count)
+    return {"found": True, "matchedBy": how, **context,
+            **({"alsoMatched": [{"id": p["id"], "name": p["name"]} for p in others]} if others else {})}
 
 
 # ---- service catalog ---------------------------------------------------------

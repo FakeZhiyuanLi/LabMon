@@ -75,3 +75,19 @@ test("the history panel's status line uses the regular font and every uptime has
   assert.equal((html.match(/of the hours observed/g) || []).length, 3);
   assert.match(html, /class="facts drawer-facts"/);
 });
+
+test("handoffs are tagged, keep who wrote them, and lead the project panel", () => {
+  const handoff = { id: "h1", projectId: "p1", kind: "handoff", text: "Did X.\nNext: Y.", author: "claude-code", createdAt: now };
+  assert.match(activityTag(handoff), /tag tag-handoff">Handoff</);
+  const withWork = { ...data, projects: [{ ...project, workspaces: ["github.com/me/photos", "ms1:~/code/photos"] }], activity: [handoff, ...data.activity] };
+  const panel = renderProjectPanel(withWork, "p1");
+  assert.match(panel, /Latest handoff/);
+  assert.match(panel, /class="handoff-text">Did X.\nNext: Y.</);
+  assert.match(panel, /by claude-code/);
+  assert.match(panel, /<code>github.com\/me\/photos<\/code>/);
+  assert.match(panel, /Where the work happens/);
+  const page = renderActivity({ projects: [project], activity: [handoff] }, { q: "", project: "all", notesOnly: true });
+  assert.match(page, /class="is-note"/, "Notes only keeps handoffs");
+  assert.match(page, /by claude-code/);
+  assert.doesNotMatch(renderProjectPanel(data, "p1"), /Latest handoff|Where the work happens/);
+});
