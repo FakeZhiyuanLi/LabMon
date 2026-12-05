@@ -130,6 +130,8 @@ class AgentStore:
                            "started_at, author, seen, stats, turns, turn_started) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?)",
                            (ident, tool, host, session, _line(cwd, 500) or None, project_id, state, detail or None, now, now, now,
                             _line(author, 120) or None, json.dumps(stats) if stats else None, turns, now if event == "prompt" else None))
+            elif row[0] == "ended" and event not in ("session_start", "prompt"):
+                pass  # a late report: the hook sends from a background process, so a turn's end can arrive after the session's
             else:
                 old_state, old_detail, since, old_stats, turns, turn_started = row
                 merged = {**(json.loads(old_stats) if old_stats else {}), **stats}

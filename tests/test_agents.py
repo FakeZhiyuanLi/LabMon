@@ -168,6 +168,20 @@ class StatsTests(unittest.TestCase):
         done = self.report("stop", None, "Build 142 passed.")
         self.assertEqual((done["state"], done["lastTurnSeconds"]), ("finished", 660))
 
+    def test_a_report_that_arrives_after_the_session_ended_changes_nothing(self):
+        self.report("prompt", {"tools": 3})
+        self.clock.now += 30
+        ended = self.report("session_end")
+        self.clock.now += 5
+        for event in ("stop", "background", "tool", "permission"):
+            late = self.report(event, {"tools": 9}, "Late words.")
+            self.assertEqual((late["state"], late["detail"], late["stats"]["tools"], late["sinceSeconds"]), ("ended", None, 3, 5), event)
+        self.assertEqual([seg[0] for seg in late["timeline"]], ["working", "ended"])
+        self.assertEqual(self.agents.sessions(include_ended=True)[0]["updatedAt"], ended["updatedAt"])
+        self.assertEqual(self.report("session_start")["state"], "idle", "a resumed session starts again")
+        self.assertEqual(self.report("session_end")["state"], "ended")
+        self.assertEqual(self.report("prompt")["state"], "working")
+
     def test_a_chosen_window_sets_which_agents_show_and_how_long_their_strips_are(self):
         self.report("stop", None, "Old work.")
         self.agents.report("permission", tool="claude", host="ms1", session="asks", detail="Allow Bash?")
