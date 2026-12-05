@@ -76,7 +76,8 @@ test("the page offers its own update rate, kept per browser", async () => {
   const { sanitize, AGENTS_REFRESH, DEFAULTS } = await import("../../assets/js/prefs.js");
   assert.equal(DEFAULTS.agentsRefreshSeconds, 5);
   assert.equal(sanitize({ agentsRefreshSeconds: 2 }).agentsRefreshSeconds, 2);
-  assert.equal(sanitize({ agentsRefreshSeconds: 1 }).agentsRefreshSeconds, 5, "only the offered rates");
+  assert.equal(sanitize({ agentsRefreshSeconds: 1 }).agentsRefreshSeconds, 1);
+  assert.equal(sanitize({ agentsRefreshSeconds: 3 }).agentsRefreshSeconds, 5, "only the offered rates");
   const html = renderAgents(data, { refreshSeconds: 10, refreshChoices: AGENTS_REFRESH });
   assert.match(html, /<select id="agents-rate" data-agents-rate/);
   assert.match(html, /<option value="10" selected>10 s<\/option>/);
@@ -138,6 +139,10 @@ test("the page offers a window and says when nothing happened within it", () => 
   const html = renderAgents({ projects: [], agents: { sessions: [], counts: {}, windowSeconds: 21600, timelineSeconds: 21600 } }, { windowSeconds: 21600, windowChoices: choices });
   assert.match(html, /<select id="agents-window" data-agents-window[^>]*><option value="3600">1 h<\/option><option value="21600" selected>6 h<\/option>/);
   assert.match(html, /No agents in the last 6 h/);
-  const strip = renderAgents({ projects: [], agents: { sessions: [session({})], counts: { working: 1 }, timelineSeconds: 21600 } });
-  assert.match(strip, /<span>6 h ago<\/span><span>now<\/span>/);
+  const strip = (timeline) => renderAgents({ projects: [], agents: { sessions: [session({ timeline })], counts: { working: 1 }, timelineSeconds: 21600 } });
+  const recent = strip([["idle", 1800, 900], ["working", 900, 0]]);
+  assert.match(recent, /<span>30 min ago<\/span><span>now<\/span>/, "the strip starts at the first action, with no blank space before it");
+  assert.match(recent, /class="seg seg-idle" style="left:0.00%;width:50.00%"/);
+  assert.match(strip([["working", 21600, 0]]), /<span>6 h ago<\/span>/, "an older first action is cut at the window");
+  assert.match(strip([]), /<span>1 min ago<\/span>/, "an agent with no history yet gets a minute");
 });

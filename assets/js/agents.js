@@ -95,15 +95,19 @@ export function stretchTip([state, from, to, info = {}], now = new Date()) {
   ].join("\n");
 }
 
-// The last hour as a strip: each state a coloured stretch, now at the right. Hovering a stretch shows its card (app.js).
-function strip(session, span, wall, now) {
-  const segments = (session.timeline || []).map((segment) => {
+// What the agent did as a strip: each state a coloured stretch, now at the right. Hovering a stretch shows its card (app.js).
+// It starts at the agent's first recorded action, or at the window's start when that is older (the hub cuts it there),
+// so there is no blank space before it; at least a minute wide.
+function strip(session, window, wall, now) {
+  const timeline = session.timeline || [];
+  const span = Math.min(window, Math.max(60, ...timeline.map(([, from]) => from)));
+  const segments = timeline.map((segment) => {
     const [state, from, to] = segment;
     const left = Math.max(0, 100 - (from / span) * 100), right = Math.max(0, 100 - (to / span) * 100);
     return `<span class="seg seg-${esc(state)}" style="left:${left.toFixed(2)}%;width:${Math.max(0.4, right - left).toFixed(2)}%" ` +
       `data-tip="${esc(stretchTip(segment, now))}"></span>`;
   }).join("");
-  return `<div class="agent-timeline" data-agent-strip><div class="agent-strip${wall ? " is-wall" : ""}" role="img" aria-label="What this agent did in the last hour">${segments}</div></div>` +
+  return `<div class="agent-timeline" data-agent-strip><div class="agent-strip${wall ? " is-wall" : ""}" role="img" aria-label="${esc(`What this agent did in the last ${forHowLong(span)}`)}">${segments}</div></div>` +
     `<div class="agent-axis"><span>${esc(forHowLong(span))} ago</span><span>now</span></div>`;
 }
 
@@ -290,7 +294,7 @@ export function renderAgentPanel(data, id, detail = null, { now = new Date(), lo
     `<p>${pill(meta.level, meta.label)}<span class="agent-src">${esc(TOOLS[session.tool] || session.tool)}</span>` +
     `${project ? `<a class="text-link" href="#projects/${encodeURIComponent(session.projectId)}">${esc(project)}</a>` : ""}</p></div></header>` +
     said +
-    section(`Last ${forHowLong(span)}`, strip(session, span, false, now)) +
+    section("Activity", strip(session, span, false, now)) +
     section("Details", `<dl class="facts drawer-facts">${facts.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>`) +
     section("History", history, events.length || null)
   );

@@ -20,7 +20,7 @@ const THEMES = ["system", "dark", "light"];
 const DENSITIES = ["comfortable", "compact"];
 const REFRESH = [15, 30, 60, 0];
 // The Agents page fetches only the agents' states, so it can afford to look often.
-export const AGENTS_REFRESH = [2, 5, 10, 15, 30];
+export const AGENTS_REFRESH = [1, 2, 5, 10, 15, 30];
 // How far back the Agents page looks: which agents it lists and how long their strips are (the hub keeps three days).
 export const AGENTS_WINDOW = [[3600, "1 h"], [21600, "6 h"], [43200, "12 h"], [86400, "24 h"], [259200, "3 days"]];
 

@@ -15,6 +15,7 @@ browser. The layout adapts to narrow screens.
 | Page | Shortcut | What it shows |
 |---|---|---|
 | **Home** | <kbd>g</kbd> <kbd>h</kbd> | The overall status, cluster totals (each opens its breakdown), what needs attention, firing alerts, charts and node cards. Its widgets are yours to change. |
+| **Agents** | | Every Claude Code and Codex session on your machines: which need you, which work, which finished. See [Watch your coding agents](/dashboard/agents/). |
 | **Nodes** | <kbd>g</kbd> <kbd>n</kbd> | Every node with live metrics. Click a heading to sort; open a node for its history, services and containers. |
 | **Services** | <kbd>g</kbd> <kbd>s</kbd> | Every listed service on every node, with filters. Each shows how long it has been running or when it last ran. |
 | **Catalog** | <kbd>g</kbd> <kbd>c</kbd> | What runs in the homelab and how to use it, with each service's health, and cards waiting for your approval. |
@@ -95,6 +96,7 @@ hub, so each device can differ:
 - compact density;
 - °C or °F;
 - the refresh rate, or paused;
+- how often the Agents page updates, and how far back it looks;
 - which columns the node table shows;
 - which pages appear in the sidebar.
 

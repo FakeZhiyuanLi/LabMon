@@ -417,6 +417,46 @@ add projects, tasks and notes (`labmon project add ...`). The full workflow,
 the spec format and notes for each provider are in
 [docs/agent-guide.md](docs/agent-guide.md).
 
+### 5. Watch your coding agents
+
+Install the agent hook for Claude Code or Codex
+([integrations/hooks/README.md](integrations/hooks/README.md)); each session
+then shows on the **Agents** page within a second. **Last** picks how far back
+it looks (1 h to 3 days), and **Updates every** how often it asks the hub for
+news: 1, 2, 5 (the default), 10, 15 or 30 seconds, saved in each browser
+(also under **Customize**).
+
+| Interval | Good for | Cost |
+|---|---|---|
+| 1–2 s | A wall monitor on a fast tailnet path | Most requests and redraws |
+| 5 s (default) | Most people | Small |
+| 10–30 s | Laptops and phones on battery, or many open tabs | Changes show up later |
+
+What a shorter interval buys:
+
+- Running clocks (time this turn, waiting for) tick every second instead of
+  jumping.
+- A change of state (needs you, finished) shows up sooner: on average after
+  half the interval.
+
+What it costs:
+
+- One request per open page per interval: at 1 s, 3,600 an hour for each
+  browser tab or monitor that has the page open. Each fetches the agent list
+  (about 12 KB, 3 KB compressed) and takes the hub about 2 ms, so the hub
+  itself barely notices, but a laptop or phone spends network and battery.
+- The page redraws its cards on every update.
+- When the hub is slow to reach (a relayed Tailscale path can add a few
+  hundred milliseconds), an update can take longer than the interval. The page
+  then skips updates rather than stacking them, so it updates as fast as the
+  path allows, not faster.
+
+What it does not change:
+
+- Tool counts and the last tool reach the hub at most every 15 seconds,
+  whatever the interval. State changes are sent as they happen.
+- Updates stop while the tab is hidden and when refresh is paused.
+
 ## Architecture
 
 ```

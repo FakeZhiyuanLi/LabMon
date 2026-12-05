@@ -44,6 +44,7 @@ export default defineConfig({
 						{ label: 'Find your way around', slug: 'dashboard/tour' },
 						{ label: 'Edit the layout', slug: 'dashboard/layout' },
 						{ label: 'Track projects and tasks', slug: 'dashboard/projects' },
+						{ label: 'Watch your coding agents', slug: 'dashboard/agents' },
 					],
 				},
 				{
