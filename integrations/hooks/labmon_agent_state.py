@@ -9,10 +9,12 @@ the hub's agent_report tool:
   the agent asks a question -> needs you turn finished           -> finished
   session ends            -> ended
 
-Only the state and one short line (the question, the permission asked for, or the first line of the
-agent's last message) are sent, never the conversation. A tool call while the session is already
-working is not sent at all (the last state is kept in ~/.cache/labmon-agent-state). The report goes
-out from a background process, so the agent never waits for the hub; problems are silent.
+Only the state, one short line (the question, the permission asked for, or the first line of the
+agent's last message) and a few numbers are sent, never the conversation: the model, Git branch and
+number of changed files, the context size, tokens used, tool calls so far and the last tool's name.
+While the agent works, tool calls are counted locally (~/.cache/labmon-agent-state) and sent at most
+every 15 seconds. The report goes out from a background process, so the agent never waits for the
+hub; problems are silent.
 
     labmon_agent_state.py --tool claude --url http://hub.<tailnet>:8187/mcp
     labmon_agent_state.py --tool codex  --url http://hub.<tailnet>:8187/mcp
@@ -30,10 +32,13 @@ import re
 import socket
 import subprocess
 import sys
+import time
 import urllib.request
 
 CACHE = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "labmon-agent-state"
 TIMEOUT_SECONDS = 5
+HEARTBEAT_SECONDS = 15  # while working, tool counts reach the hub at most this often
+TAIL_BYTES = 400_000
 SAFE = re.compile(r"[^A-Za-z0-9._:@-]")
 
 
@@ -79,6 +84,44 @@ def last_message(event):
         if text:
             return text
     return ""
+
+
+def transcript_stats(path):
+    """Model, effort, branch and token numbers from the end of a Claude Code or Codex transcript."""
+    stats = {}
+    if not isinstance(path, str) or not os.path.isfile(path):
+        return stats
+    try:
+        with open(path, "rb") as handle:
+            handle.seek(max(0, os.path.getsize(path) - TAIL_BYTES))
+            lines = handle.read().decode("utf-8", "replace").splitlines()[1:]
+    except OSError:
+        return stats
+    for raw in reversed(lines):
+        try:
+            item = json.loads(raw)
+        except ValueError:
+            continue
+        payload = item.get("payload") if isinstance(item.get("payload"), dict) else {}
+        message = item.get("message") if isinstance(item.get("message"), dict) else {}
+        if item.get("type") == "assistant" and message.get("usage") and "contextTokens" not in stats:  # Claude Code
+            usage = message["usage"]
+            stats["contextTokens"] = sum(int(usage.get(k) or 0) for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
+            stats.setdefault("model", message.get("model"))
+            stats.setdefault("effort", item.get("effort") if isinstance(item.get("effort"), str) else None)
+            stats.setdefault("branch", item.get("gitBranch"))
+        elif payload.get("type") == "token_count" and isinstance(payload.get("info"), dict) and "contextTokens" not in stats:  # Codex
+            info = payload["info"]
+            last, total = info.get("last_token_usage") or {}, info.get("total_token_usage") or {}
+            stats["contextTokens"] = int(last.get("input_tokens") or 0) + int(last.get("output_tokens") or 0)
+            stats["contextWindow"] = info.get("model_context_window")
+            stats["tokensUsed"] = total.get("total_tokens")
+        elif item.get("type") == "turn_context" and "model" not in stats:
+            stats["model"] = payload.get("model")
+            stats["effort"] = payload.get("effort") or payload.get("reasoning_effort")
+        if "contextTokens" in stats and stats.get("model"):
+            break
+    return {k: v for k, v in stats.items() if v not in (None, "")}
 
 
 def classify(event):
@@ -151,30 +194,51 @@ def main(argv=None):
              "question": "needs-you", "stop": "finished", "session_end": "ended"}[kind]
     cache = CACHE / f"{args.tool}-{session}"
     try:
-        previous = cache.read_text().strip()
-    except OSError:
-        previous = ""
-    if kind == "tool" and previous == "working":
-        return 0  # nothing new: the page already says working
+        memory = json.loads(cache.read_text())
+        memory = memory if isinstance(memory, dict) else {}
+    except (OSError, ValueError):
+        memory = {}
+    now = time.time()
+    if kind == "tool":
+        memory["tools"] = int(memory.get("tools") or 0) + 1
+        if event.get("tool_name"):
+            memory["lastTool"] = str(event["tool_name"])[:64]
+    quiet = kind == "tool" and memory.get("state") == "working" and now - float(memory.get("sent") or 0) < HEARTBEAT_SECONDS
+    memory["state"] = state
+    if not quiet:
+        memory["sent"] = now
     try:
         CACHE.mkdir(parents=True, exist_ok=True, mode=0o700)
         if kind == "session_end":
             cache.unlink(missing_ok=True)
         else:
-            cache.write_text(state)
+            cache.write_text(json.dumps(memory))
     except OSError:
         pass
+    if quiet:
+        return 0  # counted; the next heartbeat carries it
     names = host_names()
     arguments = {"event": kind, "tool": args.tool, "host": names[0], "session": session, "detail": detail}
+    stats = transcript_stats(event.get("transcript_path"))
+    if event.get("model") and isinstance(event.get("model"), str):
+        stats.setdefault("model", event["model"])
+    stats.update({k: memory[k] for k in ("tools", "lastTool") if memory.get(k) is not None})
     folder = event.get("cwd") or os.getcwd()
-    if kind in ("session_start", "prompt") and isinstance(folder, str):
+    if kind in ("session_start", "prompt", "stop") and isinstance(folder, str):
         top = git(folder, "rev-parse", "--show-toplevel")
-        remote = git(top or folder, "config", "--get", "remote.origin.url")
-        arguments.update({"cwd": os.path.realpath(folder), "home": os.path.realpath(os.path.expanduser("~"))})
         if top:
-            arguments["repo_root"] = os.path.realpath(top)
-        if remote:
-            arguments["remote"] = re.sub(r"^([a-z][a-z0-9+.-]*://)[^@/]+@", r"\1", remote, flags=re.I)
+            stats.setdefault("branch", git(top, "rev-parse", "--abbrev-ref", "HEAD"))
+            changed = git(top, "status", "--porcelain", "--untracked-files=normal")
+            stats["changedFiles"] = len([line for line in changed.splitlines() if line.strip()])
+        if kind != "stop":
+            remote = git(top or folder, "config", "--get", "remote.origin.url")
+            arguments.update({"cwd": os.path.realpath(folder), "home": os.path.realpath(os.path.expanduser("~"))})
+            if top:
+                arguments["repo_root"] = os.path.realpath(top)
+            if remote:
+                arguments["remote"] = re.sub(r"^([a-z][a-z0-9+.-]*://)[^@/]+@", r"\1", remote, flags=re.I)
+    if stats:
+        arguments["stats"] = {k: v for k, v in stats.items() if v not in (None, "")}
     if not args.foreground and hasattr(os, "fork"):
         try:
             if os.fork() != 0:

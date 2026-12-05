@@ -51,6 +51,12 @@ Dashboard:
   notify your targets without filling the activity feed.
   The page fetches only the agents every 5 seconds while it is open (2 to 30,
   set on the page or under Customize, per browser; Paused refresh pauses it).
+  Each card shows a running clock for the current turn, the branch and number
+  of changed files, an activity strip for the last hour, and the model, turns,
+  tool calls and context size (with a meter where the window is known), in the
+  dashboard's console style; the top row is stat tiles like Home's. The hook
+  sends those numbers, read from the end of the agent's transcript, and a tool
+  count at most every 15 seconds while it works.
 - **Nodes after day one.**
   - `node_enroll.py update-bundle <id>` builds a bundle that brings a
     registered node's collector up to date, and `prepare_node.py update` on

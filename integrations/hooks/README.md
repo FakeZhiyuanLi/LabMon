@@ -66,11 +66,15 @@ agent: install the LabMon skill (Claude Code) or paste
 `labmon_agent_state.py` tells the hub what each coding agent is doing, so the
 **Agents** page (and its wall view, `#agents/wall`, for a monitor) shows which
 agents need you, which are working and which finished. It needs the `write`
-role. It sends only the state and one short line: the question, the permission
-asked for, or the first line of the agent's last message; never the
-conversation. A tool call while the agent is already working is not sent at
-all, and every report goes out from a background process, so the agent never
-waits for the hub.
+role. It sends the state, one short line (the question, the permission asked
+for, or the first line of the agent's last message) and a few numbers: the
+model and effort, Git branch and number of changed files, context size (and
+window, for Codex), tokens used, tool calls and the last tool's name. It never
+sends the conversation. Tool calls are counted locally and sent at most every
+15 seconds while the agent works, and every report goes out from a background
+process, so the agent never waits for the hub. The hub adds turns, a running
+clock for the current turn, the last turn's length and an hour-long activity
+strip.
 
 | Hook event | Shown as |
 |---|---|

@@ -176,7 +176,9 @@ TOOLS = [
            "session": {"type": "string", "maxLength": 128, "description": "The agent's session id"},
            "cwd": {"type": "string", "maxLength": 1000}, "remote": {"type": "string", "maxLength": 1000},
            "home": {"type": "string", "maxLength": 1000}, "repo_root": {"type": "string", "maxLength": 1000},
-           "detail": {"type": "string", "maxLength": 1000, "description": "One line: the question, the permission asked for, or the last message"}},
+           "detail": {"type": "string", "maxLength": 1000, "description": "One line: the question, the permission asked for, or the last message"},
+           "stats": {"type": "object", "description": "Numbers about the session: model, effort, branch, changedFiles, contextTokens, "
+                     "contextWindow, tokensUsed, tools, lastTool"}},
           ["event", "tool", "host", "session"], WRITE),
     _tool("note_add", "Add a note", "Add a note to a project's activity feed. Use kind handoff at the end of a work "
           "session: what changed, where it stands, the next step and open questions, for the next agent to read first.", ops.note_add,
@@ -184,7 +186,7 @@ TOOLS = [
            "kind": {"type": "string", "enum": ["note", "handoff"], "description": "note (default) or handoff"}}, ["project_id", "text"], WRITE),
 ]
 TOOLS_BY_NAME = {tool["name"]: tool for tool in TOOLS}
-OBJECT_ARGUMENTS = {"spec", "fields", "card"}
+OBJECT_ARGUMENTS = {"spec", "fields", "card", "stats"}
 
 
 def public_tool(tool):

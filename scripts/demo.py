@@ -255,10 +255,33 @@ def seed(app, now):
         ("working", "codex", "pi", "e88f02", "/home/demo/code/zigbee", None, "", 26 * 60),
     ]
     event = {"needs-you": "permission", "finished": "stop", "working": "prompt", "idle": "session_start"}
+    stats = {
+        "a1f3c9": {"model": "claude-opus-5-5", "effort": "high", "branch": "quantize-8bit", "changedFiles": 4, "contextTokens": 142000, "tools": 61, "lastTool": "Bash"},
+        "b72d10": {"model": "gpt-6.2-sol", "branch": "main", "contextTokens": 118000, "contextWindow": 475000, "tokensUsed": 2400000, "tools": 88, "lastTool": "apply_patch"},
+        "c09e44": {"model": "claude-sonnet-5-5", "branch": "jellyfin-hw", "changedFiles": 2, "contextTokens": 63000, "tools": 23, "lastTool": "Edit"},
+        "d5512a": {"model": "claude-haiku-5-5", "branch": "main", "contextTokens": 9000, "tools": 3, "lastTool": "Read"},
+        "e88f02": {"model": "gpt-6.1-sol", "branch": "pairing", "contextTokens": 301000, "contextWindow": 475000, "tools": 140, "lastTool": "shell"},
+    }
+    # Each session's last hour as (state, minutes ago it began), oldest first.
+    history = {
+        "a1f3c9": [("idle", 70), ("working", 52), ("finished", 38), ("working", 31), ("needs-you", 4)],
+        "b72d10": [("working", 58), ("needs-you", 41), ("working", 39), ("finished", 12)],
+        "c09e44": [("finished", 75), ("working", 2)],
+        "d5512a": [("working", 64), ("finished", 47), ("idle", 40)],
+        "e88f02": [("working", 50), ("needs-you", 35), ("working", 33)],
+    }
+    turns = {"a1f3c9": (6, 31 * 60), "b72d10": (9, 39 * 60), "c09e44": (3, 2 * 60), "d5512a": (2, None), "e88f02": (14, 33 * 60)}
     for state, tool, host, session, cwd, project, detail, age in agents:
-        app.agents.report(event[state], tool=tool, host=host, session=session, cwd=cwd, project_id=projects.get(project), detail=detail, author=VIEWER)
+        ident = f"{host}:{tool}:{session}"
+        app.agents.report(event[state], tool=tool, host=host, session=session, cwd=cwd, project_id=projects.get(project), detail=detail,
+                          author=VIEWER, stats=stats[session])
+        count, turn_age = turns[session]
         with store.connection(True) as db:
-            db.execute("UPDATE agent_sessions SET state_since=?, updated_at=? WHERE id=?", (now - age, now - age, f"{host}:{tool}:{session}"))
+            db.execute("UPDATE agent_sessions SET state_since=?, updated_at=?, started_at=?, turns=?, turn_started=?, last_turn_seconds=? WHERE id=?",
+                       (now - age, now - (age if state != "working" else 40), now - 80 * 60, count,
+                        now - turn_age if turn_age else None, 14 * 60 + 5, ident))
+            db.execute("DELETE FROM agent_events WHERE session_id=?", (ident,))
+            db.executemany("INSERT INTO agent_events VALUES (?,?,?)", [(ident, s, now - m * 60) for s, m in history[session]])
     # History: a day at poll resolution and 30 days of hourly averages, so every chart range has data.
     with store.connection(True) as db:
         for node in NODES:

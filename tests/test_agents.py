@@ -98,6 +98,75 @@ class StoreTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT COUNT(*) FROM agent_sessions").fetchone()[0], MAX_SESSIONS)
 
 
+class StatsTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.clock = Clock()
+        self.store = TrackerStore(self.temp.name, self.clock)
+        self.agents = AgentStore(self.store)
+
+    def report(self, event, stats=None, detail=""):
+        return self.agents.report(event, tool="claude", host="ms1", session="s1", detail=detail, stats=stats)
+
+    def test_stats_merge_turns_count_and_the_last_hour_is_a_timeline(self):
+        self.report("session_start", {"model": "claude-opus-5-5", "branch": "main", "bogus": "x", "tools": -3})
+        self.clock.now += 600
+        first = self.report("prompt", {"changedFiles": 2})
+        self.assertEqual((first["turns"], first["turnSeconds"]), (1, 0))
+        self.assertEqual(first["stats"], {"model": "claude-opus-5-5", "branch": "main", "changedFiles": 2}, "unknown or bad numbers are dropped")
+        self.clock.now += 90
+        beat = self.report("tool", {"tools": 12, "lastTool": "Bash", "contextTokens": 50000})
+        self.assertEqual((beat["state"], beat["turnSeconds"], beat["stats"]["tools"]), ("working", 90, 12))
+        self.clock.now += 30
+        done = self.report("stop", {"contextTokens": 52000}, "Done.")
+        self.assertEqual((done["state"], done["lastTurnSeconds"], done["turnSeconds"]), ("finished", 120, None))
+        self.assertEqual(done["stats"]["contextTokens"], 52000)
+        self.clock.now += 60
+        second = self.report("prompt")
+        self.assertEqual(second["turns"], 2)
+        timeline = second["timeline"]
+        self.assertEqual([seg[0] for seg in timeline], ["idle", "working", "finished", "working"])
+        self.assertEqual(timeline[0][1], 780, "the strip starts when the session did (13 minutes ago)")
+        self.clock.now += 3600
+        later = self.agents.sessions()[0]["timeline"]
+        self.assertEqual(later, [["working", 3600, 0]], "an hour later, the strip begins in the state the session was in then")
+        self.assertEqual(timeline[-1][2], 0)
+        summary = self.agents.summary()
+        self.assertEqual((summary["turns"], summary["toolCalls"], summary["machines"]), (2, 12, 1))
+
+    def test_an_older_agent_table_gains_the_new_columns(self):
+        with self.store.connection(True) as db:
+            db.execute("DROP TABLE agent_sessions")
+            db.execute("CREATE TABLE agent_sessions (id TEXT PRIMARY KEY, tool TEXT NOT NULL, host TEXT NOT NULL, session TEXT NOT NULL, cwd TEXT, "
+                       "project_id TEXT, state TEXT NOT NULL, detail TEXT, state_since REAL NOT NULL, updated_at REAL NOT NULL, started_at REAL NOT NULL, "
+                       "author TEXT, seen INTEGER NOT NULL DEFAULT 0)")
+            db.execute("INSERT INTO agent_sessions VALUES ('ms1:claude:old','claude','ms1','old',NULL,NULL,'working',NULL,?,?,?,NULL,0)", (NOW, NOW, NOW))
+        agents = AgentStore(self.store)
+        old = agents.sessions()[0]
+        self.assertEqual((old["turns"], old["stats"], old["timeline"]), (0, {}, []))
+        self.assertEqual(agents.report("prompt", tool="claude", host="ms1", session="old")["turns"], 1)
+
+
+class HookStatsTests(unittest.TestCase):
+    def test_transcripts_give_model_branch_and_context(self):
+        with tempfile.TemporaryDirectory() as temp:
+            claude = Path(temp) / "c.jsonl"
+            claude.write_text("first line may be cut\n" + json.dumps({"type": "assistant", "gitBranch": "main", "effort": "high", "message": {
+                "role": "assistant", "model": "claude-opus-5-5", "usage": {"input_tokens": 2, "cache_creation_input_tokens": 1000, "cache_read_input_tokens": 50000}}}) + "\n")
+            self.assertEqual(hook.transcript_stats(str(claude)),
+                             {"contextTokens": 51002, "model": "claude-opus-5-5", "effort": "high", "branch": "main"})
+            codex = Path(temp) / "x.jsonl"
+            codex.write_text("\n".join(json.dumps(x) for x in [
+                {"type": "session_meta"},
+                {"type": "turn_context", "payload": {"model": "gpt-6.2-sol"}},
+                {"type": "event_msg", "payload": {"type": "token_count", "info": {"last_token_usage": {"input_tokens": 90000, "output_tokens": 1000},
+                                                                               "total_token_usage": {"total_tokens": 2400000}, "model_context_window": 475000}}}]) + "\n")
+            self.assertEqual(hook.transcript_stats(str(codex)),
+                             {"contextTokens": 91000, "contextWindow": 475000, "tokensUsed": 2400000, "model": "gpt-6.2-sol"})
+            self.assertEqual(hook.transcript_stats(str(Path(temp) / "missing")), {})
+
+
 class AlertTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
