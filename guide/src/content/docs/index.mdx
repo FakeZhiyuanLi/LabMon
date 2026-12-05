@@ -18,11 +18,11 @@ hero:
 
 import { Image } from 'astro:assets';
 import { CardGrid, LinkCard } from '@astrojs/starlight/components';
-import shot from '../../assets/screenshot.jpg';
+import shot from '../../assets/screens/home.jpg';
 
 <Image
 	src={shot}
-	alt="The LabMon home page with made-up nodes: a status banner, cluster totals, things that need attention beside firing alerts, 7- and 30-day charts, and node cards"
+	alt="The LabMon home page in the demo: a banner saying seven things need attention, cluster totals for nodes, CPU, memory, disk, network and services, a list of what needs attention beside the firing alerts, and two charts; the sidebar lists Home, Agents, Nodes, Services, Catalog, Projects, Tasks, Activity, Tailnet and Settings"
 	class="labmon-shot"
 	widths={[800, 1600]}
 	sizes="(min-width: 72rem) 70rem, 100vw"

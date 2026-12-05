@@ -17,6 +17,15 @@ The user guide at <https://docs.labmon.betanine.dev/>, built with
 When a README section changes (install, nodes, services, security model),
 update the matching hand-written page too.
 
+## Screenshots
+
+The pictures in `src/assets/screens/` come from `labmon demo` (made-up nodes,
+projects and agents). After a change to what a page looks like, take them
+again with `scripts/screenshots.mjs`; it needs Node 22+ and a Chrome started
+with remote debugging (the script's header has the commands), and takes all
+of them, or only the ones you name. Look at each before committing: the
+demo's clock and numbers move, so a shot can catch something odd.
+
 ## Work on it
 
 Needs Node 18.20.8+ (Node 24 on ms1) and Python 3.9+.

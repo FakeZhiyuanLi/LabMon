@@ -31,6 +31,8 @@ The hub refuses a draft that is based on an older layout, so two editors
 cannot overwrite each other. If that happens, open the editor again and redo
 the change.
 
+![The layout editor: the dashboard's name and its sidebar pages with buttons to move or remove each, and the Home page's ten widgets with an Add widget control](../../../assets/screens/layout.jpg)
+
 ## Through an agent
 
 Ask your agent for the change in plain words, for example *"add a 24-hour disk

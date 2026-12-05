@@ -14,6 +14,13 @@ A project has a name, a status, the node it runs on, links (for example its
 web address and repository), the services it depends on, a next action and
 notes.
 
+![The Projects page: two sunset candidates quiet for 90 days or more, a search box and status filters, then projects grouped by status, each with its node, description, next action, last activity, open tasks and a link](../../../assets/screens/projects.jpg)
+
+Click a project to open its panel: its links, next action, latest handoff,
+where the work happens, its catalog cards, open tasks, and notes and history.
+
+![A project's side panel for Family photo backup: its status and node, a link, the next action, the latest handoff from an agent, where the work happens, a catalog card, two open tasks and its notes](../../../assets/screens/project-panel.jpg)
+
 | Status | Meaning |
 |---|---|
 | `planned` | Not started |

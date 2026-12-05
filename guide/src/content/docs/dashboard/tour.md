@@ -42,6 +42,8 @@ updates with every poll while it is open.
 | **Network** | Traffic in and out, and each node compared with the busiest one, with its last 24 hours. |
 | **Services**, **Environments** | What is not running first, then the rest by node. Select one for its history; **Back** returns to the panel. |
 
+![The CPU breakdown panel open beside the home page: 21.6% of 40 cores in use, the busiest node, the hottest node at 92 °C and the highest load, then each node with its cores, load, temperature and a 24-hour chart](../../../assets/screens/breakdown.jpg)
+
 A totals widget limited to some nodes breaks down only those nodes. Programs
 are listed by name only, never with their arguments. <kbd>Esc</kbd> closes the
 panel, and so does going to another page.
@@ -57,6 +59,8 @@ the value at that moment. On a phone, drag along the chart. The readout shows:
   ≈, because they use today's size); in and out together for network;
 - **highest in view** or **lowest in view** at the peak and the low.
 
+![A node's CPU chart in the side panel, with range buttons from 1 hour to 90 days; the pointer rests on the chart and the readout shows CPU 61.9%, about 5 of 8 cores busy, the temperature and clock speed, and the time](../../../assets/screens/chart.jpg)
+
 On the 7-, 30- and 90-day ranges each point is an hourly average, and the
 readout says which hour. Each 24-hour chart in a breakdown has a line under
 it with the average, the peak and when it was, and the low. A refresh waits
@@ -68,6 +72,8 @@ pointer.
 The search box in the top bar (<kbd>⌘K</kbd>, or <kbd>Ctrl</kbd>+<kbd>K</kbd>
 on Windows and Linux) jumps to any page, node, service, container, project,
 task or catalog card. <kbd>/</kbd> searches the current page.
+
+![The search box with the word media typed in, listing the node media, the catalog card Media library MCP and the project Media server](../../../assets/screens/search-closeup.jpg)
 
 ## Keyboard shortcuts
 
@@ -102,7 +108,11 @@ hub, so each device can differ:
 
 Hover over any chart to read its value at that time.
 
+![The Customize dialog: theme, density, temperature unit, refresh rate, the Agents page's update rate and window, the node table's columns, a link to LabMon settings and the pages shown in the sidebar](../../../assets/screens/customize-closeup.jpg)
+
 ## Reading node health
+
+![A node's page for gpu, marked Needs a look because its CPU is at 92 °C and throttling: charts for CPU, memory, disk, network, temperature and throttling with range buttons, its services and project, and its busiest processes](../../../assets/screens/node.jpg)
 
 - A node is **not reporting** when the hub cannot reach it. After 5 minutes
   (by default) this raises an alert.

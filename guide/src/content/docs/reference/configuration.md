@@ -50,6 +50,8 @@ People with the `write` role can change the poll interval, history retention,
 restart, recorded in the activity feed, and keeps a backup of the old file as
 `config.json.bak-<time>` (the newest 10 are kept).
 
+![The Configuration tab of LabMon settings: the poll interval, how long hourly history is kept, when things are called quiet and suggested for archiving, extra health-check hosts, notifications, and the alert rules with their thresholds and defaults](../../../assets/screens/settings.jpg)
+
 Access, notification targets, the bind address and port, the public endpoint,
 the SSH key and the paths are shown read-only. Change them in the file, then
 restart the hub:

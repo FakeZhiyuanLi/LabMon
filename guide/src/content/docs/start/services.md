@@ -40,7 +40,11 @@ The
 has an example of each.
 
 Glances runs the reader about every 30 seconds, so a change shows up within a
-minute. To print a fresh suggestion of what to list:
+minute on the **Services** page.
+
+![The Services page: each node with its listed services, running, failed or not running, and how long each has run or when it last ran; filters for problems, running and not running](../../../assets/screens/services.jpg)
+
+To print a fresh suggestion of what to list:
 
 ```sh
 python3 ~/.local/share/labmon-agent/read_services.py --suggest

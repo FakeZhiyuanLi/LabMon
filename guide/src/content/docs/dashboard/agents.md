@@ -8,6 +8,8 @@ the hub, so you can see at a glance which agents need you, which are working
 and which finished. Leave its wall view (`#agents/wall`) open on a spare
 monitor.
 
+![The Agents page in the demo: tiles for 3 agents working, 1 needing you, 1 finished and 35 turns, then the Working group with three cards (one of them in the background) and the Needs you group; each card has a status, a running clock, the project, branch, machine and folder, an activity strip and its model, turns, tools and context](../../../assets/screens/agents.jpg)
+
 Each agent reports through its own hooks. To set them up, see
 [the hook's README](https://github.com/FakeZhiyuanLi/LabMon/blob/main/integrations/hooks/README.md).
 A session shows up within a second of its first report.
@@ -28,8 +30,14 @@ context size.
 
 The strip under the title shows what the agent did, from its first action (or
 the start of the window) to now. Hover a stretch to see the turn, when and for
-how long, the tool calls made, and the question or last message. Click a card
-to open a panel with everything the agent reported and its history.
+how long, the tool calls made, and the question or last message.
+
+![An agent card that needs you, with the pointer on its activity strip; the hover card reads Working, turn 5, 03:04 to 03:31, 27 minutes, 9 tool calls: Bash, Read](../../../assets/screens/agents-hover-closeup.jpg)
+
+Click a card to open a panel with everything the agent reported and its
+history, newest first.
+
+![An agent's side panel: the question it asks, its activity strip, details such as machine, folder, branch, model, context, turns and tool calls, and its history of states, each with its turn, length, tool calls or message and time](../../../assets/screens/agents-panel.jpg)
 
 ## How far back it looks
 

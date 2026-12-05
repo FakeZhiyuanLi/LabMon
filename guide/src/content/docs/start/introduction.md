@@ -12,7 +12,7 @@ You can change the dashboard in the browser, or **ask an agent** (Claude Code,
 Codex CLI, Gemini CLI and others) to do it. The agent proposes a change, you
 open a preview link, and the change goes live only when you approve it.
 
-![The LabMon home page with made-up nodes: a status banner, cluster totals, things that need attention beside firing alerts, 7- and 30-day charts, and node cards](../../../assets/screenshot.jpg)
+![The LabMon home page in the demo: a banner saying seven things need attention, cluster totals for nodes, CPU, memory, disk, network and services, a list of what needs attention beside the firing alerts, and two charts; the sidebar lists Home, Agents, Nodes, Services, Catalog, Projects, Tasks, Activity, Tailnet and Settings](../../../assets/screens/home.jpg)
 
 ## What it shows
 

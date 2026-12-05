@@ -28,7 +28,7 @@
 	--sl-color-black: #ffffff;
 }
 
-/* The dashboard screenshot on the home page. */
+/* The dashboard screenshot on the home page (guide/scripts/screenshots.mjs takes it). */
 .labmon-shot {
 	display: block;
 	width: 100%;
@@ -54,4 +54,14 @@
 		--sl-color-gray-6: #f1f3f5;
 		--sl-color-black: #ffffff;
 	}
+}
+
+/* Screenshots in the pages (src/assets/screens): framed, so their dark edges stay apart from the page. Close-ups are
+   taken at twice the resolution; shown no wider than this, their text is about the size of the full-page shots'. */
+.sl-markdown-content img {
+	border: 1px solid var(--sl-color-gray-5);
+	border-radius: 0.5rem;
+}
+.sl-markdown-content img[src*='-closeup'] {
+	max-width: min(100%, 30rem);
 }
