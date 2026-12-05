@@ -10,7 +10,7 @@ import { BUILTIN_PAGES, resolveRoute, pageOf, pageTitle, navHTML, renderPage, hi
 import { renderNodes, selectedNodeId } from "./nodes.js";
 import { renderProjectList, renderProjectDetail, renderProjectPanel, defaultProjectFilters } from "./projects.js";
 import { renderTasks, defaultTaskFilters } from "./tasks.js";
-import { renderActivity, defaultActivityFilters } from "./activity.js";
+import { renderActivity, defaultActivityFilters, expandedNotes } from "./activity.js";
 import { renderServices, defaultServiceFilters, failedServiceCount } from "./services.js";
 import { renderTailnet } from "./tailnet.js";
 import { renderCatalog, renderCatalogCard, defaultCatalogFilters } from "./catalog.js";
@@ -890,6 +890,17 @@ $("#view").addEventListener("focusout", () => {
   }, 0);
 });
 $("#editor").addEventListener("close", () => state.pendingRender && render());
+// Notes opened with "Full note" stay open across the re-render each poll (activity.js expandedNotes).
+document.addEventListener(
+  "toggle",
+  (event) => {
+    const id = event.target.dataset?.note;
+    if (id === undefined) return;
+    if (event.target.open) expandedNotes.add(id);
+    else expandedNotes.delete(id);
+  },
+  true,
+);
 // "toggle" does not bubble, so listen while it is captured.
 $("#view").addEventListener(
   "toggle",

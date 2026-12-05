@@ -4,7 +4,7 @@ import { projectCards } from "./catalog.js";
 import { esc, label, ago, shortDate, isOverdue, isNum, daysSince, dateTime } from "./format.js";
 import { dot, projectPill, linkButtons, placeChip, empty, sectionHead, NON_NODE_LABELS, historyAttrs } from "./ui.js";
 import { serviceLevel, serviceText } from "./health.js";
-import { collapseRepeats, repeatBadge, activityTag, isWritten } from "./activity.js";
+import { collapseRepeats, repeatBadge, activityTag, activityText, isWritten, who } from "./activity.js";
 
 const GROUPS = [
   ["active", "Live"],
@@ -25,10 +25,10 @@ export function quietness(p, rules) {
   if (days >= (rules?.quiet_days ?? 30)) return { level: "neutral", text: "Quiet", days: Math.floor(days) };
   return null;
 }
-// A note in a project's feed: handoffs and notes keep their line breaks and say who wrote them.
+// An entry in a project's feed: notes and handoffs as a summary with their full text one click away.
 const feedItem = (a) =>
-  `<li${isWritten(a) ? ' class="is-written"' : ""}><span class="feed-text">${activityTag(a)}${esc(a.text)}${repeatBadge(a)}</span>` +
-  `<span class="feed-meta">${a.repeat > 1 ? "latest " : ""}${esc(ago(a.createdAt))}${a.author ? ` · by ${esc(a.author)}` : ""}</span></li>`;
+  `<li${isWritten(a) ? ' class="is-written"' : ""}><div class="feed-text">${activityTag(a)}${activityText(a)}${repeatBadge(a)}</div>` +
+  `<span class="feed-meta">${a.repeat > 1 ? "latest " : ""}${esc(ago(a.createdAt))}${a.author ? ` · by ${esc(who(a.author))}` : ""}</span></li>`;
 
 // Where the project's work happens: agents starting in one of these read its context (project_context).
 const workspacesList = (p) =>
@@ -40,7 +40,7 @@ function latestHandoff(p, activity) {
   const h = activity.find((a) => a.projectId === p.id && a.kind === "handoff");
   if (!h) return "";
   return `<div class="handoff"><p class="handoff-head"><span class="tag tag-handoff">Latest handoff</span>` +
-    `<span class="feed-meta">${esc(ago(h.createdAt))}${h.author ? ` · by ${esc(h.author)}` : ""}</span></p><p class="handoff-text">${esc(h.text)}</p></div>`;
+    `<span class="feed-meta">${esc(ago(h.createdAt))}${h.author ? ` · by ${esc(who(h.author))}` : ""}</span></p><p class="handoff-text">${esc(h.text)}</p></div>`;
 }
 
 const quietTag = (q) => (q ? ` <span class="tag ${q.level === "warn" ? "tag-warn" : "tag-muted"}" title="No activity for ${q.days} days">${esc(q.text)}</span>` : "");

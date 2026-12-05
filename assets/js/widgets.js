@@ -6,7 +6,7 @@
 import { esc, pct, rate, ago, label, shortDate, isOverdue, isNum, num, safeURL, hostOf, temp } from "./format.js";
 import { attentionItems, nodeLevel, NODE_TEXT, serviceCounts, serviceLevel, serviceText } from "./health.js";
 import { dot, pill, meter, sparkline, isHourlyRange, empty, sectionHead, linkButtons, placeChip, projectPill, NO_NODES_HINT, environmentRow, sortEnvironments, envLevel, historyAttrs } from "./ui.js";
-import { collapseRepeats, repeatBadge, activityTag } from "./activity.js";
+import { collapseRepeats, repeatBadge, activityTag, activityText, who } from "./activity.js";
 import { clusterTotals, totalsStrip, nodeTable } from "./nodes.js";
 import { deviceTable, keyState } from "./tailnet.js";
 import { metricAttrs, METRIC_OF_KEY } from "./metric.js";
@@ -218,8 +218,8 @@ function recentActivity(data, w) {
       items
         .map(
           (a) =>
-            `<li><span class="feed-text">${activityTag(a)}${esc(a.text)}${repeatBadge(a)}</span>` +
-            `<span class="feed-meta">${esc([names[a.projectId], ago(a.createdAt)].filter(Boolean).join(" · "))}</span></li>`,
+            `<li><div class="feed-text">${activityTag(a)}${activityText(a)}${repeatBadge(a)}</div>` +
+            `<span class="feed-meta">${esc([names[a.projectId], ago(a.createdAt), a.author && "by " + who(a.author)].filter(Boolean).join(" · "))}</span></li>`,
         )
         .join("") +
       `</ul>`

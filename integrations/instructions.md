@@ -46,9 +46,11 @@ its workspaces: the folders and Git repositories where its work happens.
   --home "$HOME" --repo-root "$(git rev-parse --show-toplevel)" --remote URL`).
   Read the latest handoff, the next action and the open tasks before you start.
 - **Finishing work.** When you changed the project's state, call `note_add`
-  with `kind: "handoff"`: what you changed, where it stands (what works, what
-  is unfinished or unverified), the next step and open questions, in under
-  about 15 lines. Update `nextAction` or `status` with `project_update` when
+  with `kind: "handoff"`. The dashboard shows its first line as the summary,
+  so start with one plain line (under about 100 characters) saying what
+  happened, then short lines `Works:`, `Unfinished:` or `Unverified:`, and
+  `Next:`, under about 8 lines in all. Leave out hashes, full paths, byte
+  counts and test tallies unless the next session needs them. Update `nextAction` or `status` with `project_update` when
   they changed, and add or close tasks (CLI: `labmon note add ID TEXT --handoff`).
 - **No match.** If `project_context` finds no project, it lists the projects
   without workspaces. Ask the user which one this is, then add the folder or

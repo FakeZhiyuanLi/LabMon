@@ -881,5 +881,21 @@ dialog.drawer.drawer-wide { width: min(860px, 100vw); }
 .drawer-body .handoff { margin-bottom: 0; }
 .handoff-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
 .handoff-text { white-space: pre-line; overflow-wrap: anywhere; color: var(--text); font-size: 13px; }
-.feed li.is-written .feed-text { white-space: pre-line; }
 .detail-section .facts + .sub-head, .detail-section .prose + .sub-head { margin-top: 14px; }
+
+/* ---- activity entries: summary, next step, full text on request ---------------------- */
+.act-body { display: block; min-width: 0; }
+.act-sum { overflow-wrap: anywhere; }
+.feed li.is-written .act-sum, .timeline .is-note .act-sum { color: var(--text); }
+.act-line { color: var(--text-2); overflow-wrap: anywhere; }
+.act-next { display: block; margin-top: 2px; color: var(--text-2); font-size: 12.5px; overflow-wrap: anywhere; }
+.act-next b { margin-right: 6px; color: var(--accent); font-size: 10.5px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }
+.act-more { margin-top: 2px; }
+.act-more summary { display: inline-block; cursor: pointer; list-style: none; color: var(--text-3); font-size: 12px; }
+.act-more summary::-webkit-details-marker { display: none; }
+.act-more summary::before { content: "▸ "; }
+.act-more[open] summary::before { content: "▾ "; }
+.act-more summary:hover { color: var(--accent); }
+.act-more summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 2px; }
+.act-full { margin-top: 4px; padding: 8px 10px; max-height: 320px; overflow: auto; white-space: pre-line; overflow-wrap: anywhere;
+  border-radius: var(--radius-sm); background: var(--surface-2); color: var(--text-2); font-size: 12.5px; }
