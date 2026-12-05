@@ -70,6 +70,11 @@ def remember(path, node_id: str, password: str) -> None:
     _write(path, document)
 
 
+def password_of(path, node_id: str) -> str | None:
+    """The node's collector password, or None if the hub has none for it."""
+    return _read(Path(path).expanduser()).get(node_id)
+
+
 def forget(path, node_id: str) -> bool:
     path = Path(path).expanduser()
     document = _read(path)

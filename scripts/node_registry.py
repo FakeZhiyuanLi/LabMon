@@ -10,6 +10,7 @@ SSH with a pinned host key (``ssh_target``, ``ssh_host_key``, optional
   validate                 check the registry file
   check-tailscale          compare the registry with `tailscale status --json`
   retire <id> [--apply]    stop monitoring a node (keeps its record)
+  remove <id> [--apply]    delete a retired node's record, so the same id can be added again
 """
 from __future__ import annotations
 
@@ -301,6 +302,26 @@ def retire(node_id: str, *, registry_path: Path, state_dir: Path, apply: bool = 
     return receipt
 
 
+def remove(node_id: str, *, registry_path: Path, state_dir: Path, apply: bool = False) -> dict:
+    """Delete a retired node's record. Only retired nodes: retiring first is what stops the hub reading it."""
+    document = load_registry(registry_path)
+    row = next((r for r in document["nodes"] if r["id"] == node_id), None)
+    if row is None:
+        raise RegistryError(f"{node_id} is not in the registry")
+    if not row.get("retired_at"):
+        raise RegistryError(f"{node_id} is still monitored; retire it first: node_registry.py retire {node_id} --apply")
+    candidate = {**copy.deepcopy(document), "nodes": [copy.deepcopy(r) for r in document["nodes"] if r["id"] != node_id]}
+    validate_registry(candidate)
+    receipt = {"version": 1, "at": now(), "action": "remove", "node": node_id, "ok": True, "applied": False, "removed": row}
+    if apply:
+        receipt["backup"] = backup(registry_path, state_dir)
+        safe_json(registry_path, candidate)
+        receipt["applied"] = True
+        receipt["receipt"] = write_receipt(state_dir, "remove", node_id, receipt)
+        receipt["next"] = f"To add it again: python3 scripts/node_enroll.py bundle {node_id} --role ..."
+    return receipt
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--config", help="LabMon config file (default: $LABMON_CONFIG or ~/.config/labmon/config.json)")
@@ -311,11 +332,16 @@ def main(argv: list[str] | None = None) -> int:
     retire_parser = sub.add_parser("retire", help="stop monitoring a node; its record is kept")
     retire_parser.add_argument("node")
     retire_parser.add_argument("--apply", action="store_true", help="write the change (default is a dry run)")
+    remove_parser = sub.add_parser("remove", help="delete a retired node's record, so the id can be added again")
+    remove_parser.add_argument("node")
+    remove_parser.add_argument("--apply", action="store_true", help="write the change (default is a dry run)")
     args = parser.parse_args(argv)
     try:
         config = load_config(args.config)
         if args.command == "retire":
             result = retire(args.node, registry_path=config.registry, state_dir=config.state_dir / "registry", apply=args.apply)
+        elif args.command == "remove":
+            result = remove(args.node, registry_path=config.registry, state_dir=config.state_dir / "registry", apply=args.apply)
         else:
             document = load_registry(config.registry)
             if args.command == "validate":

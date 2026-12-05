@@ -387,7 +387,7 @@ def acl_rule(*, hub_node, hub_ip, nodes, collector_port, dashboard_port, logins=
             "policy has a rule that lets every device reach every port, so replace that rule with the access "
             "you actually use before relying on this.",
             "Each collector added from a bundle also has its own password, so it refuses other callers even "
-            "while the policy is open. Nodes added before LabMon 0.4.1 have none: add them again to get one.",
+            "while the policy is open. Nodes added before LabMon 0.4.1 have none: give one with `node_enroll.py update-bundle <id> --rekey`, then run `prepare_node.py update` on the node.",
             "Run this again after you add or remove a node.",
         ],
     }

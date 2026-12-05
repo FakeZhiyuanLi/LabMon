@@ -37,6 +37,21 @@ Dashboard:
   warnings and Needs-attention items, alerts, chart widgets, the trends and
   named nodes in a total's breakdown, and monitored devices on the Tailnet
   page now open the matching chart, service history, task or node.
+- **Nodes after day one.**
+  - `node_enroll.py update-bundle <id>` builds a bundle that brings a
+    registered node's collector up to date, and `prepare_node.py update` on
+    the node reinstalls the readers and Glances and rewrites `glances.conf`
+    and the service unit (where the Host check and the no-update-check
+    setting live), without touching SSH keys or the service list. It keeps the
+    collector's password; `--rekey` gives a new one, for `password_refused` or
+    nodes added before 0.4.1. This replaces the manual `scp` and `pip` steps,
+    which left out the settings.
+  - `prepare_node.py remove-key` and `restrict-key` work with a bundle of any
+    age, so the uninstall steps work months later.
+  - `node_registry.py remove <id>` deletes a retired node's record (dry run
+    by default, with a backup and a receipt), so the same id can be added
+    again; `bundle` now says which command to use for a registered or retired
+    node.
 - **Fixes from a full review (2026-12-04).**
   - Process names never carry arguments: a program that rewrites its title
     (sshd, nginx, setproctitle, Chromium) showed its command line. The reader

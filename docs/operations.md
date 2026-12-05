@@ -144,7 +144,7 @@ Click any service, container or VM to open its history:
 - the projects that depend on it, and its alerts.
 
 Nodes enrolled before the process view need the process reader added once;
-see [Upgrade the readers on a node](#upgrade-the-readers-on-a-node).
+see [Upgrade the readers and Glances on a node](#upgrade-the-readers-and-glances-on-a-node).
 
 ## The service catalog
 
@@ -198,61 +198,60 @@ systemctl --user restart labmon-hub
 launchctl kickstart -k gui/$(id -u)/local.labmon.hub
 ```
 
-### Upgrade the readers on a node
+### Upgrade the readers and Glances on a node
 
-The readers on a node rarely change. When `CHANGELOG.md` says they did, copy
-the new ones from the hub's `agent/` folder to the node. `bundle` and
-`ssh-add` refuse a node that is already registered, so do it by hand. On the
-hub, for a Tailscale node:
-
-```sh
-cd ~/LabMon
-scp agent/read_*.py agent/macos_sensors.py <user>@<node>:.local/share/labmon-agent/
-```
-
-Then, on the node, restart the collector:
-
-```sh
-# Linux
-systemctl --user restart labmon-agent
-
-# macOS
-launchctl kickstart -k gui/$(id -u)/local.labmon.agent
-```
-
-An SSH node needs no restart: the hub runs the readers each time it polls.
-Copy the same files to `~/.local/share/labmon-agent/` on that node with your
-own SSH access.
-
-### Upgrade Glances on a node
-
-A Tailscale node runs Glances from its own venv, with every package pinned by
-version and hash in `agent/glances-requirements.txt`. When `CHANGELOG.md` says
-the pins changed (for example for a security fix in Glances), copy the file
-from the hub and install from it on the node:
+When `CHANGELOG.md` says the readers, the Glances pins or the collector's
+settings changed, build an **update bundle** for each Tailscale node. It
+carries the current readers, `glances-requirements.txt` and the settings, and
+keeps the collector's password, so the hub keeps reading the node throughout.
+On the hub:
 
 ```sh
 cd ~/LabMon
-scp agent/glances-requirements.txt <user>@<node>:.local/share/labmon-agent/
+python3 scripts/node_enroll.py update-bundle <id>
+python3 scripts/node_enroll.py deliver <id>    # or copy the archive it names and unpack it yourself
 ```
+
+Then, on the node, in the folder that `deliver` printed:
 
 ```sh
-# On the node
-cd ~/.local/share/labmon-agent
-venv/bin/python --version
-venv/bin/pip install --require-hashes -r glances-requirements.txt
+python3 prepare_node.py update
 ```
 
-Then restart the collector as above. Glances releases without known
-vulnerabilities need **Python 3.10 or newer**. If `venv/bin/python --version`
-shows 3.9, the venv can only hold Glances 4.4.1: install a newer Python on the
-node, build the venv again with it, and then run the `pip install` line:
+`update` reinstalls the readers, installs Glances from the pinned and hashed
+requirements (in a new venv if a newer Python is available), and rewrites
+`glances.conf` and the service unit, which hold the Host check and the
+no-update-check setting; then it restarts the collector. It does not touch
+SSH keys or your service list. Like an enrollment bundle, an update bundle
+expires after a day (`--ttl-hours` to change that).
+
+Glances releases without known vulnerabilities need **Python 3.10 or newer**
+on the node. If `update` warns that the collector runs on 3.9, install a newer
+Python there (`python3.12` or similar on the PATH, `~/.local/bin`,
+`/opt/homebrew/bin` or `/usr/local/bin`) and run `update` again.
+
+**A new collector password.** If a node shows `password_refused` (its password
+file and the hub's no longer match, for example after restoring an old
+backup), or it was added before LabMon 0.4.1 and has no password, add
+`--rekey`: the hub switches to a new password at once, and the node accepts it
+when `update` has run there.
+
+**SSH nodes** have no collector to update. To replace their readers, run
+`node_enroll.py ssh-remove --target <user@host>` and then `ssh-add` again with
+the same id after removing its record (see below).
+
+### Add a node again
+
+The registry keeps a retired node's record, and the same id cannot be added
+twice. To add it again, retire it (if it is not yet), remove the record, and
+build a new bundle:
 
 ```sh
-python3.12 -m venv --clear ~/.local/share/labmon-agent/venv
+python3 scripts/node_registry.py retire <id> --apply
+python3 scripts/node_registry.py remove <id>           # a dry run: shows the record it would delete
+python3 scripts/node_registry.py remove <id> --apply   # backs up the registry and writes a receipt
+python3 scripts/node_enroll.py bundle <id> --role "..."
 ```
-
-SSH nodes do not use Glances.
 
 ## Back up and restore
 
@@ -327,7 +326,7 @@ rm ~/Library/LaunchAgents/local.labmon.agent.plist
 ```
 
 ```sh
-# From the node's bundle folder. It removes only the line that enrollment added.
+# From the node's bundle folder (any bundle for this node, however old). It removes only the line that enrollment added.
 python3 prepare_node.py remove-key
 rm -r ~/.local/share/labmon-agent ~/.config/labmon-agent ~/.local/state/labmon-agent
 rm -rf ~/labmon-onboarding   # the bundle, if `deliver` unpacked it here
@@ -374,7 +373,7 @@ need the data (take a backup first).
 | `origin_denied` | The address in the browser is not the hub's own. The hub accepts only its full tailnet name or its Tailscale IP, on its own port: not a short name such as `http://hub:8187/`, `localhost`, a LAN address or a proxy. |
 | `forbidden` | Your Tailscale login's role does not allow this. See the roles in [the security model](../README.md#security-model). |
 | The hub stops after you log out (Linux) | Run `loginctl enable-linger "$(id -un)"` once on the hub. |
-| A node is "not reporting" | `labmon node <id>` shows the last error. `password_refused` means the node's collector has a password the hub does not have (for example after restoring an old backup): add the node again with a new bundle. `timeout` or `unreachable` means the hub cannot reach the collector port: check your Tailscale ACLs, and whether the node's collector (`labmon-agent`) runs: `systemctl --user status labmon-agent` on the node. On a Linux node, run `loginctl enable-linger "$(id -un)"` once so it keeps running after you log out. Its log: `journalctl --user -u labmon-agent` (Linux) or `~/.local/state/labmon-agent/glances.err.log` (macOS). |
+| A node is "not reporting" | `labmon node <id>` shows the last error. `password_refused` means the node's collector has a password the hub does not have (for example after restoring an old backup): build an update bundle with `--rekey` and run `prepare_node.py update` on the node (see [Upgrade the readers and Glances on a node](#upgrade-the-readers-and-glances-on-a-node)). `timeout` or `unreachable` means the hub cannot reach the collector port: check your Tailscale ACLs, and whether the node's collector (`labmon-agent`) runs: `systemctl --user status labmon-agent` on the node. On a Linux node, run `loginctl enable-linger "$(id -un)"` once so it keeps running after you log out. Its log: `journalctl --user -u labmon-agent` (Linux) or `~/.local/state/labmon-agent/glances.err.log` (macOS). |
 | An SSH node is "not reporting" | `labmon node <id>`: `unreachable` means SSH failed (is the machine up, is the hub's key still in its `authorized_keys`?). Run `ssh -i ~/.config/labmon/ssh/labmon_ed25519 user@host` from the hub: it should print one JSON reading. |
 | "SSH host key changed" | The node presented a different host key than the registry records, and the hub stopped reading it. If you reinstalled the machine or rotated its keys, check the new fingerprint on the machine itself, then set `ssh_host_key` in the registry to the new key (`ssh-keyscan -t ed25519 host`, compared with the fingerprint). Otherwise treat it as an attack. |
 | A node's services say "Unknown" | The service list is older than 90 seconds. Run `python3 ~/.local/share/labmon-agent/read_services.py` on the node to see the reader's output. |

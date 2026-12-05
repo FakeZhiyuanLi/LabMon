@@ -133,8 +133,18 @@ On the **hub**, check that:
 </Steps>
 
 After approval, you can run `python3 prepare_node.py remove-key` on the node
-if you want the enrollment key line gone. It removes only the line that
-enrollment added, never a key you log in to the node with.
+if you want the enrollment key line gone, then or months later: it works with
+the bundle however old it is. It removes only the line that enrollment added,
+never a key you log in to the node with.
+
+### Keep a node up to date
+
+When a release changes the readers or the collector, build an update bundle
+on the hub with `python3 scripts/node_enroll.py update-bundle nas`, deliver it
+with `deliver nas`, and run `python3 prepare_node.py update` on the node. It
+keeps the collector's password, so the node keeps reporting; add `--rekey` if
+the node shows `password_refused`. To add a retired node again, remove its
+record first with `python3 scripts/node_registry.py remove nas --apply`.
 
 ### If a check fails
 

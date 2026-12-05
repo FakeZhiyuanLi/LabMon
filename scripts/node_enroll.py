@@ -15,6 +15,12 @@ registry only after the operator types the node id to confirm.
   enroll  <id> --check    verify only and print the summary to approve (for agents: show it to the owner,
                           then run "enroll <id> --yes" only after they approve)
 
+Nodes that are already enrolled:
+
+  update-bundle <id> [--rekey]   current readers, Glances pins and settings for a registered node; then
+                                 `deliver <id>` and run `python3 prepare_node.py update` on the node.
+                                 --rekey gives the collector a new password (the hub uses it at once).
+
 Nodes without Tailscale (any Linux machine you can SSH to):
 
   ssh-add <id> --target user@host --role TEXT [--port N] [--name TEXT] [--yes]
@@ -37,14 +43,14 @@ import sys
 import tarfile
 
 try:
-    from collector_auth import USERNAME as COLLECTOR_USER, basic_header, glances_hash, new_password, remember
+    from collector_auth import USERNAME as COLLECTOR_USER, basic_header, glances_hash, new_password, password_of, remember
     from labmon_config import ConfigError, load_config
-    from node_registry import (EMPTY_REGISTRY, RUNTIMES, RegistryError, backup, load_registry, now as utc_now,
+    from node_registry import (EMPTY_REGISTRY, RUNTIMES, RegistryError, backup, is_ssh, load_registry, now as utc_now,
                                peer_map, registry_with_node, safe_json, tailscale_status, write_receipt)
 except ImportError:  # pragma: no cover - imported as scripts.node_enroll
-    from scripts.collector_auth import USERNAME as COLLECTOR_USER, basic_header, glances_hash, new_password, remember
+    from scripts.collector_auth import USERNAME as COLLECTOR_USER, basic_header, glances_hash, new_password, password_of, remember
     from scripts.labmon_config import ConfigError, load_config
-    from scripts.node_registry import (EMPTY_REGISTRY, RUNTIMES, RegistryError, backup, load_registry, now as utc_now,
+    from scripts.node_registry import (EMPTY_REGISTRY, RUNTIMES, RegistryError, backup, is_ssh, load_registry, now as utc_now,
                                        peer_map, registry_with_node, safe_json, tailscale_status, write_receipt)
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -184,8 +190,13 @@ def bundle(node_id, *, config, role, runtime="host", ssh_target=None, ttl_hours=
     node_id = safe_node_id(node_id)
     if runtime not in RUNTIMES:
         raise EnrollError(f"runtime must be one of {', '.join(RUNTIMES)}")
-    if any(row["id"] == node_id for row in read_registry(config.registry)["nodes"]):
-        raise EnrollError(f"{node_id} is already in the registry")
+    existing = next((row for row in read_registry(config.registry)["nodes"] if row["id"] == node_id), None)
+    if existing is not None and existing.get("retired_at"):
+        raise EnrollError(f"{node_id} is retired but still in the registry. To add it again, remove its record first: "
+                          f"python3 scripts/node_registry.py remove {node_id} --apply")
+    if existing is not None:
+        raise EnrollError(f"{node_id} is already registered. To update its readers, Glances or collector password, run: "
+                          f"python3 scripts/node_enroll.py update-bundle {node_id}")
     target = ssh_target or f"{config.node_user}@{config.node_hostname(node_id)}"
     payload = payload_files()
     tailnet = {"dns_suffix": config.tailnet_domain, "collector_port": config.collector_port}
@@ -207,6 +218,43 @@ def bundle(node_id, *, config, role, runtime="host", ssh_target=None, ttl_hours=
     pending["archive_sha256"] = sha256_bytes(archive.read_bytes())
     safe_json(directory / "pending.json", pending)
     return pending
+
+
+def update_bundle(node_id, *, config, rekey=False, ttl_hours=DEFAULT_TTL_HOURS, pubkey=None):
+    """A bundle that brings a registered Tailscale node's collector up to date: readers, Glances pins, glances.conf
+    and the service unit. It keeps the collector's password unless ``rekey`` (or the hub has none for the node)."""
+    node_id = safe_node_id(node_id)
+    row = next((r for r in read_registry(config.registry)["nodes"] if r["id"] == node_id), None)
+    if row is None:
+        raise EnrollError(f"{node_id} is not registered; add it with `bundle`")
+    if row.get("retired_at") or not row.get("managed", True):
+        raise EnrollError(f"{node_id} is retired; nothing reads its collector")
+    if is_ssh(row):
+        raise EnrollError(f"{node_id} is read over SSH: run `ssh-remove` and `ssh-add` again to replace its readers")
+    target = row.get("ssh_target") or f"{config.node_user}@{config.node_hostname(node_id)}"
+    payload = payload_files()
+    tailnet = {"dns_suffix": config.tailnet_domain, "collector_port": config.collector_port}
+    enrollment = build_enrollment(node_id, role=row.get("role", ""), runtime=row.get("runtime", "host"), ssh_target=target,
+                                  pubkey=pubkey or operator_pubkey(target), tailnet=tailnet, payload=payload, ttl_hours=ttl_hours)
+    enrollment["purpose"] = "update"
+    password = None if rekey else password_of(config.collector_passwords, node_id)
+    rekeyed = password is None
+    if rekeyed:
+        password = new_password()
+    enrollment["collector_auth"] = {"username": COLLECTOR_USER, "hash": glances_hash(password)}
+    directory = enrollment_dir(config.state_dir, node_id)
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    archive = write_bundle(directory, enrollment, payload)
+    if rekeyed:  # from now on the hub sends the new password; the node accepts it once `update` has run there
+        remember(config.collector_passwords, node_id, password)
+    pending = {key: enrollment[key] for key in ("node_id", "nonce", "created_at", "expires_at", "role", "runtime", "ssh_target", "payload")}
+    pending.update({"purpose": "update", "rekeyed": rekeyed, "archive": str(archive), "archive_sha256": sha256_bytes(archive.read_bytes())})
+    safe_json(directory / "pending.json", pending)
+    steps = [f"python3 scripts/node_enroll.py deliver {node_id}   (or copy {archive.name} to the node and unpack it)",
+             f"on the node, in the unpacked folder: python3 prepare_node.py update"]
+    note = ("The hub now uses a new collector password, so the node shows password_refused until `update` has run there."
+            if rekeyed else "The collector keeps its password, so the hub keeps reading it throughout.")
+    return {**pending, "ok": True, "next": steps, "note": note}
 
 
 def load_pending(state_dir: Path, node_id: str) -> dict:
@@ -366,6 +414,9 @@ def enroll(node_id, *, config, assume_yes=False, reader=prompt_stderr, observe=N
     """``observe`` lets tests replace the network observations."""
     node_id = safe_node_id(node_id)
     pending = load_pending(config.state_dir, node_id)
+    if pending.get("purpose") == "update":
+        raise EnrollError(f"The open bundle for {node_id} is an update bundle: it is applied on the node with "
+                          "`prepare_node.py update`, and needs no enroll step")
     registry = read_registry(config.registry)
     manifest, peer, known, collector = observe() if observe else observe_node(pending, config)
     checks, problems = verify(pending, manifest, peer=peer, known_prints=known, collector_ok=collector)
@@ -429,6 +480,10 @@ def parser():
     b.add_argument("--runtime", choices=RUNTIMES, default="host")
     b.add_argument("--ssh-target", help="SSH alias or user@host (default: node_user@<node>.<tailnet_domain>)")
     b.add_argument("--ttl-hours", type=int, default=DEFAULT_TTL_HOURS)
+    u = sub.add_parser("update-bundle", help="Build a bundle that updates a registered node's readers, Glances and settings")
+    u.add_argument("node")
+    u.add_argument("--rekey", action="store_true", help="Give the collector a new password (for password_refused)")
+    u.add_argument("--ttl-hours", type=int, default=DEFAULT_TTL_HOURS)
     d = sub.add_parser("deliver", help="Copy and unpack the bundle on a node this machine can already SSH to")
     d.add_argument("node")
     e = sub.add_parser("enroll", help="Verify the node's manifest and, after approval, register it")
@@ -455,6 +510,8 @@ def main(argv=None):
         if args.action == "bundle":
             result = {"ok": True, **bundle(args.node, config=config, role=args.role, runtime=args.runtime,
                                            ssh_target=args.ssh_target, ttl_hours=args.ttl_hours)}
+        elif args.action == "update-bundle":
+            result = update_bundle(args.node, config=config, rekey=args.rekey, ttl_hours=args.ttl_hours)
         elif args.action == "deliver":
             result = deliver(args.node, state_dir=config.state_dir)
         elif args.action == "ssh-add":

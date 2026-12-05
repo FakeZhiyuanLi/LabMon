@@ -11,7 +11,12 @@ Commands (all print JSON):
   install   idempotent install of SSH access, Glances collector, service list
   manifest  write the evidence manifest for the hub to pull
   all       check, install, manifest
+  update    with an update bundle (node_enroll.py update-bundle on the hub): reinstall the readers, Glances
+            and its settings on a node that is already enrolled; SSH keys are left alone
+  restrict-key  limit the hub owner's key to reading the manifest
   remove-key    delete the enrollment key line this script added (after the hub approved the node)
+
+Enrollment and update bundles expire after a day; restrict-key and remove-key work with any bundle, however old.
 
 Python 3.9+ standard library only, so it runs on a stock macOS or Linux install.
 """
@@ -86,7 +91,9 @@ def sha256(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def load_enrollment(bundle=BUNDLE):
+def load_enrollment(bundle=BUNDLE, fresh=True):
+    """The bundle's enrollment.json. ``fresh`` refuses an expired bundle: needed for anything that installs, not
+    for taking the hub's key off the node, which may happen months later."""
     path = bundle / "enrollment.json"
     try:
         document = json.loads(path.read_text())
@@ -95,8 +102,10 @@ def load_enrollment(bundle=BUNDLE):
     for field in ("node_id", "nonce", "expires_at", "coordinator_pubkey", "tailnet", "payload"):
         if field not in document:
             raise PrepareError(f"enrollment.json lacks {field}")
-    if dt.datetime.fromisoformat(document["expires_at"]) < dt.datetime.now(dt.timezone.utc):
-        raise PrepareError("This onboarding bundle has expired; ask the hub operator for a new one")
+    if fresh and dt.datetime.fromisoformat(document["expires_at"]) < dt.datetime.now(dt.timezone.utc):
+        raise PrepareError(f"This bundle expired at {document['expires_at']}. For a node that is already enrolled, ask the hub "
+                           f"operator for an update bundle (node_enroll.py update-bundle {document['node_id']}) and run "
+                           "`python3 prepare_node.py update` from it; for a new node, ask for a new bundle.")
     collector_auth(document)  # fail before changing anything if it is malformed
     return document
 
@@ -489,7 +498,34 @@ def install_glances(enrollment, ipv4, bundle=BUNDLE, dns_name=""):
     return {"manager": "systemd", "unit": str(unit), **result}
 
 
+def is_update(enrollment):
+    return enrollment.get("purpose") == "update"
+
+
+def update(enrollment, bundle=BUNDLE):
+    """Bring an enrolled node's collector up to this bundle: readers, Glances, glances.conf and the service unit.
+
+    The SSH keys are not touched (the hub needs no SSH after enrollment), and the service list is kept."""
+    if not is_update(enrollment):
+        raise PrepareError("This is an enrollment bundle; on a new node run `python3 prepare_node.py all`")
+    verify_payload(enrollment, bundle)
+    preflight = check(enrollment)
+    if not preflight["ok"]:
+        raise PrepareError("Preflight failed: " + "; ".join(preflight["problems"]))
+    STATE_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    steps = {"service_reader": install_service_reader(bundle)}
+    steps["collector"] = install_glances(enrollment, preflight["tailscale"]["ipv4"], bundle,
+                                         dns_name=preflight["tailscale"].get("dns_name", ""))
+    steps["collector_check"] = collector_probe(enrollment, preflight["tailscale"]["ipv4"])
+    if steps["collector"].get("warning"):
+        steps["warning"] = steps["collector"]["warning"]
+    return {"ok": True, "updated": enrollment["node_id"], "steps": steps,
+            "next": "Nothing to do on the hub: it reads the updated collector at its next poll."}
+
+
 def install(enrollment, bundle=BUNDLE):
+    if is_update(enrollment):
+        raise PrepareError("This is an update bundle for a node that is already enrolled: run `python3 prepare_node.py update`")
     verify_payload(enrollment, bundle)
     preflight = check(enrollment)
     if not preflight["ok"]:
@@ -517,6 +553,8 @@ def collector_probe(enrollment, ipv4):
 
 
 def manifest(enrollment):
+    if is_update(enrollment):
+        raise PrepareError("An update bundle has no enrollment manifest: run `python3 prepare_node.py update`")
     preflight = check(enrollment)
     if not preflight["ok"]:
         raise PrepareError("Preflight failed: " + "; ".join(preflight["problems"]))
@@ -547,20 +585,22 @@ def manifest(enrollment):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=("check", "install", "manifest", "all", "restrict-key", "remove-key"))
+    parser.add_argument("command", choices=("check", "install", "manifest", "all", "update", "restrict-key", "remove-key"))
     parser.add_argument("--login-key", action="store_true",
                         help="with remove-key or restrict-key: also change the hub owner's own login key, not only the line "
                              "LabMon added. That key then loses its SSH access to this machine.")
     args = parser.parse_args(argv)
     os.umask(0o077)
     try:
-        enrollment = load_enrollment()
+        enrollment = load_enrollment(BUNDLE, fresh=args.command not in ("restrict-key", "remove-key"))
         if args.command == "check":
             result = check(enrollment)
         elif args.command == "install":
             result = install(enrollment)
         elif args.command == "manifest":
             result = manifest(enrollment)
+        elif args.command == "update":
+            result = update(enrollment)
         elif args.command == "restrict-key":
             result = restrict_existing_key(enrollment, login_key=args.login_key)
         elif args.command == "remove-key":

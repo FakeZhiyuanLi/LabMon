@@ -519,8 +519,8 @@ The security of LabMon rests on these points. Read them before you install it.
    `collector-passwords.json` (mode 0600), the node stores only the salted
    hash that Glances checks, so the bundle carries no secret, and enrollment
    checks that the collector refuses requests without it. Collectors added
-   before 0.4.1 have none until you add the node again; the Settings page
-   lists them. The hub
+   before 0.4.1 have none until you give them one with an update bundle
+   (`node_enroll.py update-bundle <id> --rekey`); the Settings page lists them. The hub
    never runs commands on nodes. It uses SSH only during enrollment, to read
    the manifest, and the node agent installs the hub's key with `restrict`
    and a forced `cat` of that manifest, so the key opens no shell. You can
