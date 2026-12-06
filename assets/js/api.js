@@ -4,9 +4,10 @@
 const TIMEOUT_MS = 12000;
 
 export class ApiError extends Error {
-  constructor(message, status, current, problems) {
+  constructor(message, status, current, problems, code) {
     super(message);
     this.status = status;
+    this.code = code; // the server's error code, e.g. "confirm_needed"
     this.current = current;
     this.problems = problems; // a refused layout: [{path, message}]
   }
@@ -32,7 +33,7 @@ async function request(path, { method = "GET", body } = {}) {
     }
     if (!response.ok) {
       const message = data.message || data.error?.message || `Request failed (${response.status})`;
-      throw new ApiError(message, response.status, data.current, data.problems);
+      throw new ApiError(message, response.status, data.current, data.problems, data.error?.code);
     }
     return data;
   } catch (error) {

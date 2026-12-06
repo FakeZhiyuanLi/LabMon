@@ -365,7 +365,7 @@ class SettingsService:
     # ---- changing ------------------------------------------------------------------------
 
     def update(self, body, author=None):
-        if not isinstance(body, dict) or set(body) - {"changes", "revision"} or not isinstance(body.get("revision"), str):
+        if not isinstance(body, dict) or set(body) - {"changes", "revision", "confirm"} or not isinstance(body.get("revision"), str):
             raise SettingsError(400, "invalid_field", "Send changes and the revision you started from")
         with self.lock:
             raw, document, before = self._read()
@@ -380,6 +380,12 @@ class SettingsService:
             lines = describe_changes(editable_values(before), editable_values(after))
             if not lines:
                 return {"changed": [], "revision": revision_of(raw), "backup": None}
+            if after.history_days < before.history_days and body.get("confirm") is not True:
+                # The next poll deletes the hourly averages past the new limit; the config backup cannot bring them back.
+                raise SettingsError(400, "confirm_needed",
+                                    f"Keeping {after.history_days} instead of {before.history_days} days of history deletes the "
+                                    f"hourly averages older than {after.history_days} days at the next poll. They cannot be "
+                                    "brought back, even by setting the old value again.")
             backup = self._write(raw, merged)
             self.app.apply_settings(after)
             self.running = _replace_editable(self.running, after)

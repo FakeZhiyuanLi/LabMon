@@ -215,9 +215,10 @@ function renderViewer(viewer) {
   el.classList.toggle("is-open", Boolean(viewer) && !viewer.identified);
   let html = "";
   if (viewer && !viewer.identified) {
-    // No access policy: say so, since anyone on the tailnet can change projects and tasks.
-    html = `<span class="viewer-text"><b>Open to your tailnet</b><small>no access policy</small></span>`;
-    el.title = "This hub has no access policy, so any device that can reach it can edit. Add \"access\" to the hub config.";
+    // No access policy: say so, since anyone who can reach the hub can change projects and tasks.
+    const scope = viewer.scope === "network" ? "your network" : "your tailnet";
+    html = `<span class="viewer-text"><b>Open to ${scope}</b><small>no access policy</small></span>`;
+    el.title = "This hub has no access policy, so any device that can reach it can edit projects and tasks (settings only on the hub itself). Add \"access\" to the hub config.";
   } else if (viewer?.identified) {
     const name = viewer.name || viewer.login || "Unknown";
     html = `<span class="avatar" aria-hidden="true">${esc(initials(name))}</span><span class="viewer-text"><b>${esc(name)}</b><small>${esc(viewer.role || "no access")}</small></span>`;
@@ -339,7 +340,16 @@ async function settingsAction(name) {
     view.saving = true;
     render();
     try {
-      const result = await api.saveSettings({ changes: view.draft, revision: view.data.revision });
+      const body = { changes: view.draft, revision: view.data.revision };
+      let result;
+      try {
+        result = await api.saveSettings(body);
+      } catch (error) {
+        // Shorter history deletes data for good: the hub asks first, and the person must say yes.
+        if (error.code !== "confirm_needed") throw error;
+        if (!confirm(`${error.message}\n\nSave anyway?`)) return;
+        result = await api.saveSettings({ ...body, confirm: true });
+      }
       toast(result.changed.length ? `Saved ${result.changed.length} change${result.changed.length === 1 ? "" : "s"}; the previous file is kept as ${result.backup}` : "Nothing changed");
       view.draft = null;
       await loadSettings();

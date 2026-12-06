@@ -31,8 +31,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import datetime as dt
 import http.client
+from collections import OrderedDict
 import json
-import queue
 import re
 import sys
 import threading
@@ -73,6 +73,13 @@ MAX_TARGETS = 5
 SEND_TIMEOUT_SECONDS = 10
 TELEGRAM_TOKEN = re.compile(r"^\d{3,20}:[A-Za-z0-9_-]{20,100}$")
 RECENT_LIMIT = 50
+# Notifications: this many events or more at once (a switch or the hub's uplink failing) go out as one digest.
+DIGEST_AT = 4
+DIGEST_LINES = 12
+BATCH_SECONDS = 1.0  # wait this long after the first event, so one poll's events travel together
+MAX_PENDING = 1000
+# A gap between evaluations this much longer than usual (the hub slept or was paused) restarts the pending holds.
+GAP_FACTOR, GAP_MIN_SECONDS = 3, 120
 
 
 class AlertConfigError(ValueError):
@@ -313,11 +320,26 @@ def _post(url, body, headers):
         connection.close()
 
 
+def digest(events):
+    """One event that stands for many: a summary line, the first DIGEST_LINES alerts, and every event for webhooks."""
+    firing = [e for e in events if e["status"] == "firing"]
+    resolved = len(events) - len(firing)
+    counts = ", ".join(part for part in (f"{len(firing)} firing" if firing else "", f"{resolved} resolved" if resolved else "") if part)
+    lines = [e["text"] if e["status"] == "firing" else "Resolved: " + e["text"] for e in events]
+    if len(lines) > DIGEST_LINES:
+        lines = lines[:DIGEST_LINES] + [f"and {len(lines) - DIGEST_LINES} more on the dashboard"]
+    severity = ("problem" if any(e["severity"] == "problem" for e in firing) else "warn") if firing else "info"
+    return {"status": "firing" if firing else "resolved", "severity": severity, "key": "digest", "at": events[-1]["at"],
+            "hub": events[-1].get("hub", ""), "text": f"{len(events)} alerts ({counts})\n" + "\n".join(lines), "events": events}
+
+
 def send(target, event):
-    """Deliver one event ({"status", "severity", "text", "key", "at", "hub"}) to one target."""
+    """Deliver one event ({"status", "severity", "text", "key", "at", "hub"}, or a digest) to one target."""
     firing = event["status"] == "firing"
-    title = ("LabMon alert" if firing else "LabMon resolved") + (f" on {event['hub']}" if event.get("hub") else "")
-    line = event["text"] if firing else "Resolved: " + event["text"]
+    count = len(event.get("events") or ())
+    title = (f"LabMon: {count} alerts" if count else "LabMon alert" if firing else "LabMon resolved") + (
+        f" on {event['hub']}" if event.get("hub") else "")
+    line = event["text"] if firing or count else "Resolved: " + event["text"]
     if target["type"] == "ntfy":
         headers = {"Title": title, "Priority": "high" if firing and event["severity"] == "problem" else "default",
                    "Tags": "rotating_light" if firing else "white_check_mark", "Content-Type": "text/plain; charset=utf-8"}
@@ -333,11 +355,17 @@ def send(target, event):
 
 
 class Notifier:
-    """Sends events from a background thread, so a slow target never delays a poll."""
+    """Sends events from a background thread, so a slow target never delays a poll.
 
-    def __init__(self, targets, sender=send):
-        self.targets, self.sender = tuple(targets), sender
-        self.queue = queue.Queue(maxsize=200)
+    Waiting events are kept one per alert: a newer event for the same alert replaces the older one, and an alert that
+    fired and resolved before its message went out is not sent at all. Many events at once become one digest. So a
+    storm (a switch failing, the hub's uplink coming back) neither floods the phone nor leaves it believing nodes
+    are down that are back."""
+
+    def __init__(self, targets, sender=send, batch_seconds=BATCH_SECONDS):
+        self.targets, self.sender, self.batch_seconds = tuple(targets), sender, batch_seconds
+        self.pending = OrderedDict()  # key -> the latest event not sent yet, oldest first
+        self.ready = threading.Condition()
         self.thread = None
         self.last_delivery = None  # {"at", "ok", "error"} for LabMon's own health page; never the URL or token
 
@@ -347,14 +375,34 @@ class Notifier:
         if self.thread is None:
             self.thread = threading.Thread(target=self._run, daemon=True, name="alert-notifier")
             self.thread.start()
-        try:
-            self.queue.put_nowait(event)
-        except queue.Full:
-            print("labmon: alert queue is full; an alert was not sent", file=sys.stderr, flush=True)
+        with self.ready:
+            self._queue(event)
+            self.ready.notify()
 
-    def _run(self):
-        while True:
-            event = self.queue.get()
+    def _queue(self, event):
+        waiting = self.pending.pop(event["key"], None)
+        if waiting and waiting["status"] == "firing" and event["status"] == "resolved" and not waiting["text"].endswith("(still)"):
+            return  # it fired and resolved before anyone was told: nothing to say
+        if len(self.pending) >= MAX_PENDING:
+            self.pending.popitem(last=False)
+            print("labmon: too many alerts waiting to be sent; dropped the oldest", file=sys.stderr, flush=True)
+        self.pending[event["key"]] = event
+
+    def take(self, wait=True):
+        """Every waiting event, as one batch (blocks until there is one)."""
+        with self.ready:
+            while wait and not self.pending:
+                self.ready.wait()
+        if wait and self.batch_seconds:
+            time.sleep(self.batch_seconds)  # let the rest of this poll's events arrive
+        with self.ready:
+            batch = list(self.pending.values())
+            self.pending.clear()
+        return batch
+
+    def deliver(self, batch):
+        events = [digest(batch)] if len(batch) >= DIGEST_AT else batch
+        for event in events:
             failed = []
             for target in self.targets:
                 try:
@@ -363,6 +411,10 @@ class Notifier:
                     failed.append(f"{target['type']}: {type(error).__name__}")
                     print(f"labmon: alert to {target['type']} failed: {type(error).__name__}", file=sys.stderr, flush=True)
             self.last_delivery = {"at": time.time(), "ok": not failed, "error": "; ".join(failed)}
+
+    def _run(self):
+        while True:
+            self.deliver(self.take())
 
     def test(self, hub=""):
         """Send a test message to every target now; returns one result per target."""
@@ -396,11 +448,14 @@ class AlertStore:
                 CREATE INDEX IF NOT EXISTS alerts_resolved_idx ON alerts(resolved_at);
             """)
 
-    def evaluate(self, found, now, repeat_hours=0, keep_days=30, held=((), frozenset())):
+    def evaluate(self, found, now, repeat_hours=0, keep_days=30, held=((), frozenset()), restart_holds=False):
         """Advance every alert one step; returns the events to announce. Keys in ``held`` (see unknown())
-        could not be judged this poll and keep their state."""
+        could not be judged this poll and keep their state. ``restart_holds``: the hub was not watching for a while
+        (asleep, paused, restarted), so a pending alert's hold starts again now instead of counting that time."""
         events = []
         with self.tracker.connection(True) as db:
+            if restart_holds:
+                db.execute("UPDATE alerts SET first_seen=? WHERE fired_at IS NULL AND resolved_at IS NULL", (now,))
             rows = {r[0]: r for r in db.execute("SELECT key, severity, text, first_seen, fired_at, resolved_at, last_notified FROM alerts")}
             for key, condition in found.items():
                 row = rows.get(key)
@@ -450,13 +505,27 @@ class AlertEngine:
         self.config, self.hub = config, hub
         self.store = AlertStore(tracker)
         self.notifier = notifier or Notifier(config.targets)
+        self.last_step, self.usual_interval = None, None
+
+    def _watching_gap(self, now):
+        """True on the first step, and after a gap much longer than the usual interval between steps."""
+        last, self.last_step = self.last_step, now
+        if last is None:
+            return True
+        interval = now - last
+        if self.usual_interval is not None and interval > max(GAP_MIN_SECONDS, GAP_FACTOR * self.usual_interval):
+            return True
+        self.usual_interval = interval if self.usual_interval is None else 0.8 * self.usual_interval + 0.2 * interval
+        return False
 
     def step(self, nodes, checks, devices, now=None, agents=(), projects=None):
         now = time.time() if now is None else now
         if not self.config.enabled:
+            self.last_step = None  # holds start afresh when alerts are turned back on
             return []
         found = conditions(self.config.rules, nodes, checks, devices, now, agents=agents, projects=projects)
-        events = self.store.evaluate(found, now, self.config.repeat_hours, held=unknown(nodes))
+        events = self.store.evaluate(found, now, self.config.repeat_hours, held=unknown(nodes),
+                                     restart_holds=self._watching_gap(now))
         for event in events:
             self.notifier.notify({**event, "hub": self.hub})
         return events

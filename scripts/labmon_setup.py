@@ -17,6 +17,7 @@ how an agent uses both. Standard library only, Python 3.9+.
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import os
 from pathlib import Path
@@ -28,7 +29,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from labmon_config import tailscale_binary  # noqa: E402
+from labmon_config import BIND_TAILSCALE, ConfigError, load_config, tailscale_binary  # noqa: E402
 
 MIN_PYTHON = (3, 9)
 PORT = 8187
@@ -102,9 +103,11 @@ def check_tailscale(report):
     """Returns the parsed ``tailscale status --json`` or None."""
     binary = tailscale_binary()
     if not binary:
-        report.add("tailscale", "blocker", "Tailscale is not installed on this machine.",
-                   f"Install Tailscale ({TAILSCALE_DOWNLOAD}), log in, and run this again. LabMon serves the dashboard on the "
-                   "tailnet and uses Tailscale to know who is asking.")
+        report.add("tailscale", "warn", "Tailscale is not installed on this machine.",
+                   f"Recommended: install Tailscale ({TAILSCALE_DOWNLOAD}), log in, and run this again. LabMon then serves the "
+                   "dashboard on your tailnet and uses Tailscale to know who is asking. Without Tailscale, LabMon can still "
+                   "run: `deploy/install-hub.sh --no-tailscale` serves it on 127.0.0.1 only, you open it through an SSH "
+                   "tunnel, and machines are added over SSH (`node_enroll.py ssh-add`). Ask the owner which they want.")
         return None
     result = run([binary, "status", "--json"])
     try:
@@ -127,7 +130,8 @@ def check_tailscale(report):
                    "and the dashboard opened by IP address.")
     if me.get("Tags"):
         report.add("tagged", "warn", "This machine is a tagged device, so the installer cannot tell whose it is.",
-                   "Name the owner's Tailscale login for the access policy (the question below).")
+                   "Name the owner's Tailscale login for the access policy (the question below), then run "
+                   "`deploy/install-hub.sh --owner LOGIN`.")
         report.ask("owner-login", "Which Tailscale login (user@example.com) should be allowed to change LabMon?",
                    "This hub is a tagged device, so the installer cannot fill in its owner.")
     return status
@@ -148,7 +152,8 @@ def check_service_manager(report):
         linger = run([loginctl, "show-user", os.environ.get("USER", ""), "--property=Linger"]) if loginctl else None
         if linger and "Linger=no" in (linger.stdout or ""):
             report.add("linger", "info", "Lingering is off, so the hub would stop when you log out.",
-                       'Run `loginctl enable-linger "$(id -un)"` (no sudo needed on most systems).')
+                       'Run `loginctl enable-linger "$(id -un)"`. If it says "Access denied" (common on minimal and cloud '
+                       'images), the owner runs `sudo loginctl enable-linger USER` once.')
     else:
         report.add("service-manager", "warn", "No systemd user session (common in containers and on Alpine or Void).",
                    "The installer cannot create a service here. Run `python3 scripts/serve.py` under your own supervisor "
@@ -157,19 +162,28 @@ def check_service_manager(report):
 
 def check_port_and_install(report, status):
     config = Path("~/.config/labmon/config.json").expanduser()
+    port = PORT
+    address = ((status or {}).get("Self") or {}).get("TailscaleIPs", ["127.0.0.1"])[0] if status else "127.0.0.1"
     if config.exists():
         report.add("existing", "info", f"LabMon is already set up here ({config}).",
-                   "Treat this as an update: pull the new code and re-run deploy/install-hub.sh; it keeps the config.")
-    address = ((status or {}).get("Self") or {}).get("TailscaleIPs", ["127.0.0.1"])[0] if status else "127.0.0.1"
+                   "Treat this as an update: pull the new code and re-run deploy/install-hub.sh; it keeps the config. "
+                   "`labmon status` shows whether the running hub is healthy.")
+        try:
+            installed = load_config(config)
+            port = installed.port
+            address = address if installed.bind == BIND_TAILSCALE else installed.bind
+        except ConfigError as error:
+            report.add("config", "warn", f"The existing config is not valid: {error}", "Fix it before restarting the hub.")
     if ":" in address:
         address = "127.0.0.1"
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
-            probe.bind((address, PORT))
-        report.add("port", "ok", f"Port {PORT} is free.")
-    except OSError:
+            probe.bind((address, port))
+        report.add("port", "ok", f"Port {port} is free.")
+    except OSError as error:
         level = "info" if config.exists() else "warn"
-        report.add("port", level, f"Port {PORT} is already in use on {address}.",
+        why = "already in use" if getattr(error, "errno", None) in (errno.EADDRINUSE,) else f"not usable ({error.strerror})"
+        report.add("port", level, f"Port {port} on {address} is {why}.",
                    "If it is LabMon, this is an update. Otherwise set another \"port\" in the config before starting the hub.")
     state = Path("~/.local/state").expanduser()
     target = state if state.exists() else Path.home()
@@ -394,9 +408,11 @@ def acl_rule(*, hub_node, hub_ip, nodes, collector_port, dashboard_port, logins=
 
 
 def acl(config_file=None, runner=subprocess.run):
-    from labmon_config import load_config, resolve_bind
+    from labmon_config import resolve_bind
     from node_registry import is_monitored, load_registry
     config = load_config(config_file)
+    if config.bind != BIND_TAILSCALE:
+        raise ConfigError(f"this hub binds to {config.bind}, not to Tailscale, so there are no tailnet grants to write")
     document = load_registry(config.registry) if Path(config.registry).exists() else {"nodes": []}
     logins = [login for login, _role in config.access.users]
     return acl_rule(hub_node=config.hub_node, hub_ip=resolve_bind(config, runner), collector_port=config.collector_port,
@@ -423,7 +439,11 @@ def main(argv=None):
     a.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     if args.command == "acl":
-        result = acl(args.config)
+        try:
+            result = acl(args.config)
+        except ConfigError as error:
+            print(f"labmon: {error}", file=sys.stderr)
+            return 1
         print(json.dumps(result, indent=2) if args.json else acl_text(result))
         return 0
     result = check() if args.command == "check" else ssh_check(args.target, args.port)

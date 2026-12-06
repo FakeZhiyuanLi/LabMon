@@ -111,6 +111,9 @@ class RuntimesThatCannotBeRead(unittest.TestCase):
             missing = read_services.docker_states(entries, runner=self.runner(1, "[]"))
         self.assertEqual(down, {"web": ("unavailable", "docker unreachable"), "db": ("unavailable", "docker unreachable")})
         self.assertEqual(missing["web"], ("not-found", "no container"))
+        refused = lambda argv, **kw: subprocess.CompletedProcess(argv, 1, "[]", "permission denied while trying to connect to the Docker daemon socket")
+        with mock.patch.object(read_services, "find_command", lambda name: name):
+            self.assertEqual(read_services.docker_states(entries, runner=refused)["db"][0], "unavailable")
 
     def test_a_failed_runtime_is_reported_and_kept_on_the_hub(self):
         config = read_environments.parse_config({"environments": {"sources": ["incus", "docker"]}})

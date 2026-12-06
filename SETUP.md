@@ -61,10 +61,15 @@ Read `verdict`:
 
 - `incompatible`: tell the owner each `blocker` check with its `fix`, and
   stop. Common blockers: Windows or another unsupported system (the hub
-  needs Linux or macOS), Python older than 3.9, Tailscale not installed or
-  not logged in. Offer to continue when they have fixed it.
+  needs Linux or macOS), Python older than 3.9, Tailscale installed but not
+  running or not logged in. Offer to continue when they have fixed it.
 - `compatible_with_warnings`: tell the owner each `warn` check with its
-  `fix`, and ask whether to continue.
+  `fix`, and ask whether to continue. If the `tailscale` check warns that
+  Tailscale is not installed, recommend installing it (LabMon is built for
+  it), and offer the alternative: a hub without Tailscale on `127.0.0.1`,
+  opened through an SSH tunnel, with machines added over SSH, no remote MCP
+  and no agent hooks from other machines. Let the owner choose; remember the
+  choice for step 3.
 - `compatible`: continue.
 
 `devices` lists every device on the tailnet. `supported` says whether LabMon
@@ -106,7 +111,9 @@ runs only while the user is logged in.
 ## 3. Install the hub
 
 ```sh
-deploy/install-hub.sh
+deploy/install-hub.sh                     # on Tailscale
+deploy/install-hub.sh --owner LOGIN       # on a tagged machine (step 1 asked for the owner's login)
+deploy/install-hub.sh --no-tailscale      # only if the owner chose a hub without Tailscale
 ```
 
 It is safe to run again; it never overwrites the config or the node list.
@@ -114,24 +121,23 @@ It does this:
 
 - writes `~/.config/labmon/config.json` from `tailscale status`: this machine
   is the hub, the tailnet's domain is filled in, and only the owner's login
-  may change things;
-- installs a systemd user service (Linux) or a LaunchAgent (macOS) and starts
-  it;
+  may change things (with `--no-tailscale`: the hub on `127.0.0.1`, and
+  changes allowed from the hub machine and SSH tunnels to it);
+- installs a systemd user service (Linux) or a LaunchAgent (macOS), starts
+  it and checks that it stayed up;
+- prints the address to open (or the SSH tunnel to use);
 - links the `labmon` command into `~/.local/bin`.
 
-If it says it copied the example config and stopped (MagicDNS off, or a
-tagged machine), open `~/.config/labmon/config.json` and set:
-
-- `tailnet_domain`: the tailnet's DNS suffix (`example-tailnet.ts.net`);
-- `hub_node`: this machine's Tailscale name;
-- `node_user`: the user the hub uses for SSH to its nodes;
-- `access`: `{"users": {"<owner's Tailscale login>": "write"}}`.
-
-Ask the owner for any value you cannot read from `tailscale status --json`.
-Then start the hub with the command the installer printed.
+If it exits with an error, it changed nothing in the config, or the hub did
+not stay up and it printed the log lines that say why. Tell the owner the
+message and its fix. When it asks for `--owner`, ask the owner for their
+Tailscale login (as `tailscale whois` shows it: an email, or a plain user
+name with Headscale) and run it again with that.
 
 On Linux, if step 1 reported `linger`, run
 `loginctl enable-linger "$(id -un)"` so the hub keeps running after logout.
+If it says `Access denied`, give the owner
+`sudo loginctl enable-linger <user>` to run; do not run sudo yourself.
 
 If `~/.local/bin` is not on `PATH`, use `python3 scripts/labmon.py` wherever
 these steps say `labmon`.
@@ -196,7 +202,8 @@ with `ssh-keygen -t ed25519`.
    python3 prepare_node.py all
    ```
 
-   It installs the owner's public SSH key, Glances in its own virtual
+   It installs the hub's enrollment key (the hub's own key, limited to
+   reading the manifest; never the owner's login key), Glances in its own virtual
    environment (bound to the node's Tailscale address only), LabMon's
    readers, and a user service. If you can reach the node over SSH, you may
    run these for the owner with their approval

@@ -190,9 +190,10 @@ def find_command(name):
     return shutil.which(name, path=search)
 
 
-def run(argv, runner=subprocess.run):
+def run(argv, runner=subprocess.run, keep_stderr=False):
     try:
-        return runner(argv, text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, timeout=COMMAND_TIMEOUT, check=False)
+        return runner(argv, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE if keep_stderr else subprocess.DEVNULL,
+                      stdin=subprocess.DEVNULL, timeout=COMMAND_TIMEOUT, check=False)
     except (OSError, subprocess.TimeoutExpired):
         return None
 
@@ -337,7 +338,10 @@ def docker_state(info):
     if status == "running":
         return ("failed", "unhealthy") if health == "unhealthy" else ("active", health or "running")
     if status == "restarting":
-        return "activating", "restarting"
+        # Docker restarts a crashing container by its restart policy and waits longer each time, so a crash loop
+        # spends most of its time here. The alert's hold time keeps a single restart from paging anyone.
+        count = info.get("RestartCount")
+        return "failed", f"restarting (crash loop, {count} restarts)" if isinstance(count, int) and count else "restarting"
     if status == "exited":
         return ("inactive" if state.get("ExitCode") == 0 else "failed"), f"exited {state.get('ExitCode')}"
     if status == "dead":
@@ -351,11 +355,16 @@ def docker_states(entries, command="docker", runner=subprocess.run):
     docker = find_command(command)
     if not docker:
         return {e["name"]: ("unavailable", "no docker") for e in entries}
-    result = run([docker, "inspect", "--type", "container", "--"] + [e["name"] for e in entries], runner)
-    # A missing container still prints "[]" (and exits 1); a daemon that is down or refuses this user prints
-    # nothing. Only the second is "unreachable": reading it as "no containers" would report all of them missing.
-    if result is not None and result.returncode != 0 and not (result.stdout or "").strip():
-        return {e["name"]: ("unavailable", "docker unreachable") for e in entries}
+    result = run([docker, "inspect", "--type", "container", "--"] + [e["name"] for e in entries], runner, keep_stderr=True)
+    # A missing container still prints "[]" (and exits 1). So does a daemon that refuses this user (not in the docker
+    # group: common on TrueNAS and Synology), and one that is down prints nothing. Those are "unreachable": reading
+    # them as "no containers" would report every container missing.
+    if result is not None and result.returncode != 0:
+        error = (getattr(result, "stderr", "") or "").lower()
+        if "permission denied" in error:
+            return {e["name"]: ("unavailable", "docker refused this user (add it to the docker group)") for e in entries}
+        if not (result.stdout or "").strip() or "cannot connect" in error or "daemon running" in error:
+            return {e["name"]: ("unavailable", "docker unreachable") for e in entries}
     try:
         found = {str(c.get("Name", "")).lstrip("/"): c for c in json.loads(result.stdout or "[]") if isinstance(c, dict)} if result else None
     except ValueError:

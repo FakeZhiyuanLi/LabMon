@@ -19,10 +19,10 @@ from urllib.parse import urlsplit
 
 try:
     from alerts import AlertConfig, AlertConfigError, parse_alerts
-    from tailnet_identity import ANYONE, LOCAL, ROLES, AccessPolicy
+    from tailnet_identity import ANYONE, LOCAL, ROLES, TAGGED, AccessPolicy
 except ImportError:  # pragma: no cover - imported as scripts.labmon_config
     from scripts.alerts import AlertConfig, AlertConfigError, parse_alerts
-    from scripts.tailnet_identity import ANYONE, LOCAL, ROLES, AccessPolicy
+    from scripts.tailnet_identity import ANYONE, LOCAL, ROLES, TAGGED, AccessPolicy
 
 DEFAULT_CONFIG = Path("~/.config/labmon/config.json")
 CONFIG_ENV = "LABMON_CONFIG"
@@ -30,14 +30,19 @@ BIND_TAILSCALE = "tailscale"
 DNS_LABEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,62}$")
 NODE_ID = re.compile(r"^[a-z][a-z0-9-]{0,62}$")
 POSIX_USER = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
-TAILSCALE_CANDIDATES = ("tailscale", "/Applications/Tailscale.app/Contents/MacOS/Tailscale")
+# launchd's PATH is only /usr/bin:/bin:/usr/sbin:/sbin, so look in the usual CLI places too. The macOS app's own
+# binary works as a CLI only when TERM or SHLVL is set (see tailscale_binary).
+TAILSCALE_CANDIDATES = ("tailscale", "/usr/local/bin/tailscale", "/opt/homebrew/bin/tailscale",
+                        "/Applications/Tailscale.app/Contents/MacOS/Tailscale")
 KNOWN_KEYS = {
     "tailnet_domain", "hub_node", "bind", "port", "state_dir", "node_user",
     "registry", "collector_port", "poll_seconds", "access", "check_hosts", "public_mcp",
     "history_days", "alerts", "ssh_key", "lifecycle", "collector_passwords",
 }
 MAX_CHECK_HOSTS = 50
-LOGIN = re.compile(r"^[^\s@]{1,128}@[^\s@]{1,125}$")
+# A login exactly as `tailscale whois` reports it: user@example.com on Tailscale and with Headscale's OIDC
+# users, a bare name such as alice for Headscale's own users.
+LOGIN = re.compile(r"^[^\s\"'<>\\]{1,254}$")
 
 
 class ConfigError(ValueError):
@@ -79,10 +84,13 @@ class LabMonConfig:
 
     @property
     def hub_hostname(self) -> str:
-        return f"{self.hub_node}.{self.tailnet_domain}"
+        """The name people open the dashboard by: its tailnet name, or without Tailscale its bind address."""
+        if self.tailnet_domain:
+            return f"{self.hub_node}.{self.tailnet_domain}"
+        return "localhost" if ipaddress.ip_address(self.bind).is_loopback else self.bind
 
     def node_hostname(self, hostname: str) -> str:
-        return f"{hostname}.{self.tailnet_domain}"
+        return f"{hostname}.{self.tailnet_domain}" if self.tailnet_domain else hostname
 
 
 def config_path(explicit: str | os.PathLike | None = None) -> Path:
@@ -114,6 +122,10 @@ def _bind(value) -> str:
     if address.is_unspecified:
         # 0.0.0.0 / :: would expose the dashboard beyond the tailnet.
         raise ConfigError("bind must be one specific address, not a wildcard such as 0.0.0.0")
+    if address.is_global:
+        # LabMon has no login of its own: on a public address anyone on the internet could read and change it.
+        raise ConfigError(f"bind must not be a public address ({value}); use \"tailscale\", 127.0.0.1 with an SSH "
+                          "tunnel, or a private LAN address")
     return value
 
 
@@ -125,8 +137,9 @@ def _access(value) -> AccessPolicy:
         raise ConfigError('access must be {"users": {"<tailscale login>": "read" | "propose" | "write"}}')
     pairs = []
     for login, role in value["users"].items():
-        if login not in (ANYONE, LOCAL) and not LOGIN.fullmatch(login):
-            raise ConfigError(f'access.users: {login!r} is not a Tailscale login (user@example.com), "*" or "local"')
+        if login == TAGGED or (login not in (ANYONE, LOCAL) and not LOGIN.fullmatch(login)):
+            raise ConfigError(f'access.users: {login!r} is not a Tailscale login (user@example.com, or a Headscale '
+                              'user name), "*" or "local"')
         if role not in ROLES:
             raise ConfigError(f"access.users[{login!r}] must be one of " + ", ".join(ROLES))
         pairs.append((login, role))
@@ -215,10 +228,13 @@ def parse_config(document, base: Path) -> LabMonConfig:
         alerts = parse_alerts(document.get("alerts"))
     except AlertConfigError as error:
         raise ConfigError(str(error)) from error
+    bind = _bind(document.get("bind", BIND_TAILSCALE))
+    # Without Tailscale (bind is an address) the tailnet domain is optional: names are then plain host names.
+    domain = document.get("tailnet_domain")
     return LabMonConfig(
-        tailnet_domain=_domain(document.get("tailnet_domain")),
+        tailnet_domain="" if domain in (None, "") and bind != BIND_TAILSCALE else _domain(domain),
         hub_node=hub,
-        bind=_bind(document.get("bind", BIND_TAILSCALE)),
+        bind=bind,
         port=_port(document.get("port", 8187), "port"),
         state_dir=_path(document.get("state_dir", "~/.local/state/labmon"), "state_dir", base),
         node_user=user,
@@ -247,7 +263,7 @@ def load_config(explicit: str | os.PathLike | None = None) -> LabMonConfig:
     return parse_config(document, path.resolve().parent)
 
 
-def draft_config(status: dict, user: str) -> dict:
+def draft_config(status: dict, user: str, owner: str | None = None) -> dict:
     """A first config from ``tailscale status --json``: this machine as hub, its owner with write access."""
     me = status.get("Self") or {}
     dns = str(me.get("DNSName") or "").rstrip(".").lower()
@@ -258,29 +274,52 @@ def draft_config(status: dict, user: str) -> dict:
     document = {"tailnet_domain": _domain(suffix), "hub_node": hub, "bind": BIND_TAILSCALE, "port": 8187,
                 "state_dir": "~/.local/state/labmon", "node_user": user if POSIX_USER.fullmatch(user or "") else "labmon",
                 "registry": "nodes.json", "collector_port": 61208, "poll_seconds": 15}
-    owner = (status.get("User") or {}).get(str(me.get("UserID")), {}).get("LoginName")
-    if owner and LOGIN.fullmatch(owner) and not me.get("Tags"):
-        # Only the owner may change things; add more logins (or "*": "read") later.
-        document["access"] = {"users": {owner: "write"}}
+    if not owner and not me.get("Tags"):
+        owner = (status.get("User") or {}).get(str(me.get("UserID")), {}).get("LoginName")
+    if not owner or owner in (ANYONE, LOCAL, TAGGED) or not LOGIN.fullmatch(owner):
+        # A tagged machine acts for no user, so its owner must be named; never start a hub anyone can change.
+        raise OwnerUnknown("this machine is a tagged device (or its Tailscale login could not be read), so LabMon "
+                           "cannot tell who owns it; name the owner's Tailscale login with --owner LOGIN")
+    # Only the owner may change things; add more logins (or "*": "read") later.
+    document["access"] = {"users": {owner: "write"}}
     parse_config(document, Path("/"))  # never write a config the hub would refuse
     return document
 
 
-def init_config(path: Path, runner=subprocess.run) -> dict:
+class OwnerUnknown(ConfigError):
+    """The hub's owner could not be read from Tailscale; the installer must be told."""
+
+
+def draft_local_config(user: str, hostname: str) -> dict:
+    """A config for a hub without Tailscale: loopback only, reached through an SSH tunnel; the hub machine itself
+    (which is where a tunnel arrives) may change things."""
+    hub = re.sub(r"[^a-z0-9-]", "-", hostname.split(".")[0].lower()).strip("-")
+    document = {"hub_node": hub if NODE_ID.fullmatch(hub or "") else "hub", "bind": "127.0.0.1", "port": 8187,
+                "state_dir": "~/.local/state/labmon", "node_user": user if POSIX_USER.fullmatch(user or "") else "labmon",
+                "registry": "nodes.json", "poll_seconds": 15, "access": {"users": {LOCAL: "write"}}}
+    parse_config(document, Path("/"))
+    return document
+
+
+def init_config(path: Path, runner=subprocess.run, owner: str | None = None, tailscale: bool = True) -> dict:
     """Write a first config for this machine, unless one exists."""
     if path.exists():
         raise ConfigError(f"{path} already exists; not overwriting it")
-    binary = tailscale_binary()
-    if not binary:
-        raise ConfigError("the tailscale command was not found")
-    try:
-        result = runner([binary, "status", "--json"], capture_output=True, text=True, timeout=8, check=False)
-        status = json.loads(result.stdout) if result.returncode == 0 else None
-    except (OSError, subprocess.TimeoutExpired, ValueError) as error:
-        raise ConfigError(f"tailscale status failed: {error}") from error
-    if not isinstance(status, dict):
-        raise ConfigError("tailscale status failed; is Tailscale up?")
-    document = draft_config(status, os.environ.get("USER", ""))
+    if not tailscale:
+        import socket
+        document = draft_local_config(os.environ.get("USER", ""), socket.gethostname())
+    else:
+        binary = tailscale_binary()
+        if not binary:
+            raise ConfigError("the tailscale command was not found")
+        try:
+            result = runner([binary, "status", "--json"], capture_output=True, text=True, timeout=8, check=False)
+            status = json.loads(result.stdout) if result.returncode == 0 else None
+        except (OSError, subprocess.TimeoutExpired, ValueError) as error:
+            raise ConfigError(f"tailscale status failed: {error}") from error
+        if not isinstance(status, dict):
+            raise ConfigError("tailscale status failed; is Tailscale up?")
+        document = draft_config(status, os.environ.get("USER", ""), owner)
     path.parent.mkdir(parents=True, exist_ok=True)
     descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
@@ -292,6 +331,9 @@ def tailscale_binary() -> str | None:
     for candidate in TAILSCALE_CANDIDATES:
         found = shutil.which(candidate) or (candidate if os.path.isfile(candidate) else None)
         if found:
+            if ".app/Contents/MacOS/" in found:
+                # Started by launchd (no TERM, no SHLVL), the app binary tries to open its GUI and fails.
+                os.environ.setdefault("TERM", "dumb")
             return found
     return None
 
@@ -300,7 +342,8 @@ def tailscale_ipv4(runner=subprocess.run) -> str:
     """This machine's Tailscale IPv4 address; fails closed if it is unknown."""
     binary = tailscale_binary()
     if not binary:
-        raise ConfigError('bind is "tailscale" but the tailscale command was not found')
+        raise ConfigError('bind is "tailscale" but the tailscale command was not found; install Tailscale and log in, '
+                          'or set "bind" to "127.0.0.1" to run the hub without it')
     try:
         result = runner([binary, "ip", "-4"], capture_output=True, text=True, timeout=8, check=False)
     except (OSError, subprocess.TimeoutExpired) as error:
@@ -318,16 +361,40 @@ def resolve_bind(config: LabMonConfig, runner=subprocess.run) -> str:
     return tailscale_ipv4(runner) if config.bind == BIND_TAILSCALE else config.bind
 
 
-if __name__ == "__main__":  # deploy/install-hub.sh: python3 labmon_config.py init PATH
+if __name__ == "__main__":  # deploy/install-hub.sh: python3 labmon_config.py init PATH [--owner LOGIN | --no-tailscale]
+    import argparse
     import sys
-    if len(sys.argv) != 3 or sys.argv[1] != "init":
-        print("usage: labmon_config.py init CONFIG_PATH", file=sys.stderr)
-        raise SystemExit(2)
+    parser = argparse.ArgumentParser(prog="labmon_config.py")
+    parser.add_argument("command", choices=["init", "where"])
+    parser.add_argument("path")
+    parser.add_argument("--owner", help="the Tailscale login allowed to change LabMon (needed on a tagged machine)")
+    parser.add_argument("--no-tailscale", action="store_true", help="a hub on 127.0.0.1, reached through an SSH tunnel")
+    args = parser.parse_args()
+    if args.command == "where":  # how to open the dashboard this config describes
+        try:
+            config = load_config(args.path)
+        except ConfigError as error:
+            print(f"labmon: {error}", file=sys.stderr)
+            raise SystemExit(1)
+        if config.bind == BIND_TAILSCALE or not ipaddress.ip_address(config.bind).is_loopback:
+            print(f"Open http://{config.hub_hostname}:{config.port}/")
+        else:
+            print(f"Open http://localhost:{config.port}/ on this machine, or from another computer through an SSH tunnel:\n"
+                  f"  ssh -N -L {config.port}:127.0.0.1:{config.port} {os.environ.get('USER', 'you')}@<this machine>\n"
+                  f"  then open http://localhost:{config.port}/ there (use the same port on both ends)")
+        raise SystemExit(0)
     try:
-        written = init_config(Path(sys.argv[2]).expanduser())
+        written = init_config(Path(args.path).expanduser(), owner=args.owner, tailscale=not args.no_tailscale)
+    except OwnerUnknown as error:
+        print(f"labmon: {error}", file=sys.stderr)
+        raise SystemExit(3)
     except ConfigError as error:
         print(f"labmon: {error}", file=sys.stderr)
         raise SystemExit(1)
-    owner = next(iter(written.get("access", {}).get("users", {})), None)
-    print(f"Wrote {sys.argv[2]}: hub {written['hub_node']}.{written['tailnet_domain']}, node user {written['node_user']}"
-          + (f", write access for {owner} only" if owner else ", no access policy (tagged device)"))
+    owner = next(iter(written["access"]["users"]))
+    if args.no_tailscale:
+        print(f"Wrote {args.path}: hub on 127.0.0.1:{written['port']} (no Tailscale), changes allowed from this machine "
+              "and through an SSH tunnel to it")
+    else:
+        print(f"Wrote {args.path}: hub {written['hub_node']}.{written['tailnet_domain']}, node user {written['node_user']}, "
+              f"write access for {owner} only")

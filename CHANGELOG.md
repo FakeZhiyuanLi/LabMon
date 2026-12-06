@@ -2,6 +2,49 @@
 
 ## Unreleased
 
+Fixes from testing LabMon in setups unlike its author's: a Mac hub, no
+Tailscale, Headscale, tagged machines, a NAS with Docker, a dozen Linux
+distributions, Raspberry Pis and labs of up to 200 nodes.
+
+- **A Mac hub starts.** Started by launchd, the hub could not run the
+  `tailscale` command (the app's binary needs `TERM`, and launchd's PATH lacks
+  `/usr/local/bin` and `/opt/homebrew/bin`), so it restarted every 15 seconds
+  while the installer said "Started". The hub now finds Tailscale there, and
+  the installer checks that the hub stayed up and prints its log if not.
+- **Never started open by accident.** On a tagged machine, or when the
+  owner's login cannot be read, the installer now stops and asks for
+  `--owner LOGIN` instead of starting a hub that anyone on the tailnet can
+  change. Headscale logins without a domain (`alice`) are accepted. Without an
+  access policy, settings can be changed only on the hub itself. Public bind
+  addresses are refused.
+- **A hub without Tailscale is supported** (Tailscale stays the recommended
+  way): `deploy/install-hub.sh --no-tailscale` serves the dashboard on
+  `127.0.0.1` for an SSH tunnel. `labmon setup check` now warns instead of
+  blocking when Tailscale is missing, and the installer no longer copies an
+  example config that then failed at every start. `tailnet_domain` is optional
+  when `bind` is an address.
+- **Enrollment never touches your own SSH key.** Bundles now carry a
+  dedicated hub key (`ssh/labmon_enroll_ed25519`) for reading the manifest.
+  Before, `prepare_node.py all` restricted the operator's own key, which locked
+  them out where their keys live outside `~/.ssh/authorized_keys` (NixOS, LDAP).
+- **Node setup says what is wrong before installing:** no systemd user
+  session (Alpine and other OpenRC systems: use an SSH node), no
+  `python3-venv`, no curses (openSUSE), a 32-bit Pi without a compiler, and
+  Python older than 3.9 (it re-runs itself with a newer `python3.x` when
+  there is one). It waits for the collector to answer and fails if it never
+  does, instead of reporting success.
+- **Containers:** one in a restart loop is now failed, not running, so it
+  alerts; a user without Docker access no longer gets a "missing" alert for
+  every container.
+- **Alerts:** many at once go out as one digest instead of one message each,
+  and a full queue no longer drops them; an alert that cleared before its
+  message was sent is not sent. After the hub slept or restarted, holds start
+  again, so no false alert fires on wake.
+- **Shorter history needs confirmation**, since it deletes data for good.
+- **About 4 times fewer disk writes** (and half the CPU per poll): the hub
+  keeps SQLite's log open and uses `synchronous=NORMAL`. A 5-node hub wrote
+  3.7 GB a day before and 0.8 GB now, which matters on an SD card.
+
 Security fixes found in a review before the first release.
 
 - **A Glances without known vulnerabilities.** New bundles install Glances

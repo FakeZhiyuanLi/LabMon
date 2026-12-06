@@ -9,7 +9,7 @@ All of it goes in your own home directory. It needs no root access.
 
 | Piece | Where | Why |
 |---|---|---|
-| The hub operator's **public** SSH key, restricted to `cat` of the manifest (`restrict,command=...`) | `~/.ssh/authorized_keys` | so the hub can read the evidence manifest, and nothing else; remove the line after enrollment if you like |
+| The hub's **public** enrollment key (the hub's own key, not the operator's login key), restricted to `cat` of the manifest (`restrict,command=...`) | `~/.ssh/authorized_keys` | so the hub can read the evidence manifest, and nothing else; remove the line after enrollment if you like |
 | Glances (pinned by version and hash) in a venv | `~/.local/share/labmon-agent/venv` | CPU, memory, disk and network readings |
 | `read_services.py` | `~/.local/share/labmon-agent/` | reports the services you list |
 | Service list | `~/.config/labmon-agent/services.json` | which services the hub may see; on first install it lists what is running now (review it); kept if it already exists |
@@ -54,16 +54,21 @@ can take away the key line that `prepare_node.py` added:
 python3 prepare_node.py remove-key     # delete the enrollment key line
 ```
 
-The key in the bundle is the operator's own public SSH key. If that key was
-already in `~/.ssh/authorized_keys` here (the operator logs in to this machine
-with it, for example to run `deliver`), `prepare_node.py` added nothing, and
-`remove-key` leaves that line alone and says so.
+The key in the bundle is the hub's own enrollment key
+(`~/.config/labmon/ssh/labmon_enroll_ed25519` on the hub), which nobody logs
+in with, so restricting or removing it never affects your own SSH access.
+
+Bundles made by earlier versions of LabMon carried the operator's own public SSH key
+instead. If that key was already in `~/.ssh/authorized_keys` here,
+`prepare_node.py` added nothing, and `remove-key` leaves that line alone and
+says so.
 
 > [!CAUTION]
-> `remove-key --login-key` and `restrict-key --login-key` also change the
-> operator's own login line: the first deletes it, the second limits it to
-> reading the manifest. After either one, that key can no longer open a shell
-> on this machine. Use them only if you can still log in another way.
+> With such an older bundle, `remove-key --login-key` and
+> `restrict-key --login-key` also change the operator's own login line: the
+> first deletes it, the second limits it to reading the manifest. After
+> either one, that key can no longer open a shell on this machine. Use them
+> only if you can still log in another way.
 
 ## Choosing which services appear
 

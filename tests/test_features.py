@@ -20,7 +20,7 @@ from alerts import AlertConfigError, AlertStore, Notifier, conditions, describe_
 from dashboard_spec import SpecError, default_spec, validate
 from dashboard_store import DashboardError, DashboardStore
 import health_checks
-from labmon_config import ConfigError, draft_config, parse_config
+from labmon_config import ConfigError, OwnerUnknown, draft_config, draft_local_config, parse_config
 import labmon_ops as ops
 import mcp_server
 import prepare_node
@@ -110,6 +110,34 @@ class AlertTests(unittest.TestCase):
         results = Notifier(config.targets, sender=failing).test("hub")
         self.assertFalse(any(r["ok"] for r in results))
         self.assertNotIn("topic", json.dumps(results))
+
+    def test_a_storm_becomes_one_digest_and_stale_events_are_dropped(self):
+        sent = []
+        notifier = Notifier([{"type": "webhook", "url": "https://hooks.example/x"}], sender=lambda t, e: sent.append(e))
+        event = lambda key, status: {"status": status, "severity": "problem", "text": f"{key} is not reporting", "key": key, "at": "now"}
+        for n in range(40):  # a rack switch fails
+            notifier._queue(event(f"node:n{n}:down", "firing"))
+        notifier._queue(event("node:n0:down", "resolved"))  # back before anyone was told: never mentioned
+        notifier.deliver(notifier.take(wait=False))
+        self.assertEqual(len(sent), 1)
+        self.assertTrue(sent[0]["text"].startswith("39 alerts (39 firing)"))
+        self.assertIn("and 27 more on the dashboard", sent[0]["text"])
+        self.assertEqual(len(sent[0]["events"]), 39)
+        notifier._queue(event("node:n1:down", "resolved"))  # a few at a time go out one by one
+        notifier.deliver(notifier.take(wait=False))
+        self.assertEqual(sent[-1]["status"], "resolved")
+        self.assertNotIn("events", sent[-1])
+
+    def test_holds_restart_after_the_hub_was_not_watching(self):
+        engine = alerts.AlertEngine(parse_alerts({}), self.store, notifier=Notifier([]))
+        rule = {"x": {"severity": "problem", "text": "beta is not reporting", "hold": 300}}
+        self.assertEqual(self.alerts.evaluate(rule, NOW), [])
+        self.assertTrue(engine._watching_gap(NOW + 15))  # the hub just started: holds start now
+        for step in range(2, 6):  # then polls every 15 s
+            self.assertFalse(engine._watching_gap(NOW + 15 * step))
+        self.assertTrue(engine._watching_gap(NOW + 60 + 8 * 3600))  # asleep all night
+        self.assertEqual(self.alerts.evaluate(rule, NOW + 60 + 8 * 3600, restart_holds=True), [])  # not "300 s passed"
+        self.assertEqual(self.alerts.evaluate(rule, NOW + 60 + 8 * 3600 + 301)[0]["status"], "firing")
 
 
 class TailnetTests(unittest.TestCase):
@@ -282,10 +310,31 @@ class SetupTests(unittest.TestCase):
         status = {"MagicDNSSuffix": TAILNET, "Self": {"DNSName": f"hub.{TAILNET}.", "UserID": 7}, "User": {"7": {"LoginName": "me@example.com"}}}
         document = draft_config(status, "ops")
         self.assertEqual((document["hub_node"], document["tailnet_domain"], document["access"]), ("hub", TAILNET, {"users": {"me@example.com": "write"}}))
-        tagged = draft_config({**status, "Self": {**status["Self"], "Tags": ["tag:server"]}}, "ops")
-        self.assertNotIn("access", tagged)
+        tagged_status = {**status, "Self": {**status["Self"], "Tags": ["tag:server"]}}
+        with self.assertRaises(OwnerUnknown):  # a tagged machine acts for no user: never start it open
+            draft_config(tagged_status, "ops")
+        self.assertEqual(draft_config(tagged_status, "ops", owner="me@example.com")["access"], {"users": {"me@example.com": "write"}})
         with self.assertRaises(ConfigError):
             draft_config({"Self": {}}, "ops")
+
+    def test_headscale_logins_without_a_domain_are_accepted(self):
+        status = {"MagicDNSSuffix": "hs.example.org", "Self": {"DNSName": "hub.hs.example.org.", "UserID": 1}, "User": {"1": {"LoginName": "alice"}}}
+        self.assertEqual(draft_config(status, "ops")["access"], {"users": {"alice": "write"}})
+        for bad in ("tagged-devices", "has space", ""):
+            with self.assertRaises(ConfigError):
+                parse_config({"tailnet_domain": TAILNET, "hub_node": "hub", "node_user": "ops", "access": {"users": {bad: "write"}}}, Path("/"))
+
+    def test_a_hub_without_tailscale(self):
+        document = draft_local_config("ops", "My-Box.local")
+        config = parse_config(document, Path("/"))
+        self.assertEqual((config.bind, config.tailnet_domain, config.hub_node, config.hub_hostname), ("127.0.0.1", "", "my-box", "localhost"))
+        self.assertEqual(document["access"], {"users": {"local": "write"}})
+        lan = parse_config({"hub_node": "hub", "node_user": "ops", "bind": "192.168.1.10"}, Path("/"))
+        self.assertEqual((lan.hub_hostname, lan.node_hostname("nas")), ("192.168.1.10", "nas"))
+        with self.assertRaises(ConfigError):  # the tailnet domain is still needed when the hub binds to Tailscale
+            parse_config({"hub_node": "hub", "node_user": "ops"}, Path("/"))
+        with self.assertRaisesRegex(ConfigError, "public address"):
+            parse_config({"hub_node": "hub", "node_user": "ops", "bind": "8.8.8.8"}, Path("/"))
 
     def test_service_suggestions_skip_base_units(self):
         outputs = {

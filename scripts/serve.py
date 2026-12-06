@@ -23,7 +23,7 @@ import threading
 from urllib.parse import parse_qs, urlsplit
 
 from collector_auth import CollectorPasswords
-from labmon_config import ConfigError, config_path, load_config, resolve_bind, tailscale_binary
+from labmon_config import BIND_TAILSCALE, ConfigError, config_path, load_config, resolve_bind, tailscale_binary
 import mcp_server
 from node_registry import RegistryError
 from public_mcp import make_public_server
@@ -150,6 +150,9 @@ class OverviewHandler(SimpleHTTPRequestHandler):
             self._identity = self.server.identify(self.client_address[0])
         return self._identity
 
+    def _from_hub_machine(self):
+        return ipaddress.ip_address(self.client_address[0]).is_loopback
+
     def _role(self):
         return self.server.access.role_for(self._caller()) if self.server.access.enabled else "write"
 
@@ -166,7 +169,7 @@ class OverviewHandler(SimpleHTTPRequestHandler):
 
     def _viewer(self):
         if not self.server.access.enabled:
-            return {"identified": False, "login": None, "role": "write"}
+            return {"identified": False, "login": None, "role": "write", "scope": self.server.open_scope}
         identity = self._caller()
         return {"identified": True, "login": identity.login or None, "name": identity.name, "node": identity.node, "role": self._role()}
 
@@ -254,6 +257,10 @@ class OverviewHandler(SimpleHTTPRequestHandler):
             if denied:
                 raise denied
             parsed = urlsplit(self.path)
+            if not self.server.access.enabled and parsed.path.startswith("/api/settings") and not self._from_hub_machine():
+                # Without a policy nobody is identified, so alerts, polling and history stay the hub owner's to change.
+                raise APIError(403, "forbidden", "Without an access policy, LabMon's settings can be changed only on the hub "
+                               "itself. Add \"access\" to the config to change them from here.")
             body = self._read_json() if method in {"POST", "PATCH"} else None
             author = self._caller().login if self.server.access.enabled else None
             status, document = self.server.app.route(method, parsed.path, parse_qs(parsed.query), body, author=author)
@@ -290,6 +297,7 @@ def make_server(bind, port, state_dir, asset_root=ROOT, fetcher=None, start_coll
     server.app = app
     server.asset_root = Path(asset_root).resolve()
     server.allowed_hostnames = frozenset({hub_hostname} if hub_hostname else ())
+    server.open_scope = "tailnet"  # who an open hub (no access policy) is open to; main() sets "network" off Tailscale
     server.access = access
     server.identify = identify or (TailnetIdentifier(tailscale_binary()) if access.enabled else (lambda address: UNKNOWN))
     server.config_path = str(config_path) if config_path else None
@@ -329,8 +337,10 @@ def main(argv=None):
                          alerts=config.alerts, tailnet=TailnetDevices(binary, monitored) if binary else None, ssh_key=config.ssh_key,
                          lifecycle=config.lifecycle_rules, collector_passwords=CollectorPasswords(config.collector_passwords))
     holder["app"] = server.app
+    server.open_scope = "tailnet" if config.bind == BIND_TAILSCALE else "network"
     if not config.access.enabled:
-        print("labmon: warning: no access policy, so anyone who can reach this port on your tailnet can change projects "
+        where = "on your tailnet" if config.bind == BIND_TAILSCALE else f"at {bind}"
+        print(f"labmon: warning: no access policy, so anyone who can reach port {config.port} {where} can change projects "
               "and tasks. Add \"access\" to the config (see the README's security model).", file=sys.stderr, flush=True)
     targets = len(config.alerts.targets)
     print(f"Alerts {'on' if config.alerts.enabled else 'off'} ({targets} notification target{'s' if targets != 1 else ''})", flush=True)
@@ -341,8 +351,9 @@ def main(argv=None):
         print(f"Public MCP for chat apps on 127.0.0.1:{config.public_mcp.port} as {config.public_mcp.base_url}/mcp "
               "(read and propose only; expose it with tailscale funnel)", flush=True)
     with server:
-        access = f"access policy for {len(config.access.users)} logins, MCP at /mcp" if config.access.enabled else "tailnet-only access, remote MCP off"
-        print(f"LabMon listening on http://{bind}:{config.port}/ ({len(node_config)} nodes; {access})", flush=True)
+        access = f"access policy for {len(config.access.users)} logins, MCP at /mcp" if config.access.enabled else "no access policy, remote MCP off"
+        nodes = f"{len(node_config)} node{'' if len(node_config) == 1 else 's'}"
+        print(f"LabMon listening on http://{bind}:{config.port}/ ({nodes}; {access})", flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:

@@ -2,7 +2,7 @@
 """Enroll a new node: build its bundle, then verify and approve it on the hub.
 
 Authority stays with the hub operator. A bundle carries no secret: only the
-operator's public SSH key, checksummed agent files, and a one-time nonce that
+hub's public enrollment key, checksummed agent files, and a one-time nonce that
 ties the node's answer to this request. Nothing the node reports is trusted
 on its own. ``enroll`` checks every claim against what this machine observes
 directly (Tailscale peer identity, the SSH host key it authenticated, the
@@ -45,11 +45,13 @@ import tarfile
 try:
     from collector_auth import USERNAME as COLLECTOR_USER, basic_header, glances_hash, new_password, password_of, remember
     from labmon_config import ConfigError, load_config
+    from ssh_collector import ensure_key
     from node_registry import (EMPTY_REGISTRY, RUNTIMES, RegistryError, backup, is_ssh, load_registry, now as utc_now,
                                peer_map, registry_with_node, safe_json, tailscale_status, write_receipt)
 except ImportError:  # pragma: no cover - imported as scripts.node_enroll
     from scripts.collector_auth import USERNAME as COLLECTOR_USER, basic_header, glances_hash, new_password, password_of, remember
     from scripts.labmon_config import ConfigError, load_config
+    from scripts.ssh_collector import ensure_key
     from scripts.node_registry import (EMPTY_REGISTRY, RUNTIMES, RegistryError, backup, is_ssh, load_registry, now as utc_now,
                                        peer_map, registry_with_node, safe_json, tailscale_status, write_receipt)
 
@@ -114,31 +116,18 @@ def ssh_config(target: str) -> dict:
     return config
 
 
-def identity_files(target: str) -> list:
-    """Every IdentityFile ssh would try for the target, in order (``ssh -G`` lists the defaults too)."""
-    result = run(["ssh", "-G", target])
-    if result.returncode != 0:
-        raise EnrollError(f"ssh -G {target} failed")
-    found = [line.partition(" ")[2] for line in result.stdout.decode().splitlines() if line.startswith("identityfile ")]
-    return [Path(value).expanduser() for value in found] or [Path("~/.ssh/id_ed25519").expanduser()]
+def enrollment_key(config) -> Path:
+    """The hub's own key for reading a new node's manifest once. It is never the owner's login key, so restricting it
+    on the node (``restrict``, a forced ``cat`` of the manifest) cannot lock the owner out, wherever their own keys
+    live (NixOS's /etc/ssh/authorized_keys.d, AuthorizedKeysCommand, LDAP)."""
+    return Path(config.ssh_key).with_name("labmon_enroll_ed25519")
 
 
-def operator_pubkey(target: str) -> str:
-    """The owner's public key: the first identity ssh would use for the target that has a .pub file."""
-    candidates = identity_files(target)
-    for identity in candidates:
-        public = identity.with_name(identity.name + ".pub")
-        if not public.exists():
-            continue
-        try:
-            text = public.read_text().strip()
-        except OSError as error:
-            raise EnrollError(f"Operator public key not readable: {public}") from error
-        if not re.fullmatch(r"ssh-(ed25519|rsa) [A-Za-z0-9+/=]+( .*)?", text):
-            raise EnrollError(f"{public} does not look like an SSH public key")
-        return text
-    looked = ", ".join(str(c.with_name(c.name + ".pub")) for c in candidates[:4])
-    raise EnrollError(f"No SSH public key found (looked for {looked}). Create one with: ssh-keygen -t ed25519")
+def enrollment_pubkey(config) -> str:
+    try:
+        return ensure_key(enrollment_key(config), comment=f"labmon-enroll@{config.hub_node}")
+    except OSError as error:
+        raise EnrollError(f"Could not create the hub's enrollment key: {error}") from error
 
 
 def payload_files() -> dict:
@@ -201,7 +190,7 @@ def bundle(node_id, *, config, role, runtime="host", ssh_target=None, ttl_hours=
     payload = payload_files()
     tailnet = {"dns_suffix": config.tailnet_domain, "collector_port": config.collector_port}
     enrollment = build_enrollment(node_id, role=role, runtime=runtime, ssh_target=target,
-                                  pubkey=pubkey or operator_pubkey(target), tailnet=tailnet,
+                                  pubkey=pubkey or enrollment_pubkey(config), tailnet=tailnet,
                                   payload=payload, ttl_hours=ttl_hours)
     # The collector's password stays on the hub; the node gets only the hash Glances checks against.
     password = new_password()
@@ -235,7 +224,7 @@ def update_bundle(node_id, *, config, rekey=False, ttl_hours=DEFAULT_TTL_HOURS, 
     payload = payload_files()
     tailnet = {"dns_suffix": config.tailnet_domain, "collector_port": config.collector_port}
     enrollment = build_enrollment(node_id, role=row.get("role", ""), runtime=row.get("runtime", "host"), ssh_target=target,
-                                  pubkey=pubkey or operator_pubkey(target), tailnet=tailnet, payload=payload, ttl_hours=ttl_hours)
+                                  pubkey=pubkey or enrollment_pubkey(config), tailnet=tailnet, payload=payload, ttl_hours=ttl_hours)
     enrollment["purpose"] = "update"
     password = None if rekey else password_of(config.collector_passwords, node_id)
     rekeyed = password is None
@@ -296,9 +285,9 @@ def known_host_fingerprints(target: str) -> set:
     return prints
 
 
-def pull_manifest(target: str) -> dict:
-    # StrictHostKeyChecking=yes: the read itself authenticates the node.
-    result = run(["ssh", *SSH_OPTIONS, target, "cat", REMOTE_MANIFEST])
+def pull_manifest(target: str, key: Path) -> dict:
+    # StrictHostKeyChecking=yes: the read itself authenticates the node. Only the enrollment key is offered.
+    result = run(["ssh", *SSH_OPTIONS, "-i", str(key), "-o", "IdentitiesOnly=yes", target, "cat", REMOTE_MANIFEST])
     if result.returncode != 0:
         raise EnrollError(f"Could not read the manifest on {target}; has `prepare_node.py all` run there?")
     try:
@@ -395,7 +384,7 @@ def format_summary(pending, manifest, checks):
 
 
 def observe_node(pending, config):
-    manifest = pull_manifest(pending["ssh_target"])
+    manifest = pull_manifest(pending["ssh_target"], enrollment_key(config))
     peer = peer_map(tailscale_status()).get(config.node_hostname(pending["node_id"]).lower())
     known = known_host_fingerprints(pending["ssh_target"])
     password = None

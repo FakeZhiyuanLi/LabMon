@@ -155,8 +155,9 @@ and change.
 
 ### 1. Install the hub
 
-The hub is the machine that runs the dashboard. It must be on your tailnet and
-have Python 3.9 or newer.
+The hub is the machine that runs the dashboard. It should be on your tailnet
+(see [Without Tailscale](#without-tailscale) for the alternative) and needs
+Python 3.9 or newer.
 
 ```sh
 git clone https://github.com/FakeZhiyuanLi/LabMon.git ~/LabMon
@@ -166,9 +167,13 @@ deploy/install-hub.sh          # Linux (systemd user unit) or macOS (LaunchAgent
 
 On the first run, the installer writes `~/.config/labmon/config.json` from
 `tailscale status`: this machine is the hub, your tailnet's domain is filled
-in, and only your own Tailscale login may make changes. Then it starts the hub.
-If Tailscale is not up, it copies `config/labmon.example.json` instead and
-stops so that you can edit it. Either way the config looks like this:
+in, and only your own Tailscale login may make changes. Then it starts the
+hub, checks that it stayed up, and prints the address to open. On a tagged
+machine, which Tailscale does not tie to a person, name the owner:
+`deploy/install-hub.sh --owner you@example.com` (with Headscale, the login
+`tailscale whois` shows, such as `alice`). If Tailscale is missing or logged
+out, the installer writes nothing and says what to do. The config looks like
+this:
 
 ```json
 {
@@ -184,9 +189,9 @@ stops so that you can edit it. Either way the config looks like this:
 
 | Key | Meaning |
 |---|---|
-| `tailnet_domain` | Your MagicDNS suffix (see the DNS page of the Tailscale admin console). |
+| `tailnet_domain` | Your MagicDNS suffix (see the DNS page of the Tailscale admin console). Optional when `bind` is an address (a hub without Tailscale). |
 | `hub_node` | The hub's Tailscale machine name. `http://<hub_node>.<tailnet_domain>:<port>/` becomes an accepted origin. |
-| `bind` | `"tailscale"` (default) binds to this machine's Tailscale IPv4 address only. A specific IP address is also accepted, for example `127.0.0.1` for local testing. Wildcard addresses (`0.0.0.0`, `::`) are refused. |
+| `bind` | `"tailscale"` (default) binds to this machine's Tailscale IPv4 address only. A specific private address is also accepted: `127.0.0.1` for a hub without Tailscale (reached through an SSH tunnel), or a LAN address. Wildcard (`0.0.0.0`, `::`) and public addresses are refused. |
 | `port` | The dashboard port. |
 | `state_dir` | Where the SQLite tracker and enrollment receipts are kept. |
 | `node_user` | The default SSH user on nodes, used as `node_user@<node>.<tailnet_domain>`. |
@@ -195,19 +200,17 @@ stops so that you can edit it. Either way the config looks like this:
 | `poll_seconds` | The collection interval (default `15`). |
 | `check_hosts` | Optional. Extra hosts that `http-check` widgets may probe, besides registered nodes (for example `["nas.lan"]`). |
 | `public_mcp` | Optional, off by default. `{"base_url": "https://hub.<tailnet>.ts.net", "port": 8188}` starts a separate listener for chat apps (OAuth, read and propose only). See [docs/providers.md](docs/providers.md#chat-apps-chatgpt-claudeai-grok-and-others). |
-| `access` | Gives Tailscale logins a role (`read`, `propose` or `write`) and turns on remote MCP at `/mcp`. The installer sets your own login to `write`. Without it, anyone on your tailnet can edit (the header then says "Open to your whole tailnet"). See [the agent guide](docs/agent-guide.md#remote-mcp-inside-your-tailnet). |
+| `access` | Gives Tailscale logins (`user@example.com`, or a plain user name with Headscale) a role (`read`, `propose` or `write`) and turns on remote MCP at `/mcp`. The installer sets your own login to `write`. Without it, anyone who can reach the hub can edit projects and tasks, and only the hub itself can change settings (the header then says "Open to your tailnet"). See [the agent guide](docs/agent-guide.md#remote-mcp-inside-your-tailnet). |
 | `alerts` | Optional. Alert rules and notification targets (ntfy, webhook, Telegram). Alerts are on with sensible defaults. See [docs/operations.md](docs/operations.md#alerts-and-notifications). |
 | `history_days` | How long hourly averages are kept for the 7-, 30- and 90-day charts (default `90`). |
 | `ssh_key` | The hub's key for SSH nodes (default `ssh/labmon_ed25519` next to the config; created by `ssh-add`). |
 | `collector_passwords` | Each node collector's password (default `collector-passwords.json` next to the config; written by `bundle`, mode 0600). |
 
-If the installer stopped for you to edit the config, start the hub with the
-command it printed:
+On Linux, keep the hub running after you log out (with `sudo` if it says
+`Access denied`):
 
 ```sh
-systemctl --user enable --now labmon-hub        # Linux
-loginctl enable-linger "$(id -un)"              # Linux: keep running after logout
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.labmon.hub.plist   # macOS
+loginctl enable-linger "$(id -un)"
 ```
 
 On macOS the hub runs while you are logged in and logs to
@@ -216,6 +219,19 @@ On macOS the hub runs while you are logged in and logs to
 Open `http://<hub_node>.<tailnet_domain>:8187/` from any device on your tailnet.
 With an empty registry the dashboard loads and shows no nodes. You can use the
 project tracker at once.
+
+#### Without Tailscale
+
+Tailscale is the way LabMon is meant to run. Without it, LabMon still works,
+with these limits: the hub listens on `127.0.0.1` only and you open it through
+an SSH tunnel, anyone who reaches it that way can change things, remote MCP
+and other machines' agent hooks are off, and machines are added over SSH
+([2b](#2b-or-add-a-machine-without-tailscale-over-ssh)).
+
+```sh
+deploy/install-hub.sh --no-tailscale
+ssh -N -L 8187:127.0.0.1:8187 you@hub-machine   # from your computer, then open http://localhost:8187/
+```
 
 **Without a service (a quick try, or another system):**
 
@@ -242,8 +258,11 @@ python3 prepare_node.py check
 python3 prepare_node.py all
 ```
 
-This installs your public SSH key, a pinned Glances in a venv, the service
-reader, and a systemd user unit (Linux) or a LaunchAgent (macOS). Glances is
+This installs the hub's enrollment key (the hub's own key, never yours,
+limited to reading one file), a pinned Glances in a venv, the service reader,
+and a systemd user unit (Linux) or a LaunchAgent (macOS). `check` first names
+anything that would stop the collector (no systemd user session, no
+`python3-venv`, a 32-bit Pi without a compiler) with its fix. Glances is
 bound to the node's Tailscale IP. The script then writes an evidence manifest.
 The bundle's [`README.md`](agent/README.md) explains each step.
 
@@ -283,7 +302,9 @@ Any Linux or macOS machine with Python 3.9+ that the hub can SSH to (a VPS,
 a NAS, a Raspberry Pi or a Mac on your LAN) can be a node. No Glances, no open port and no
 Tailscale on it. First connect from the hub once yourself and check the host
 key fingerprint, so it is in your `~/.ssh/known_hosts`; LabMon never trusts a
-host key on first sight. Then, on the **hub**:
+host key on first sight. The hub logs in with a key, never a password: if
+that connection asks for one, run `ssh-copy-id admin@nas.lan` first. Then, on
+the **hub**:
 
 ```sh
 python3 scripts/node_enroll.py ssh-add nas --target admin@nas.lan --role "Storage and backups"
@@ -533,8 +554,10 @@ The security of LabMon rests on these points. Read them before you install it.
    (`tailscale whois`) who each caller is, and gives them only the role that
    the policy names (`read`, `propose` or `write`). Nothing the client sends
    can change who it is. The installer writes a policy that gives only your
-   own login `write`; a hub without one says "Open to your whole tailnet" in
-   the header and warns in its log. Either way, use
+   own login `write`, and on a tagged machine it stops until you name one. A
+   hub without a policy says "Open to your tailnet" in the header and warns
+   in its log, and accepts settings changes only from the hub itself. Either
+   way, use
    [Tailscale ACLs/grants](https://tailscale.com/kb/1018/acls) to limit who can
    reach `hub:8187` and the nodes' collector port: `labmon setup acl` prints
    grants for your hub and nodes. (Node collectors also have a password of
@@ -542,7 +565,7 @@ The security of LabMon rests on these points. Read them before you install it.
 2. **The dashboard binds only to the Tailscale IP.** With `"bind": "tailscale"`
    the hub reads its address from `tailscale ip -4` at startup. It refuses to
    start if it cannot find one, and it never falls back to another interface.
-   Wildcard bind addresses are rejected in the config. The node collectors are
+   Wildcard and public bind addresses are rejected in the config. The node collectors are
    bound the same way.
 3. **Write requests need a matching Origin.** Every request must carry a `Host`
    header that is the hub's own name or address (a defence against DNS

@@ -12,7 +12,12 @@
     <string>@CONFIG@</string>
   </array>
   <key>WorkingDirectory</key><string>@LABMON_DIR@</string>
-  <key>EnvironmentVariables</key><dict><key>PYTHONUNBUFFERED</key><string>1</string></dict>
+  <key>EnvironmentVariables</key><dict>
+    <key>PYTHONUNBUFFERED</key><string>1</string>
+    <!-- launchd's own PATH lacks the places the tailscale CLI is installed; TERM lets the app binary act as a CLI. -->
+    <key>PATH</key><string>/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>TERM</key><string>dumb</string>
+  </dict>
   <key>RunAtLoad</key><true/>
   <!-- With "bind": "tailscale" the hub exits until Tailscale has an address; launchd retries. -->
   <key>KeepAlive</key><true/>

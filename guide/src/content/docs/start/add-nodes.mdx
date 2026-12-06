@@ -106,10 +106,13 @@ On the **hub**, check that:
    ```
 
    `check` changes nothing. It ends with `"ok": true`; otherwise each problem
-   in its list says what to fix. `all` installs your public SSH key, a pinned
-   Glances in a venv, the readers, and a systemd user unit (Linux) or a
-   LaunchAgent (macOS). The first run takes a minute or two. It ends with
-   `"ok": true`.
+   in its list says what to fix: for example a missing `python3-venv`
+   package, no systemd user session (use [an SSH node](#add-an-ssh-node)
+   instead), or a 32-bit Raspberry Pi that needs a compiler. `all` installs
+   the hub's enrollment key (its own key, never yours, limited to reading one
+   file), a pinned Glances in a venv, the readers, and a systemd user unit
+   (Linux) or a LaunchAgent (macOS). The first run takes a minute or two. It
+   waits for the collector to answer and ends with `"ok": true`.
 
 5. **On a Linux node**, let the collector keep running after you log out:
 
@@ -168,8 +171,13 @@ Use `enroll nas --check` to see the result without registering anything.
 
 ## Add an SSH node
 
-Use this for a Linux or macOS machine without Tailscale. It needs Python 3.9
-or newer and an SSH server (on a Mac, turn on **Remote Login**).
+Use this for a Linux or macOS machine without Tailscale, or one where the
+Tailscale node setup cannot run (Alpine and other systems without systemd,
+appliance NAS systems, 32-bit Raspberry Pi OS). It needs Python 3.9 or newer
+and an SSH server (on a Mac, turn on **Remote Login**). The hub logs in with a
+key, never a password: if `ssh admin@nas.lan` asks for a password, first run
+`ssh-copy-id admin@nas.lan` on the hub (and `ssh-keygen -t ed25519` before it
+if you have no key yet).
 
 <Steps>
 

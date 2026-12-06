@@ -13,7 +13,7 @@ Commands (all print JSON):
   all       check, install, manifest
   update    with an update bundle (node_enroll.py update-bundle on the hub): reinstall the readers, Glances
             and its settings on a node that is already enrolled; SSH keys are left alone
-  restrict-key  limit the hub owner's key to reading the manifest
+  restrict-key  limit the bundle's key to reading the manifest (older bundles carried the owner's own key)
   remove-key    delete the enrollment key line this script added (after the hub approved the node)
 
 Enrollment and update bundles expire after a day; restrict-key and remove-key work with any bundle, however old.
@@ -33,6 +33,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 BUNDLE = Path(__file__).resolve().parent
 HOME = Path.home()
@@ -42,7 +43,10 @@ STATE_DIR = HOME / ".local/state/labmon-agent"
 MANIFEST = STATE_DIR / "manifest.json"
 LAUNCHD_LABEL = "local.labmon.agent"
 SYSTEMD_UNIT = "labmon-agent.service"
-TAILSCALE_CANDIDATES = ("tailscale", "/Applications/Tailscale.app/Contents/MacOS/Tailscale")
+# Beyond PATH: the macOS CLI and Homebrew places, and NAS packages (Synology's package, the Unraid plugin).
+TAILSCALE_CANDIDATES = ("tailscale", "/usr/local/bin/tailscale", "/opt/homebrew/bin/tailscale",
+                        "/usr/local/sbin/tailscale", "/var/packages/Tailscale/target/bin/tailscale",
+                        "/Applications/Tailscale.app/Contents/MacOS/Tailscale")
 NODEKEY = re.compile(r"^nodekey:[a-f0-9]{64}$")
 # Only what the hub reads (system answers the enrollment probe); every other plugin stays off.
 GLANCES_PLUGINS = "cpu,mem,load,network,fs,sensors,uptime,system,amps"
@@ -54,6 +58,8 @@ PIP_TIMEOUT = 600
 # Glances 4.4.1 (see payload/glances-requirements.txt), so the collector prefers a newer interpreter.
 SAFE_PYTHON = (3, 10)
 NEWER_PYTHONS = ("python3.14", "python3.13", "python3.12", "python3.11", "python3.10")
+MIN_PYTHON = (3, 9)
+COLLECTOR_START_SECONDS = 20  # Glances takes a few seconds to listen after a (re)start
 PYTHON_DIRS = ("~/.local/bin", "/opt/homebrew/bin", "/usr/local/bin")  # often missing from PATH over SSH
 MANIFEST_MARK = "labmon-agent/manifest.json"
 
@@ -68,7 +74,10 @@ def now():
 
 def run(argv, timeout=COMMAND_TIMEOUT):
     try:
-        return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, check=False)
+        # stdout/stderr pipes and universal_newlines, not capture_output/text: this must run on Python 3.6 long
+        # enough to say it is too old (and to find a newer python3.x).
+        return subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True,
+                              timeout=timeout, check=False)
     except (OSError, subprocess.TimeoutExpired) as error:
         return subprocess.CompletedProcess(argv, 127, "", str(error))
 
@@ -122,6 +131,8 @@ def tailscale_binary():
     for candidate in TAILSCALE_CANDIDATES:
         found = shutil.which(candidate) or (candidate if os.path.isfile(candidate) else None)
         if found:
+            if ".app/Contents/MacOS/" in found:
+                os.environ.setdefault("TERM", "dumb")  # without it the app binary opens its GUI instead
             return found
     return None
 
@@ -199,14 +210,45 @@ def check(enrollment):
     }
     problems = []
     if not ts["ok"]:
-        problems.append(f"Tailscale: {ts['status']} - install Tailscale and log in to the hub's tailnet")
+        problems.append(f"Tailscale: {ts['status']} - install Tailscale and log in to the hub's tailnet. Without "
+                        f"Tailscale, add this machine from the hub over SSH instead: {SSH_PATH}")
     elif not checks["tailscale_name_matches"]:
         problems.append(f"Tailscale name is {ts['dns_name']!r}; the hub expects {expected_dns!r} (rename the machine in Tailscale)")
     if not checks["ssh_host_keys"]:
         problems.append("No SSH host keys found; enable Remote Login (macOS) or install/enable sshd (Linux)")
+    problems += host_problems()
     checks["problems"] = problems
     checks["ok"] = not problems
     return checks
+
+
+SSH_PATH = "python3 scripts/node_enroll.py ssh-add <id> --target <user>@<this machine>"
+
+
+def host_problems():
+    """What would stop the collector here, found before anything is installed (each with its fix)."""
+    if is_macos():
+        return []
+    problems = []
+    if run(["systemctl", "--user", "show-environment"]).returncode != 0:
+        problems.append("There is no systemd user session here (Alpine, Void, Gentoo with OpenRC, many containers), and "
+                        f"the collector runs as a systemd user service. Add this machine from the hub over SSH instead: {SSH_PATH}")
+    python, version = collector_python()
+    if not (AGENT_DIR / "venv/bin/pip").exists() and run([python, "-c", "import ensurepip, venv"]).returncode != 0:
+        problems.append(f"Python {version[0]}.{version[1]} cannot create virtual environments. Install its venv package "
+                        f"(Debian and Ubuntu: sudo apt install python3-venv) and run this again.")
+    if run([python, "-c", "import curses"]).returncode != 0:
+        problems.append(f"Python {version[0]}.{version[1]} has no curses module, which Glances needs to start. Install it "
+                        f"(openSUSE: sudo zypper install python3{version[1]}-curses) and run this again.")
+    machine = platform.machine()
+    if machine.startswith("armv6"):
+        problems.append("This is a 32-bit ARMv6 board (Pi Zero W or Pi 1): some of Glances's packages would have to be "
+                        f"compiled here, which is not practical. Add it from the hub over SSH instead: {SSH_PATH}")
+    elif machine.startswith("armv7") and not (shutil.which("gcc") or shutil.which("cc")):
+        problems.append("On 32-bit ARM (armv7) one of Glances's packages (psutil) is compiled during the install. Install "
+                        "a compiler first (Raspberry Pi OS: sudo apt install gcc python3-dev), or add this machine over SSH "
+                        f"instead: {SSH_PATH}")
+    return problems
 
 
 def install_authorized_key(enrollment):
@@ -447,6 +489,16 @@ def collector_python(current=None):
     return sys.executable, tuple(current)
 
 
+def newer_python():
+    """An interpreter of at least MIN_PYTHON to run this script with, when the default python3 is older."""
+    search = os.pathsep.join([os.environ.get("PATH", ""), *(str(Path(d).expanduser()) for d in PYTHON_DIRS)])
+    for name in (*NEWER_PYTHONS, "python3.9"):
+        found = shutil.which(name, path=search)
+        if found and (python_version(found) or (0, 0)) >= MIN_PYTHON:
+            return found
+    return None
+
+
 def old_python_warning(version):
     return (f"The collector runs on Python {version[0]}.{version[1]}, which can only use Glances 4.4.1. That release has known "
             "vulnerabilities, fixed in Glances 4.5.6 and later, which need Python 3.10. Install Python 3.10 or newer on this "
@@ -462,7 +514,9 @@ def install_glances(enrollment, ipv4, bundle=BUNDLE, dns_name=""):
     if version is None or version < SAFE_PYTHON <= wanted:  # no venv yet, or one that a newer Python can replace
         made = run([python, "-m", "venv", "--clear", str(venv)], timeout=PIP_TIMEOUT)
         if made.returncode != 0:
-            raise PrepareError("Could not create the Glances venv: " + made.stderr.strip()[:300])
+            # Debian prints its "apt install python3-venv" hint on stdout, so show both streams.
+            why = " ".join(part.strip() for part in (made.stderr, made.stdout) if part.strip())
+            raise PrepareError("Could not create the Glances venv: " + (why[:400] or f"{python} -m venv failed"))
         version = wanted
     # On every run: pip changes nothing when the pinned versions are installed, and brings an older
     # collector up to them. Every file must match a hash recorded in the requirements.
@@ -516,9 +570,11 @@ def update(enrollment, bundle=BUNDLE):
     steps = {"service_reader": install_service_reader(bundle)}
     steps["collector"] = install_glances(enrollment, preflight["tailscale"]["ipv4"], bundle,
                                          dns_name=preflight["tailscale"].get("dns_name", ""))
-    steps["collector_check"] = collector_probe(enrollment, preflight["tailscale"]["ipv4"])
+    steps["collector_check"] = collector_probe(enrollment, preflight["tailscale"]["ipv4"], wait=COLLECTOR_START_SECONDS)
     if steps["collector"].get("warning"):
         steps["warning"] = steps["collector"]["warning"]
+    if not steps["collector_check"]["ok"]:
+        return {"ok": False, "steps": steps, "error": collector_failure(steps["collector_check"])}
     return {"ok": True, "updated": enrollment["node_id"], "steps": steps,
             "next": "Nothing to do on the hub: it reads the updated collector at its next poll."}
 
@@ -542,14 +598,27 @@ def install(enrollment, bundle=BUNDLE):
     return {"ok": True, "steps": steps}
 
 
-def collector_probe(enrollment, ipv4):
-    # The collector is bound to the Tailscale address only, so probe that. A collector with a
-    # password answers 401 here, which shows it is running and refuses requests without one.
+def collector_probe(enrollment, ipv4, wait=0):
+    """The collector is bound to the Tailscale address only, so probe that. A collector with a password answers 401
+    here, which shows it is running and refuses requests without one. ``wait``: seconds to allow a collector that
+    was just (re)started to come up."""
     url = f"http://{ipv4}:{enrollment['tailnet']['collector_port']}/api/4/system"
-    result = run(["curl", "-sS", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "5", url])
-    code = result.stdout.strip() if result.returncode == 0 else ""
     locked = collector_auth(enrollment) is not None
-    return {"url": url, "ok": code == ("401" if locked else "200"), "status": code, "password_required": code == "401"}
+    deadline = time.monotonic() + wait
+    while True:
+        result = run(["curl", "-sS", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "5", url])
+        code = result.stdout.strip() if result.returncode == 0 else ""
+        ok = code == ("401" if locked else "200")
+        if ok or time.monotonic() >= deadline:
+            return {"url": url, "ok": ok, "status": code, "password_required": code == "401"}
+        time.sleep(1)
+
+
+def collector_failure(probe):
+    log = (f"tail {STATE_DIR}/glances.err.log" if is_macos()
+           else f"journalctl --user -u {SYSTEMD_UNIT} -n 20 (or systemctl --user status {SYSTEMD_UNIT})")
+    return (f"The collector did not answer at {probe['url']} (status {probe['status'] or 'none'}) within "
+            f"{COLLECTOR_START_SECONDS} seconds. Its log says why: {log}. Fix that and run this again.")
 
 
 def manifest(enrollment):
@@ -576,7 +645,7 @@ def manifest(enrollment):
             "ssh_host_keys": preflight["ssh_host_keys"],
             "hub_key_authorized": preflight["hub_key_authorized"],
             "service_reader_sha256": sha256(reader) if reader.exists() else None,
-            "collector": collector_probe(enrollment, ts["ipv4"]),
+            "collector": collector_probe(enrollment, ts["ipv4"], wait=COLLECTOR_START_SECONDS),
         },
     }
     write_private(MANIFEST, json.dumps(document, indent=2) + "\n")
@@ -590,6 +659,14 @@ def main(argv=None):
                         help="with remove-key or restrict-key: also change the hub owner's own login key, not only the line "
                              "LabMon added. That key then loses its SSH access to this machine.")
     args = parser.parse_args(argv)
+    if sys.version_info < MIN_PYTHON:
+        newer = newer_python()
+        if newer:  # e.g. Rocky 8, whose python3 is 3.6 but which has python3.11 or python3.12 packages
+            os.execv(newer, [newer, os.path.abspath(__file__), *(sys.argv[1:] if argv is None else argv)])
+        print(json.dumps({"ok": False, "error": f"Python {platform.python_version()} is too old: LabMon needs Python 3.9 or "
+                          "newer. Install one (for example: sudo dnf install python3.12, or sudo apt install python3.11) "
+                          "and run this again with it."}, indent=2))
+        return 1
     os.umask(0o077)
     try:
         enrollment = load_enrollment(BUNDLE, fresh=args.command not in ("restrict-key", "remove-key"))
@@ -607,7 +684,10 @@ def main(argv=None):
             result = remove_key(enrollment, login_key=args.login_key)
         else:
             result = {"install": install(enrollment), "manifest": manifest(enrollment)}
-            result["ok"] = True
+            probe = result["manifest"]["evidence"]["collector"]
+            result["ok"] = probe["ok"]
+            if not probe["ok"]:
+                result["error"] = collector_failure(probe)
     except PrepareError as error:
         result = {"ok": False, "error": str(error)}
     print(json.dumps(result, indent=2))

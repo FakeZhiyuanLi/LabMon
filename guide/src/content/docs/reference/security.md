@@ -11,8 +11,11 @@ LabMon has no passwords or user accounts of its own.
 
 - **Without an access policy**, anyone who can reach the hub's port on your
   tailnet can read every page and can create or edit projects, tasks and
-  notes. The header then says **Open to your tailnet** and the hub warns in
-  its log.
+  notes. Settings (alerts, polling, history) can then be changed only on the
+  hub itself. The header says **Open to your tailnet** (**Open to your
+  network** on a hub without Tailscale) and the hub warns in its log. The
+  installer never starts a hub this way by accident: on a tagged machine it
+  stops until you name the owner with `--owner`.
 - **With a policy**, the hub asks its own `tailscaled` (`tailscale whois`) who
   each caller is, and gives them only the role that the policy names (`read`,
   `propose` or `write`). Nothing the client sends can change who it is. The

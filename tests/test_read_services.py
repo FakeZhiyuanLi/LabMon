@@ -87,7 +87,8 @@ class CollectTests(unittest.TestCase):
 
     def test_docker_state_mapping(self):
         self.assertEqual(docker_state({"State": {"Status": "exited", "ExitCode": 3}}), ("failed", "exited 3"))
-        self.assertEqual(docker_state({"State": {"Status": "restarting"}}), ("activating", "restarting"))
+        self.assertEqual(docker_state({"State": {"Status": "restarting"}}), ("failed", "restarting"))
+        self.assertEqual(docker_state({"State": {"Status": "restarting"}, "RestartCount": 17}), ("failed", "restarting (crash loop, 17 restarts)"))
         self.assertEqual(docker_state({"State": {"Status": "paused"}}), ("inactive", "paused"))
 
     def test_render_matches_the_hub_format(self):

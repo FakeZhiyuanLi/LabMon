@@ -66,7 +66,12 @@ labmon alerts test
 
 By default each alert sends one message when it fires and one when it
 resolves, so a known problem does not keep paging you. With `repeat_hours`
-above 0, a firing alert is sent again at that interval. LabMon has no
+above 0, a firing alert is sent again at that interval. When four or more
+alerts happen at once (a switch fails, the hub's uplink comes back), they go
+out as one message that lists them, and webhooks get every event in its
+`events` field. An alert that fired and cleared before its message went out is
+not sent at all. After the hub was asleep, paused or restarted, alerts wait
+their full hold time again before they fire. LabMon has no
 acknowledge, snooze or maintenance-window button. To stop an alert:
 
 - change or turn off its rule on **Settings → Configuration** (it applies to
@@ -370,7 +375,7 @@ need the data (take a backup first).
 |---|---|
 | The hub does not start | `journalctl --user -u labmon-hub -n 50` (Linux) or `~/Library/Logs/labmon-hub.log` (macOS). Config errors name the key. With `"bind": "tailscale"` the hub waits until Tailscale has an address, and the service tries again every 10 seconds. |
 | The dashboard does not load | Use the full address, `http://<hub_node>.<tailnet_domain>:8187/`, or the hub's Tailscale IP, from a device on your tailnet. Check that the hub runs (`curl http://<hub_node>.<tailnet_domain>:8187/healthz` answers `{"ok": true, ...}`) and that your Tailscale ACLs let your device reach port 8187. A Mac hub runs only while you are logged in. |
-| `origin_denied` | The address in the browser is not the hub's own. The hub accepts only its full tailnet name or its Tailscale IP, on its own port: not a short name such as `http://hub:8187/`, `localhost`, a LAN address or a proxy. |
+| `origin_denied` | The address in the browser is not the hub's own. The hub accepts only its full tailnet name or its Tailscale IP, on its own port: not a short name such as `http://hub:8187/`, a LAN address or a proxy. A hub on `127.0.0.1` accepts `localhost`; through an SSH tunnel, use the same port on both ends. |
 | `forbidden` | Your Tailscale login's role does not allow this. See the roles in [the security model](../README.md#security-model). |
 | The hub stops after you log out (Linux) | Run `loginctl enable-linger "$(id -un)"` once on the hub. |
 | A node is "not reporting" | `labmon node <id>` shows the last error. `password_refused` means the node's collector has a password the hub does not have (for example after restoring an old backup): build an update bundle with `--rekey` and run `prepare_node.py update` on the node (see [Upgrade the readers and Glances on a node](#upgrade-the-readers-and-glances-on-a-node)). `timeout` or `unreachable` means the hub cannot reach the collector port: check your Tailscale ACLs, and whether the node's collector (`labmon-agent`) runs: `systemctl --user status labmon-agent` on the node. On a Linux node, run `loginctl enable-linger "$(id -un)"` once so it keeps running after you log out. Its log: `journalctl --user -u labmon-agent` (Linux) or `~/.local/state/labmon-agent/glances.err.log` (macOS). |
@@ -379,4 +384,6 @@ need the data (take a backup first).
 | A node's services say "Unknown" | The service list is older than 90 seconds. Run `python3 ~/.local/share/labmon-agent/read_services.py` on the node to see the reader's output. |
 | A health check says "Not allowed" | The host is neither a registered node nor in `check_hosts` in the hub config. |
 | No alerts arrive | `labmon alerts test` reports each target's result. Check that Settings → Health shows a target and the last delivery, that alerts are not turned off, and that the rule is on. Rules wait before they fire (for example 5 minutes for a node that stops reporting). |
-| "Open to your tailnet" in the header | The hub has no access policy, so everyone on your tailnet can edit. See [the security model](../README.md#security-model). |
+| "Open to your tailnet" (or "your network") in the header | The hub has no access policy, so everyone who can reach it can edit projects and tasks; settings can be changed only on the hub itself. See [the security model](../README.md#security-model). |
+| "Lowering history ... cannot be brought back" when saving settings | A shorter `history_days` deletes the older hourly averages at the next poll. Confirm only if you mean it. |
+| The installer says the hub "did not stay up" | It printed the hub's last log lines: usually Tailscale not logged in, or a config error. Fix that and run `deploy/install-hub.sh` again. |

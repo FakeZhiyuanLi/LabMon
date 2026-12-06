@@ -50,15 +50,18 @@ class DeviceTests(unittest.TestCase):
 
 
 class HubCheckTests(unittest.TestCase):
-    def test_unsupported_system_and_missing_tailscale_block(self):
+    def test_unsupported_system_blocks_and_missing_tailscale_warns(self):
         report = labmon_setup.Report()
         with patch.object(labmon_setup.platform, "system", return_value="Windows"):
             labmon_setup.check_system(report)
         with patch.object(labmon_setup, "tailscale_binary", return_value=None):
             self.assertIsNone(labmon_setup.check_tailscale(report))
-        blockers = [c["id"] for c in report.checks if c["level"] == "blocker"]
-        self.assertEqual(blockers, ["system", "tailscale"])
-        self.assertTrue(all(c.get("fix") for c in report.checks if c["level"] == "blocker"))
+        levels = {c["id"]: c["level"] for c in report.checks}
+        self.assertEqual((levels["system"], levels["tailscale"]), ("blocker", "warn"))
+        # Tailscale is recommended first, and the way to run without it is named.
+        fix = next(c["fix"] for c in report.checks if c["id"] == "tailscale")
+        self.assertLess(fix.index("install Tailscale"), fix.index("--no-tailscale"))
+        self.assertTrue(all(c.get("fix") for c in report.checks if c["level"] != "ok"))
 
     def test_logged_out_tailscale_and_tagged_hubs(self):
         def fake(document):
@@ -127,21 +130,24 @@ class FoundInATrialSetupTests(unittest.TestCase):
         self.assertEqual((found["online"], found["tailscale_ip"], found["public_key"]), (True, "192.0.2.1", "nodekey:" + "a" * 64))
         self.assertFalse(peer_map({**status, "BackendState": "Stopped"})["hub.example-tailnet.ts.net"]["online"])
 
-    def test_the_owner_key_is_any_key_ssh_would_use(self):
+    def test_enrollment_uses_the_hubs_own_key_never_the_owners(self):
         import tempfile
+        import types
         from pathlib import Path
         import node_enroll
-        with tempfile.TemporaryDirectory() as home:
-            keys = Path(home)
-            (keys / "id_ed25519.pub").write_text("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample owner\n")
-            listing = "".join(f"identityfile {keys / name}\n" for name in ("id_rsa", "id_ecdsa", "id_ed25519"))
-            fake = lambda argv, **kw: subprocess.CompletedProcess(argv, 0, listing.encode(), b"")
+        with tempfile.TemporaryDirectory() as temp:
+            config = types.SimpleNamespace(ssh_key=Path(temp) / "ssh" / "labmon_ed25519", hub_node="hub")
+            first = node_enroll.enrollment_pubkey(config)
+            self.assertTrue(first.startswith("ssh-ed25519 ") and first.endswith("labmon-enroll@hub"))
+            self.assertEqual(node_enroll.enrollment_pubkey(config), first)  # created once, then reused
+            key = node_enroll.enrollment_key(config)
+            self.assertEqual(oct(key.stat().st_mode & 0o777), "0o600")
+            calls = []
+            fake = lambda argv, **kw: calls.append(argv) or subprocess.CompletedProcess(argv, 0, b"{}", b"")
             with patch.object(node_enroll, "run", fake):
-                self.assertTrue(node_enroll.operator_pubkey("alex@hub").startswith("ssh-ed25519 "))
-                (keys / "id_ed25519.pub").unlink()
-                with self.assertRaises(node_enroll.EnrollError) as caught:
-                    node_enroll.operator_pubkey("alex@hub")
-            self.assertIn("ssh-keygen -t ed25519", str(caught.exception))
+                node_enroll.pull_manifest("alex@nas", key)
+            self.assertIn("IdentitiesOnly=yes", calls[0])
+            self.assertEqual(calls[0][calls[0].index("-i") + 1], str(key))
 
     def test_a_missing_ssh_key_is_reported_before_install(self):
         import tempfile

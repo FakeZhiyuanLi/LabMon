@@ -22,6 +22,7 @@ import sqlite3
 import sys
 import threading
 import time
+import weakref
 from urllib.parse import unquote, urlsplit
 import uuid
 
@@ -114,7 +115,7 @@ def build_node_config(document, tailnet_domain, collector_port):
                 "power_scope": node.get("power_scope"),
             })
             continue
-        host = f"{node['hostname']}.{tailnet_domain}"
+        host = f"{node['hostname']}.{tailnet_domain}" if tailnet_domain else node["hostname"]
         address = node.get("tailscale_ipv4") or host
         result.append({
             "id": node["id"],
@@ -316,7 +317,13 @@ def checked_services(value, places):
 
 
 class TrackerStore:
-    """Connections are per transaction so HTTP and collector threads are isolated."""
+    """Connections are per transaction so HTTP and collector threads are isolated.
+
+    One more connection stays open for the store's life. SQLite deletes the write-ahead log, after copying it into
+    the database, whenever its last connection closes; with a connection per transaction that happened several
+    times a poll, and rewrote the same pages again and again (gigabytes a day, which wears out a Pi's SD card).
+    synchronous=NORMAL is the setting SQLite recommends with WAL: the database stays consistent after a power cut,
+    which can only lose the last few transactions."""
     def __init__(self, state_dir, clock=time.time, node_ids=(), history_days=DEFAULT_HISTORY_DAYS):
         self.history_days = history_days
         self.state_dir = Path(state_dir).expanduser()
@@ -325,6 +332,11 @@ class TrackerStore:
         self.clock = clock
         self.node_ids = frozenset(node_ids)
         self.places = self.node_ids | NON_NODE_PLACES
+        keeper = sqlite3.connect(self.path, timeout=5, isolation_level=None, check_same_thread=False)
+        keeper.execute("PRAGMA journal_mode=WAL")
+        keeper.execute("SELECT count(*) FROM sqlite_master").fetchone()  # opens the log and keeps it open
+        self._keeper = keeper
+        weakref.finalize(self, keeper.close)
         with self.connection() as db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, document TEXT NOT NULL);
@@ -344,13 +356,15 @@ class TrackerStore:
             if "author" not in {row[1] for row in db.execute("PRAGMA table_info(activity)")}:
                 db.execute("ALTER TABLE activity ADD COLUMN author TEXT")
             db.execute("CREATE INDEX IF NOT EXISTS activity_project_idx ON activity(project_id, id)")
-        os.chmod(self.path, 0o600)
+        for path in (self.path, Path(f"{self.path}-wal"), Path(f"{self.path}-shm")):
+            if path.exists():  # the log now stays on disk, so it gets the database's own permissions
+                os.chmod(path, 0o600)
 
     @contextlib.contextmanager
     def connection(self, write=False):
         db = sqlite3.connect(self.path, timeout=5, isolation_level=None)
         try:
-            db.execute("PRAGMA journal_mode=WAL")
+            db.execute("PRAGMA synchronous=NORMAL")
             db.execute("PRAGMA foreign_keys=ON")
             db.execute("PRAGMA busy_timeout=5000")
             if write:

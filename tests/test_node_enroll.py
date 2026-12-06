@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import subprocess
 from pathlib import Path
 import tarfile
 import tempfile
@@ -331,6 +332,23 @@ class PrepareNodeTests(EnrollTestBase):
             result = prepare_node.check(enrollment)
         self.assertFalse(result["ok"])
         self.assertIn(f"mac-dev.{TAILNET}", result["problems"][0])
+
+    def test_preflight_names_what_the_collector_would_lack_before_installing(self):
+        failing = {("systemctl",), ("curses",)}
+
+        def run(argv, timeout=None):
+            key = ("systemctl",) if argv[0] == "systemctl" else ("curses",) if "import curses" in argv else ("ok",)
+            return subprocess.CompletedProcess(argv, 1 if key in failing else 0, "", "")
+        with patch.object(prepare_node, "is_macos", return_value=False), patch.object(prepare_node, "run", run), \
+             patch.object(prepare_node, "collector_python", return_value=("/usr/bin/python3", (3, 13))), \
+             patch.object(prepare_node.platform, "machine", return_value="armv6l"):
+            problems = prepare_node.host_problems()
+        self.assertEqual(len(problems), 3)
+        self.assertIn("ssh-add", problems[0])                 # no systemd user session: use the SSH path
+        self.assertIn("python313-curses", problems[1])        # openSUSE's package for this Python
+        self.assertIn("ARMv6", problems[2])
+        with patch.object(prepare_node, "is_macos", return_value=True):
+            self.assertEqual(prepare_node.host_problems(), [])
 
 
 if __name__ == "__main__":

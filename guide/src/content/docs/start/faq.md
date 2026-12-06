@@ -19,6 +19,16 @@ there the hub runs only while you are logged in. Run
 `python3 scripts/labmon.py setup check` in a LabMon clone to check a machine;
 it changes nothing. See [Install the hub](/start/install/).
 
+### Can I use it without Tailscale?
+
+Yes, though Tailscale is the way LabMon is meant to run, and some features
+need it. Install the hub with `deploy/install-hub.sh --no-tailscale`: it
+listens on `127.0.0.1`, you open it through an SSH tunnel, and you add
+machines over SSH. Without Tailscale, LabMon cannot tell people apart, so
+remote MCP and the Agents page's hooks from other machines are off. See
+[Without Tailscale](/start/install/#without-tailscale). Headscale works like
+Tailscale.
+
 ### Does it work on Windows?
 
 Windows cannot be the hub or a node. WSL works only while Windows is on and
@@ -37,10 +47,13 @@ It can watch Docker containers on any node; see
 ### Does it work on a Raspberry Pi?
 
 Yes, as the hub and as a node. LabMon also alerts you when a Pi reports
-under-voltage. A Tailscale node installs a pinned Glances from PyPI, which
-needs compiled packages for the Pi's system. If that install fails (for
-example on a 32-bit or Alpine system), add the Pi as an
-[SSH node](/start/add-nodes/#add-an-ssh-node) instead: it needs only Python.
+under-voltage. A Tailscale node installs a pinned Glances from PyPI. On 64-bit
+Raspberry Pi OS nothing is compiled. On 32-bit Raspberry Pi OS one package is
+compiled, so install `gcc` and `python3-dev` first; on a Pi Zero W or Pi 1,
+add the Pi as an [SSH node](/start/add-nodes/#add-an-ssh-node) instead: it
+needs only Python. `prepare_node.py check` tells you which case you are in.
+A hub on an SD card writes about 1 GB a day with 5 to 10 nodes; an SSD or a
+USB drive lasts longer.
 
 ### How much does it use?
 
@@ -63,8 +76,9 @@ the internet. LabMon uses the internet only to:
 ### Is it safe to put on the internet?
 
 Do not. The dashboard binds only to the hub's Tailscale address, and Tailscale
-is its only login. It refuses wildcard addresses, and it refuses requests
-through a proxy or another name. Reach it through your tailnet instead. The
+is its only login. It refuses wildcard and public addresses, and it refuses
+requests through a proxy or another name. Reach it through your tailnet (or an
+SSH tunnel) instead. The
 optional chat-app endpoint is the only part meant for the internet, and it can
 only read and propose. See the [security model](/reference/security/).
 
@@ -90,7 +104,8 @@ Yes. Give each Tailscale login a role: `read`, `propose` or `write`. See
 ### How do I stop an alert that keeps firing?
 
 LabMon has no snooze button. Change or turn off the rule, or remove the
-service, check or node it is about. See
+service, check or node it is about. When many alerts happen at once (a switch
+fails), they arrive as one message that lists them. See
 [Quiet a noisy alert](/operations/running/#quiet-a-noisy-alert).
 
 ### How long is my data kept?

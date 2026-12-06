@@ -6,11 +6,13 @@ from pathlib import Path
 import stat
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from support import TAILNET, node, registry
 
 import test_remote_access as remote
 from labmon_config import load_config
+import serve
 from hub_settings import SettingsError, SettingsService, describe_changes, merge_changes, schema, ssh_fingerprint
 from tracker_backend import TrackerApp, build_node_config
 
@@ -144,7 +146,10 @@ class SettingsHTTPTests(unittest.TestCase):
         origin = {"Origin": f"http://127.0.0.1:{self.port}"}
         body = {"changes": {"history_days": 30}, "revision": view["revision"]}
         self.assertEqual(self.request("PATCH", "/api/settings", body)[0], 403)  # no Origin: refused
-        status, result, _ = self.request("PATCH", "/api/settings", body, origin)
+        status, asked, _ = self.request("PATCH", "/api/settings", body, origin)  # less history deletes data: ask first
+        self.assertEqual((status, asked["error"]["code"]), (400, "confirm_needed"))
+        self.assertIn("cannot be brought back", asked["error"]["message"])
+        status, result, _ = self.request("PATCH", "/api/settings", {**body, "confirm": True}, origin)
         self.assertEqual((status, result["changed"]), (200, ["history_days 90 → 30"]))
         self.assertEqual(self.request("GET", "/api/overview")[1]["hub"]["level"] in {"ok", "warn", "problem", "unknown"}, True)
         self.caller = remote.Identity(remote.BOB)
@@ -153,6 +158,19 @@ class SettingsHTTPTests(unittest.TestCase):
         _, fresh, _ = self.request("GET", "/api/settings")
         self.assertEqual(self.request("PATCH", "/api/settings", {"changes": {"history_days": 60}, "revision": fresh["revision"]}, origin)[0], 403)
         self.assertEqual(self.request("POST", "/api/settings/test-notification", {}, origin)[0], 403)
+
+    def test_an_open_hub_takes_settings_changes_only_from_the_hub_itself(self):
+        self.start({})  # no access policy: nobody is identified
+        origin = {"Origin": f"http://127.0.0.1:{self.port}"}
+        _, view, _ = self.request("GET", "/api/settings")
+        body = {"changes": {"alerts": {"enabled": False}}, "revision": view["revision"]}
+        with patch.object(serve.OverviewHandler, "_from_hub_machine", return_value=False):
+            status, refused, _ = self.request("PATCH", "/api/settings", body, origin)
+            self.assertEqual(status, 403)
+            self.assertIn("only on the hub itself", refused["error"]["message"])
+            self.assertEqual(self.request("POST", "/api/projects", {"name": "Still open"}, origin)[0], 201)
+        self.assertEqual(self.request("PATCH", "/api/settings", body, origin)[0], 200)
+        self.assertEqual(self.request("GET", "/api/overview")[1]["viewer"]["scope"], "tailnet")
 
 
 if __name__ == "__main__":
