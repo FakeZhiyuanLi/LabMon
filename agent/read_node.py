@@ -84,7 +84,19 @@ MAC_DISK_TYPES = {"apfs", "hfs", "exfat", "msdos", "ntfs", "zfs"}
 SYSTEM_PATHS = ("/proc", "/sys", "/dev", "/run", "/snap", "/var/snap")
 CONTAINER_PATHS = ("/var/lib/docker/", "/var/lib/containers/", "/var/lib/kubelet/", "/var/lib/lxd/", "/var/lib/incus/",
                    "/var/lib/rancher/", "/var/lib/snapd/")
+# An Incus or LXD storage pool is a file system of its own (often a loop file): when it fills, every container on it
+# stops. Its root is watched; the containers' and volumes' mounts below it are not.
+STORAGE_POOL = re.compile(r"^(/var/lib/(incus|lxd)|/var/snap/lxd/common/lxd)/storage-pools/[^/]+$")
 MAX_DISKS = 256  # the hub adds up a ZFS pool's datasets, so it needs them all; it shows at most 32 file systems
+ZFS_COMMANDS = ("/usr/sbin/zfs", "/sbin/zfs", "/usr/local/sbin/zfs", "/usr/bin/zfs")
+
+
+def skipped(mount):
+    """True for the kernel's, snap's and containers' own mounts, which never hold the owner's data."""
+    if STORAGE_POOL.match(mount):
+        return False
+    return (any(mount == path or mount.startswith(path + "/") for path in SYSTEM_PATHS) or mount.startswith(CONTAINER_PATHS)
+            or "/.zfs/" in mount)  # a ZFS snapshot, mounted while someone looks at it
 
 
 def root_disk(path="/", device="", kind=""):
@@ -105,15 +117,18 @@ def _unescape(path):
 
 
 def linux_mounts(text):
-    """(mount point, device, type) of each file system in /proc/self/mounts that holds data."""
+    """(mount point, device, type) of each file system in /proc/self/mounts that holds data.
+
+    Read-only file systems other than "/" are left out: they cannot fill up, and an image or a backup mounted read-only
+    is often full by design.
+    """
     found = []
     for line in text.splitlines():
         parts = line.split()
         if len(parts) < 3 or parts[2] not in DISK_TYPES:
             continue
         mount = _unescape(parts[1])
-        if (any(mount == path or mount.startswith(path + "/") for path in SYSTEM_PATHS) or mount.startswith(CONTAINER_PATHS)
-                or "/.zfs/" in mount):  # a ZFS snapshot, mounted while someone looks at it
+        if skipped(mount) or (mount != "/" and len(parts) > 3 and "ro" in parts[3].split(",")):
             continue
         found.append((mount, _unescape(parts[0]), parts[2]))
     return found
@@ -148,14 +163,66 @@ def disks(mounts=()):
             stat = os.statvfs(mount)
         except OSError:
             continue
-        same = (stat.f_blocks, stat.f_bfree, stat.f_bavail, stat.f_files, stat.f_ffree, stat.f_frsize)
-        if not stat.f_blocks or same in seen:
+        if not stat.f_blocks:
+            continue
+        same = _identity(mount, device, kind, stat)
+        if same in seen:
             continue
         seen.add(same)
         found.append(root_disk(mount, device, kind))
         if len(found) >= MAX_DISKS:
             break
     return found
+
+
+def _identity(mount, device, kind, stat):
+    """What makes two mounts one file system, from values that do not change while it is written to.
+
+    The device names it (a bind mount and the btrfs subvolumes of one disk share it). A /dev device is one file
+    system; other sources (mergerfs, shfs) can share a name, so their size is added. Without a device: the mount's
+    st_dev, else the file system's size.
+    """
+    if device:
+        return (device, kind) if device.startswith("/dev/") else (device, kind, stat.f_blocks, stat.f_frsize)
+    try:
+        return ("st_dev", os.stat(mount).st_dev)
+    except OSError:
+        return (stat.f_blocks, stat.f_frsize, stat.f_files)
+
+
+def zfs_pools(text):
+    """{pool: (used, available)} from ``zfs list -Hp -o name,used,avail -d 0``: everything the pool holds,
+    snapshots, unmounted datasets and volumes included, in usable bytes."""
+    pools = {}
+    for line in text.splitlines():
+        parts = line.split("\t")
+        if len(parts) == 3 and parts[1].isdigit() and parts[2].isdigit():
+            pools[parts[0]] = (int(parts[1]), int(parts[2]))
+    return pools
+
+
+def with_zfs_pools(found, pools):
+    """One entry per ZFS pool, at its shortest mount point, with the pool's real use; datasets of pools that
+    ``zfs list`` did not report stay as they are (the hub adds them up)."""
+    result, done = [], set()
+    for entry in found:
+        pool = entry.get("device_name", "").split("/")[0] if entry.get("fs_type") == "zfs" else ""
+        if pool not in pools:
+            result.append(entry)
+            continue
+        if pool in done:
+            continue
+        done.add(pool)
+        used, available = pools[pool]
+        total = used + available
+        result.append({**entry, "device_name": pool, "used": used, "size": total,
+                       "percent": round(used * 100 / total, 1) if total else None})
+    return result
+
+
+def _zfs_list():
+    command = next((path for path in ZFS_COMMANDS if os.path.exists(path)), "zfs")
+    return _run([command, "list", "-Hp", "-o", "name,used,avail", "-d", "0"])
 
 
 def _is_mount(path):
@@ -165,7 +232,7 @@ def _is_mount(path):
         return False
 
 
-def linux_disks(proc):
+def linux_disks(proc, zfs_list=None):
     try:
         text = (proc / "self/mounts").read_text()
     except OSError:
@@ -173,7 +240,10 @@ def linux_disks(proc):
     mounts = linux_mounts(text)
     if mounts and "/" not in {mount for mount, _, _ in mounts}:
         mounts.append(("/", "", ""))  # a root of another type (overlay on a read-only Pi, ubifs) is still read as before
-    return disks(mounts)
+    found = disks(mounts)
+    if any(entry.get("fs_type") == "zfs" for entry in found):
+        found = with_zfs_pools(found, zfs_pools((zfs_list or _zfs_list)()))
+    return found
 
 
 def temperatures(sys_root):

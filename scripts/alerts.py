@@ -186,11 +186,20 @@ def _service_failed(service):
 
 
 def _disks(node):
-    """(alert key, label, percent) for each of the node's file systems; a node read by an older hub has only its main disk."""
+    """(alert key, label, percent) for each of the node's file systems; a node read by an older hub has only its main disk.
+
+    The main disk keeps the key ``node:<id>:disk`` that it had before nodes listed their file systems, so an alert
+    that is firing carries on through an upgrade, and through a poll without a list, instead of resolving and firing
+    again. The others are ``node:<id>:disk:<mount>``. A read-only main disk (a sealed "/") cannot fill up.
+    """
+    main_key = f"node:{node['id']}:disk"
+    metrics = node.get("metrics") or {}
     listed = [disk for disk in node.get("disks") or [] if isinstance(disk, dict) and disk.get("mount")]
-    if listed:
-        return [(f"node:{node['id']}:disk:{disk['mount']}", f"Disk {disk['mount']}", disk.get("percent")) for disk in listed]
-    return [(f"node:{node['id']}:disk", "Disk", (node.get("metrics") or {}).get("diskPercent"))]
+    if not listed:
+        return [(main_key, "Disk", metrics.get("diskPercent"))]
+    main, named = metrics.get("diskMount"), len(listed) > 1
+    return [(main_key if disk["mount"] == main else f"{main_key}:{disk['mount']}", f"Disk {disk['mount']}" if named else "Disk",
+             disk.get("percent")) for disk in listed if not disk.get("readOnly")]
 
 
 def _days_until(value, now):

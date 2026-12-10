@@ -815,7 +815,24 @@ NOT_DATA_TYPES = {"tmpfs", "devtmpfs", "ramfs", "overlay", "overlayfs", "aufs", 
 SYSTEM_MOUNTS = ("/proc", "/sys", "/dev", "/run", "/snap", "/var/snap")
 CONTAINER_MOUNTS = ("/var/lib/docker/", "/var/lib/containers/", "/var/lib/kubelet/", "/var/lib/lxd/", "/var/lib/incus/",
                     "/var/lib/rancher/", "/var/lib/snapd/")
+# An Incus or LXD storage pool's root is a file system of its own (often a loop file) and is watched.
+STORAGE_POOL = re.compile(r"^(/var/lib/(incus|lxd)|/var/snap/lxd/common/lxd)/storage-pools/[^/]+$")
+# macOS: the system's own APFS volumes, the recovery volume and Xcode's simulator runtimes (disk images).
+MAC_SYSTEM_MOUNTS = ("/System/Volumes/", "/Library/Developer/CoreSimulator/")
+MAC_DATA_VOLUME = "/System/Volumes/Data"
 MAX_DISKS = 32
+
+
+def _not_data(mount, options):
+    """True for a mount that never holds the owner's data, or that cannot fill up."""
+    if STORAGE_POOL.match(mount):
+        return False
+    if mount == MAC_DATA_VOLUME:
+        return False
+    if "dontbrowse" in options or "nobrowse" in options:  # macOS hides it from Finder: a system volume or a backup
+        return True
+    return (mount == "/Volumes/Recovery" or mount.startswith(MAC_SYSTEM_MOUNTS) or "/.zfs/" in mount
+            or mount.startswith(CONTAINER_MOUNTS) or any(mount == path or mount.startswith(path + "/") for path in SYSTEM_MOUNTS))
 
 
 def _disk(mount, device, kind, used, total, percent=None):
@@ -828,7 +845,11 @@ def filesystems(entries):
     """Every file system of the node that holds data, each once, the main disk first.
 
     Bind mounts and btrfs subvolumes repeat one file system and are listed once. A ZFS pool's datasets share the
-    pool's free space, so they become one entry: the datasets' data plus the free space (snapshots are not counted).
+    pool's free space, so they become one entry: the datasets' data plus the free space (snapshots are not counted
+    unless the node's reader sends the pool's own figures).
+
+    Read-only file systems (Glances' ``options``) cannot fill up and are left out, as Glances leaves them out of its
+    own alerts; a read-only "/" stays only when it is the main disk, marked ``readOnly`` so it does not alert.
     """
     def rank(entry):
         return (entry["mount"] not in ("/", *DATA_MOUNTS), len(entry["mount"]), entry["mount"])
@@ -837,21 +858,30 @@ def filesystems(entries):
         mount = "".join(c for c in clean_text(entry.get("mnt_point"), 120) if c >= " ")
         kind = clean_text(entry.get("fs_type"), 40).lower()
         device = "".join(c for c in clean_text(entry.get("device_name"), 120) if c >= " ")
+        options = set(clean_text(entry.get("options"), 400).split(","))
         used, total = number(entry.get("used")), number(entry.get("size"))
-        if (not mount or not total or used is None or kind in NOT_DATA_TYPES or "/.zfs/" in mount or mount.startswith(CONTAINER_MOUNTS)
-                or any(mount == path or mount.startswith(path + "/") for path in SYSTEM_MOUNTS)):
+        read_only = "ro" in options or "read-only" in options
+        if (not mount or not total or used is None or kind in NOT_DATA_TYPES or _not_data(mount, options)
+                or (read_only and mount != "/")):
             continue
-        cleaned.append({"mount": mount, "device": device, "fsType": kind, "used": used, "total": total, "percent": number(entry.get("percent"), maximum=100)})
+        cleaned.append({"mount": mount, "device": device, "fsType": kind, "used": used, "total": total,
+                        "percent": number(entry.get("percent"), maximum=100), "readOnly": read_only})
     found, seen, pools = [], set(), {}
     for entry in sorted(cleaned, key=rank):
         if entry["fsType"] == "zfs":
             datasets = pools.setdefault(entry["device"].split("/")[0] or entry["mount"], {})
             datasets.setdefault(entry["device"] or entry["mount"], entry)
             continue
-        same = entry["device"] if entry["device"].startswith("/dev/") else (entry["device"], entry["fsType"], entry["total"], entry["used"])
+        # A /dev device is one file system; other sources (mergerfs, shfs) can share a name, so the size is added. Use
+        # changes between the readings of two mounts, so it counts only where there is no device to tell them apart.
+        device = entry["device"]
+        same = device if device.startswith("/dev/") else (device, entry["fsType"], entry["total"]) + (() if device else (entry["used"],))
         if same not in seen:
             seen.add(same)
-            found.append(_disk(entry["mount"], entry["device"], entry["fsType"], entry["used"], entry["total"], entry["percent"]))
+            disk = _disk(entry["mount"], device, entry["fsType"], entry["used"], entry["total"], entry["percent"])
+            if entry["readOnly"]:
+                disk["readOnly"] = True
+            found.append(disk)
     for pool, datasets in pools.items():
         first = next(iter(datasets.values()))  # the pool's shortest mount point
         used = sum(entry["used"] for entry in datasets.values())
@@ -859,9 +889,10 @@ def filesystems(entries):
         found.append(_disk(first["mount"], pool, "zfs", used, used + free))
     found.sort(key=rank)
     main = main_disk(found)
-    rest = [entry for entry in found if entry is not main]
-    if len(rest) >= MAX_DISKS:  # keep the fullest
-        keep = {id(entry) for entry in sorted(rest, key=lambda e: -(e["percent"] or 0))[:MAX_DISKS - 1]}
+    rest = [entry for entry in found if entry is not main and not entry.get("readOnly")]  # a read-only "/" only as the main disk
+    if len(rest) >= MAX_DISKS:
+        # Keep the fullest, by whole percent and then by mount, so the set does not change with every small movement.
+        keep = {id(entry) for entry in sorted(rest, key=lambda e: (-int(e["percent"] or 0), e["mount"]))[:MAX_DISKS - 1]}
         rest = [entry for entry in rest if id(entry) in keep]
     return ([main] if main else []) + rest
 

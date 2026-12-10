@@ -28,6 +28,8 @@ test("every file system that fills up is an issue, named by its mount", () => {
   assert.deepEqual(nodeIssues(old).map((i) => i.text), ["Disk 93% full"]);
   assert.deepEqual(nodeDisks(old).map((d) => d.mount), ["/"]);
   assert.deepEqual(nodeIssues({ ...old, disks: [disk("/", 93)] }).map((i) => i.text), ["Disk 93% full"]);
+  // A read-only "/" (the hub keeps it only as the main disk) cannot fill up.
+  assert.deepEqual(nodeIssues({ ...old, disks: [disk("/", 99, { readOnly: true }), disk("/mnt/data", 91)] }).map((i) => i.text), ["Disk /mnt/data 91% full"]);
 });
 
 test("the node card shows the main disk and the fullest others, not every mount", () => {

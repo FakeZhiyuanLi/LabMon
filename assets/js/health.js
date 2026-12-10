@@ -52,7 +52,7 @@ export function nodeIssues(node) {
   const m = node.metrics || {};
   const disks = nodeDisks(node);
   for (const d of [...disks].sort((a, b) => b.percent - a.percent)) {
-    if (d.percent < DISK_WARN) continue;
+    if (d.percent < DISK_WARN || d.readOnly) continue; // a sealed, read-only "/" cannot fill up
     issues.push({
       level: d.percent >= DISK_PROBLEM ? "problem" : "warn",
       // Name the mount only when the node has more than one.
