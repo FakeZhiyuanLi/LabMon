@@ -128,6 +128,15 @@ def demo_processes(ident, cpu_now, now):
     return "\n".join(lines) + "\n"
 
 
+TB = 2**40
+# File systems besides "/": the NAS keeps its data on a ZFS pool (two datasets) and a backup disk.
+EXTRA_DISKS = {
+    "nas": [{"mnt_point": "/mnt/tank", "device_name": "tank", "fs_type": "zfs", "used": 0.2 * TB, "size": 1.8 * TB},
+            {"mnt_point": "/mnt/tank/media", "device_name": "tank/media", "fs_type": "zfs", "used": 8.6 * TB, "size": 10.2 * TB},
+            {"mnt_point": "/mnt/backup", "device_name": "/dev/sdc1", "fs_type": "ext4", "used": 3.1 * TB, "size": 8 * TB, "percent": 38.8}],
+}
+
+
 def reading(node, now):
     """A plausible Glances /api/4/all document for one demo node."""
     ident, _, octet, cpu, memory, disk, services = node
@@ -153,7 +162,7 @@ def reading(node, now):
         "mem": {"used": total_mem * mem_now / 100, "total": total_mem, "percent": round(mem_now, 1)},
         "load": {"min1": round(cpu_now / 12, 2)},
         "uptime": f"{octet} days, 4:12:09",
-        "fs": [{"mnt_point": "/", "used": total_disk * disk / 100, "size": total_disk, "percent": disk}],
+        "fs": [{"mnt_point": "/", "used": total_disk * disk / 100, "size": total_disk, "percent": disk}] + EXTRA_DISKS.get(ident, []),
         "network": [{"interface_name": "eth0", "bytes_recv_rate_per_sec": rx, "bytes_sent_rate_per_sec": rx / 4, "time_since_update": 5}],
         "sensors": [{"label": "CPU", "unit": "C", "value": round(temperature, 1)}],
         "amps": [{"name": "Services", "result": f"checked_at|{iso(now)}\n{lines}"}, {"name": "Facts", "result": "\n".join(facts) + "\n"},

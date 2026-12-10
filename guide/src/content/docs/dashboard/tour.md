@@ -116,6 +116,10 @@ Hover over any chart to read its value at that time.
 
 - A node is **not reporting** when the hub cannot reach it. After 5 minutes
   (by default) this raises an alert.
+- **Disk** is the node's main data volume (`/`, or the data volume on a Mac
+  or NAS). Every other file system is listed under **Disk**, and one that is
+  at least 80% full also shows on the node's card. Each one alerts on its own
+  at 90% (by default).
 - **Throttling** is counted on Intel CPUs, read from the speed limit on macOS,
   and inferred from heat, load and clocks on other CPUs (for example AMD).
 - History is kept for a day at every poll and for 90 days as hourly averages.

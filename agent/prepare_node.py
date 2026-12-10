@@ -50,6 +50,7 @@ TAILSCALE_CANDIDATES = ("tailscale", "/usr/local/bin/tailscale", "/opt/homebrew/
 NODEKEY = re.compile(r"^nodekey:[a-f0-9]{64}$")
 # Only what the hub reads (system answers the enrollment probe); every other plugin stays off.
 GLANCES_PLUGINS = "cpu,mem,load,network,fs,sensors,uptime,system,amps"
+GLANCES_FS_ALLOW = "zfs,fuse.mergerfs,fuse.shfs"
 # The hub marks service states stale after 90 seconds, so 30 is fresh enough at half the cost.
 SERVICES_REFRESH_SECONDS = 30
 COMMAND_TIMEOUT = 30
@@ -385,6 +386,10 @@ def glances_conf(locked=False, hosts=()):
     return (
         outputs + "\n"
         + passwords +
+        # Glances lists only block devices unless told otherwise: ZFS datasets and the mergerfs and Unraid (shfs)
+        # pools are where a NAS keeps its data. The hub leaves out the system's and containers' own mounts.
+        "[fs]\n"
+        f"allow={GLANCES_FS_ALLOW}\n\n"
         "[amp_services]\n"
         "enable=true\n"
         f"refresh={SERVICES_REFRESH_SECONDS}\n"

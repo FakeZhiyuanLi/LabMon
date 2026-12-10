@@ -5,8 +5,8 @@ The hub's key is installed in ``~/.ssh/authorized_keys`` with ``restrict``
 and a forced command that runs this script, so the hub can run nothing
 else here: no shell, no forwarding, no other command. It prints one JSON
 document in the shape of Glances' ``/api/4/all`` (only the parts the hub
-reads): CPU, memory, load, uptime, root disk, network rates and
-temperature, plus the services and the containers and VMs listed in
+reads): CPU, memory, load, uptime, every file system that holds data,
+network rates and temperature, plus the services and the containers and VMs listed in
 ``services.json`` (the same readers that Glances runs on Tailscale nodes).
 
 Linux (from /proc and /sys, BusyBox systems included) and macOS (from
@@ -75,25 +75,105 @@ def uptime_text(proc):
     return (f"{days} day{'s' if days != 1 else ''}, " if days else "") + f"{hours}:{minutes:02d}:{secs:02d}"
 
 
-def root_disk(path="/"):
+# File systems that hold data: local disks, ZFS, and the pooled file systems of NAS systems (mergerfs, Unraid's
+# shfs). Network shares are left out: they belong to the machine that serves them, and a hung one would stall the reading.
+DISK_TYPES = {"ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "bcachefs", "f2fs", "jfs", "reiserfs", "nilfs2", "vfat", "exfat",
+              "ntfs", "ntfs3", "fuseblk", "hfsplus", "fuse.mergerfs", "fuse.shfs"}
+MAC_DISK_TYPES = {"apfs", "hfs", "exfat", "msdos", "ntfs", "zfs"}
+# Kernel, removable media and snap mounts; below the container folders, each container's own layers and volumes.
+SYSTEM_PATHS = ("/proc", "/sys", "/dev", "/run", "/snap", "/var/snap")
+CONTAINER_PATHS = ("/var/lib/docker/", "/var/lib/containers/", "/var/lib/kubelet/", "/var/lib/lxd/", "/var/lib/incus/",
+                   "/var/lib/rancher/", "/var/lib/snapd/")
+MAX_DISKS = 256  # the hub adds up a ZFS pool's datasets, so it needs them all; it shows at most 32 file systems
+
+
+def root_disk(path="/", device="", kind=""):
     stat = os.statvfs(path)
     size = stat.f_blocks * stat.f_frsize
     used = (stat.f_blocks - stat.f_bfree) * stat.f_frsize
     available = stat.f_bavail * stat.f_frsize
     percent = round(used * 100 / (used + available), 1) if used + available else None  # like df and Glances
-    return {"mnt_point": path, "used": used, "size": size, "percent": percent}
+    entry = {"mnt_point": path, "used": used, "size": size, "percent": percent}
+    if device or kind:
+        entry.update(device_name=device, fs_type=kind)
+    return entry
 
 
-def disks():
-    """The root file system, plus the data volume where "/" is only the system."""
-    found = [root_disk("/")]
-    for mount in DATA_MOUNTS:
+def _unescape(path):
+    """/proc/self/mounts writes a space as \\040."""
+    return re.sub(r"\\([0-7]{3})", lambda found: chr(int(found[1], 8)), path)
+
+
+def linux_mounts(text):
+    """(mount point, device, type) of each file system in /proc/self/mounts that holds data."""
+    found = []
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) < 3 or parts[2] not in DISK_TYPES:
+            continue
+        mount = _unescape(parts[1])
+        if (any(mount == path or mount.startswith(path + "/") for path in SYSTEM_PATHS) or mount.startswith(CONTAINER_PATHS)
+                or "/.zfs/" in mount):  # a ZFS snapshot, mounted while someone looks at it
+            continue
+        found.append((mount, _unescape(parts[0]), parts[2]))
+    return found
+
+
+def mac_mounts(text):
+    """The same from macOS's ``mount``: the Data volume and local, writable volumes a user would see in Finder."""
+    found = []
+    for line in text.splitlines():
+        match = re.match(r"^(.+?) on (.+) \(([^)]*)\)$", line)
+        if not match:
+            continue
+        device, mount, flags = match[1], match[2], [flag.strip() for flag in match[3].split(",")]
+        if flags[0] not in MAC_DISK_TYPES or "local" not in flags:
+            continue
+        # The Data volume is hidden from Finder (nobrowse) but holds everything; "/" is a sealed, read-only snapshot.
+        if mount != "/System/Volumes/Data" and ("read-only" in flags or "nobrowse" in flags or mount.startswith("/System/")):
+            continue
+        found.append((mount, device, flags[0]))
+    return found
+
+
+def disks(mounts=()):
+    """Each file system that holds data, once (bind mounts and btrfs subvolumes repeat one), "/" and the data volume
+    first. Without a mount list: the root file system, plus the data volume where "/" is only the system."""
+    if not mounts:
+        mounts = [("/", "", "")] + [(mount, "", "") for mount in DATA_MOUNTS if _is_mount(mount)]
+    ranked = sorted(mounts, key=lambda m: (m[0] not in ("/", *DATA_MOUNTS), len(m[0]), m[0]))
+    found, seen = [], set()
+    for mount, device, kind in ranked:
         try:
-            if os.path.ismount(mount):
-                found.append(root_disk(mount))
+            stat = os.statvfs(mount)
         except OSError:
             continue
+        same = (stat.f_blocks, stat.f_bfree, stat.f_bavail, stat.f_files, stat.f_ffree, stat.f_frsize)
+        if not stat.f_blocks or same in seen:
+            continue
+        seen.add(same)
+        found.append(root_disk(mount, device, kind))
+        if len(found) >= MAX_DISKS:
+            break
     return found
+
+
+def _is_mount(path):
+    try:
+        return os.path.ismount(path)
+    except OSError:
+        return False
+
+
+def linux_disks(proc):
+    try:
+        text = (proc / "self/mounts").read_text()
+    except OSError:
+        text = ""
+    mounts = linux_mounts(text)
+    if mounts and "/" not in {mount for mount, _, _ in mounts}:
+        mounts.append(("/", "", ""))  # a root of another type (overlay on a read-only Pi, ubifs) is still read as before
+    return disks(mounts)
 
 
 def temperatures(sys_root):
@@ -185,7 +265,7 @@ def collect(config_path, proc=Path("/proc"), sys_root=Path("/sys"), sleep=time.s
         "mem": memory(proc),
         "load": {"min1": float(load[0])},
         "uptime": uptime_text(proc),
-        "fs": disks(),
+        "fs": linux_disks(proc),
         "network": network,
         "sensors": temperatures(sys_root),
         "amps": readers(config_path) if config_path else [],
@@ -266,7 +346,7 @@ def collect_macos(config_path, interval=SAMPLE_SECONDS):
         "mem": mac_memory(_run(["/usr/bin/vm_stat"]), total),
         "load": {"min1": round(os.getloadavg()[0], 2)},
         "uptime": mac_uptime_text(_run(["/usr/sbin/sysctl", "-n", "kern.boottime"]), time.time()),
-        "fs": disks(),
+        "fs": disks(mac_mounts(_run(["/sbin/mount"]))),
         "network": network,
         "sensors": sensors,
         "amps": readers(config_path) if config_path else [],

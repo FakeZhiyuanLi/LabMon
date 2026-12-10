@@ -11,7 +11,7 @@ Alerts are on by default. After every poll the hub checks these rules:
 | Rule | Default | Fires when |
 |---|---|---|
 | `node_offline_minutes` | 5 | a node has not reported for this many minutes |
-| `disk_percent` | 90 | a node's root disk is at least this full (for 2 minutes) |
+| `disk_percent` | 90 | any of a node's file systems is at least this full (for 2 minutes; one alert per file system) |
 | `memory_percent` | off | memory use is at least this high (for 2 minutes) |
 | `service_failed` | on | a listed service has failed or is missing (for 1 minute) |
 | `check_down_minutes` | 2 | a health check has been down this long |
@@ -26,6 +26,19 @@ Alerts are on by default. After every poll the hub checks these rules:
 How throttling is detected: throttle events on Intel, the speed limit on
 macOS, and on CPUs without a counter (AMD) a CPU that is hot, busy and well
 below its top clock.
+
+Which disks are watched: every file system that holds data, such as ext4,
+XFS, btrfs, ZFS, APFS, and the mergerfs and Unraid (shfs) pools. Memory file
+systems (tmpfs), container layers (overlay), snap packages, network shares and
+removable media under `/run` are left out, and a file system mounted in more
+than one place is counted once. The datasets of a ZFS pool share its free
+space, so LabMon shows the pool as one disk at its shortest mount point: the
+datasets' data plus the pool's free space (snapshots are not counted). The
+alert names the mount, for example "Disk /mnt/tank on nas is 97% full".
+Nodes set up with an older LabMon report only `/` and one data volume until
+their readers are updated (see
+[Upgrade the readers and Glances on a node](#upgrade-the-readers-and-glances-on-a-node)):
+the new `glances.conf` lets Glances report ZFS, mergerfs and shfs.
 
 Firing and resolved alerts appear in the activity feed, in `labmon alerts
 list`, in the `alert-list` widget and in the `alerts_list` MCP tool. To be

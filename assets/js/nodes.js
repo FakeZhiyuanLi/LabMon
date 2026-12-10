@@ -1,7 +1,7 @@
 // Nodes: pick a machine, see how it's doing and what runs on it.
 
 import { esc, pct, bytes, rate, ago, uptime, num, isNum, dateTime, temp } from "./format.js";
-import { nodeLevel, NODE_TEXT, serviceLevel, serviceText, nodeIssues, serviceCounts, temperatureLevel } from "./health.js";
+import { nodeLevel, NODE_TEXT, serviceLevel, serviceText, nodeIssues, serviceCounts, temperatureLevel, nodeDisks, fullDisks } from "./health.js";
 import { prefs, NODE_COLUMNS } from "./prefs.js";
 import { renderProcesses } from "./processes.js";
 import { metricAttrs } from "./metric.js";
@@ -42,6 +42,14 @@ function metaLine(node) {
   return parts.map(esc).join(" · ");
 }
 
+// The disk tile charts the main disk; it names the fullest other file system when one fills up, else how many more there are.
+function otherDisks(node) {
+  const full = fullDisks(node)[0];
+  if (full) return ` · ${full.mount} ${pct(full.percent)}`;
+  const more = nodeDisks(node).length - 1;
+  return more > 0 ? ` · ${more} more` : "";
+}
+
 // A resource tile; with open (kind and node id) it expands into the resource panel (metric.js).
 function tile(title, value, sub, chart, open = null) {
   const attrs = open ? metricAttrs(open[0], open[1], { label: `${title}: open the larger chart` }) : "";
@@ -59,7 +67,7 @@ function metrics(node, points, range) {
     `<section class="panel">${sectionHead("Resources", { action: toggle })}<div class="tiles">` +
     tile("CPU", pct(m.cpuPercent, 1), isNum(m.load1) ? `Load ${num(m.load1, 2)}` : "", sparkline(points, "cpuPercent", { max: 100, ...chart }), ["cpu", node.id]) +
     tile("Memory", pct(m.memoryPercent, 1), `${bytes(m.memoryUsedBytes)} of ${bytes(m.memoryTotalBytes)}`, sparkline(points, "memoryPercent", { max: 100, ...chart }), ["memory", node.id]) +
-    tile("Disk", pct(m.diskPercent, 1), `${bytes(m.diskUsedBytes)} of ${bytes(m.diskTotalBytes)}${m.diskMount ? " on " + m.diskMount : ""}`, sparkline(points, "diskPercent", { max: 100, ...chart }), ["disk", node.id]) +
+    tile("Disk", pct(m.diskPercent, 1), `${bytes(m.diskUsedBytes)} of ${bytes(m.diskTotalBytes)}${m.diskMount ? " on " + m.diskMount : ""}${otherDisks(node)}`, sparkline(points, "diskPercent", { max: 100, ...chart }), ["disk", node.id]) +
     tile("Network in", rate(m.networkRxBytesPerSec), `Out ${rate(m.networkTxBytesPerSec)}`, sparkline(points, "networkRxBytesPerSec", chart), ["network", node.id]) +
     thermalTiles(m, points, chart) +
     `</div></section>`

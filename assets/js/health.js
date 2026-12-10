@@ -3,8 +3,8 @@
 
 import { isNum, isOverdue, hostOf, temp } from "./format.js";
 
-const DISK_WARN = 80;
-const DISK_PROBLEM = 90;
+export const DISK_WARN = 80;
+export const DISK_PROBLEM = 90;
 const MEMORY_WARN = 90;
 export const TEMPERATURE_WARN = 90;
 export const TEMPERATURE_WARM = 80;
@@ -33,14 +33,30 @@ export function serviceText(service) {
   return SERVICE_TEXT[serviceLevel(service)];
 }
 
+// The node's file systems ({mount, fsType, usedBytes, totalBytes, percent}), the main disk first.
+// A node from an older hub has only its main disk, in the metrics.
+export function nodeDisks(node) {
+  const m = node.metrics || {};
+  const listed = (Array.isArray(node.disks) ? node.disks : []).filter((d) => d && d.mount && isNum(d.percent));
+  if (listed.length) return listed;
+  return isNum(m.diskPercent) ? [{ mount: m.diskMount || "", usedBytes: m.diskUsedBytes, totalBytes: m.diskTotalBytes, percent: m.diskPercent }] : [];
+}
+
+// File systems other than the main disk that are at least this full, fullest first.
+export const fullDisks = (node, from = DISK_WARN) =>
+  nodeDisks(node).slice(1).filter((d) => d.percent >= from).sort((a, b) => b.percent - a.percent);
+
 // Issues on a node that is reachable (resource pressure and services).
 export function nodeIssues(node) {
   const issues = [];
   const m = node.metrics || {};
-  if (isNum(m.diskPercent) && m.diskPercent >= DISK_WARN) {
+  const disks = nodeDisks(node);
+  for (const d of [...disks].sort((a, b) => b.percent - a.percent)) {
+    if (d.percent < DISK_WARN) continue;
     issues.push({
-      level: m.diskPercent >= DISK_PROBLEM ? "problem" : "warn",
-      text: `Disk ${Math.round(m.diskPercent)}% full`,
+      level: d.percent >= DISK_PROBLEM ? "problem" : "warn",
+      // Name the mount only when the node has more than one.
+      text: disks.length > 1 && d.mount ? `Disk ${d.mount} ${Math.round(d.percent)}% full` : `Disk ${Math.round(d.percent)}% full`,
       metric: "disk",
     });
   }
