@@ -299,7 +299,9 @@ python3 scripts/node_registry.py retire nas --apply  # stop monitoring, keep the
 ### 2b. Or add a machine without Tailscale, over SSH
 
 Any Linux or macOS machine with Python 3.9+ that the hub can SSH to (a VPS,
-a NAS, a Raspberry Pi or a Mac on your LAN) can be a node. No Glances, no open port and no
+a NAS, a Raspberry Pi or a Mac on your LAN) can be a node. When its `python3`
+is older (3.6 on Rocky and RHEL 8), `ssh-add` uses an installed `python3.9`
+to `python3.14` instead. No Glances, no open port and no
 Tailscale on it. First connect from the hub once yourself and check the host
 key fingerprint, so it is in your `~/.ssh/known_hosts`; LabMon never trusts a
 host key on first sight. The hub logs in with a key, never a password: if
@@ -307,10 +309,12 @@ that connection asks for one, run `ssh-copy-id admin@nas.lan` first. Then, on
 the **hub**:
 
 ```sh
+python3 scripts/node_enroll.py ssh-add nas --target admin@nas.lan --role "Storage and backups" --check
 python3 scripts/node_enroll.py ssh-add nas --target admin@nas.lan --role "Storage and backups"
 ```
 
-It uses your own SSH access once to:
+With `--check` it only reads the node and prints what it would do; nothing
+changes. Without it, it uses your own SSH access once to:
 
 - copy three read-only readers to `~/.local/share/labmon-agent` on the node;
 - suggest a service list in `~/.config/labmon-agent/services.json`, with an
