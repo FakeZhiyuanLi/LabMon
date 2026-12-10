@@ -29,7 +29,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from labmon_config import BIND_TAILSCALE, ConfigError, load_config, tailscale_binary  # noqa: E402
+from labmon_config import BIND_TAILSCALE, ConfigError, access_problems, load_config, tailscale_binary  # noqa: E402
 
 MIN_PYTHON = (3, 9)
 PORT = 8187
@@ -99,6 +99,17 @@ def check_system(report):
         report.add("user", "warn", "Running as root.", "Install LabMon as your normal user; it needs no root.")
 
 
+def magicdns_enabled(status):
+    """Whether MagicDNS is on, from ``tailscale status --json``.
+
+    CurrentTailnet.MagicDNSEnabled is the answer. Tailscale fills in MagicDNSSuffix and DNSName even when MagicDNS is
+    off, so they are only a fallback for versions without that field (an empty name still means no MagicDNS)."""
+    enabled = (status.get("CurrentTailnet") or {}).get("MagicDNSEnabled")
+    if isinstance(enabled, bool):
+        return enabled
+    return bool(status.get("MagicDNSSuffix")) and bool(str((status.get("Self") or {}).get("DNSName") or "").rstrip("."))
+
+
 def check_tailscale(report):
     """Returns the parsed ``tailscale status --json`` or None."""
     binary = tailscale_binary()
@@ -124,10 +135,11 @@ def check_tailscale(report):
         return status
     me = status.get("Self") or {}
     report.add("tailscale", "ok", f"Tailscale is connected as {str(me.get('DNSName', '')).rstrip('.') or me.get('HostName')}.")
-    if not status.get("MagicDNSSuffix") or not str(me.get("DNSName") or "").rstrip("."):
-        report.add("magicdns", "warn", "MagicDNS looks off, so devices have no tailnet names.",
-                   "Turn on MagicDNS in the Tailscale admin console (DNS page). Otherwise the config must be written by hand "
-                   "and the dashboard opened by IP address.")
+    if not magicdns_enabled(status):
+        report.add("magicdns", "warn", "MagicDNS is off, so tailnet names such as the dashboard URL and the agent hook URL "
+                   "will not resolve.",
+                   "Turn on MagicDNS in the Tailscale admin console (DNS page, \"Enable MagicDNS\"), then run this again. "
+                   "Otherwise the config must be written by hand and the dashboard opened by IP address.")
     if me.get("Tags"):
         report.add("tagged", "warn", "This machine is a tagged device, so the installer cannot tell whose it is.",
                    "Name the owner's Tailscale login for the access policy (the question below), then run "
@@ -172,6 +184,8 @@ def check_port_and_install(report, status):
             installed = load_config(config)
             port = installed.port
             address = address if installed.bind == BIND_TAILSCALE else installed.bind
+            for problem, fix in access_problems(installed):
+                report.add("access", "warn", problem, fix)
         except ConfigError as error:
             report.add("config", "warn", f"The existing config is not valid: {error}", "Fix it before restarting the hub.")
     if ":" in address:

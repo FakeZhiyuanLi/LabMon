@@ -40,6 +40,9 @@ KNOWN_KEYS = {
     "history_days", "alerts", "ssh_key", "lifecycle", "collector_passwords",
 }
 MAX_CHECK_HOSTS = 50
+# Tailscale's own address ranges: a hub bound to one of them still knows its callers through tailscale whois.
+TAILSCALE_NETWORKS = (ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48"))
+WITHOUT_TAILSCALE_DOCS = "https://docs.labmon.betanine.dev/start/install/#without-tailscale"
 # A login exactly as `tailscale whois` reports it: user@example.com on Tailscale and with Headscale's OIDC
 # users, a bare name such as alice for Headscale's own users.
 LOGIN = re.compile(r"^[^\s\"'<>\\]{1,254}$")
@@ -144,6 +147,46 @@ def _access(value) -> AccessPolicy:
             raise ConfigError(f"access.users[{login!r}] must be one of " + ", ".join(ROLES))
         pairs.append((login, role))
     return AccessPolicy(tuple(sorted(pairs)))
+
+
+def identifies_callers(bind: str) -> bool:
+    """Whether a hub with this bind can tell who is calling. Only Tailscale can: on "tailscale" or a Tailscale address
+    the hub asks tailscale whois. On any other address only the hub machine itself (loopback) is known, as "local"."""
+    if bind == BIND_TAILSCALE:
+        return True
+    try:
+        address = ipaddress.ip_address(bind)
+    except ValueError:
+        return False
+    return any(address in network for network in TAILSCALE_NETWORKS)
+
+
+def access_problems(config: "LabMonConfig") -> list:
+    """(problem, fix) pairs for an access policy that cannot work with this bind. The hub still starts and stays
+    closed: nobody it cannot identify gets in. The hub prints these at startup and setup check lists them."""
+    if not config.access.enabled or identifies_callers(config.bind):
+        return []
+    logins = [login for login, _ in config.access.users if login != LOCAL]
+    has_local = any(login == LOCAL for login, _ in config.access.users)
+    loopback = ipaddress.ip_address(config.bind).is_loopback
+    problems = []
+    if not loopback:
+        problems.append((
+            f"bind is {config.bind}, not Tailscale or 127.0.0.1, and there is an access policy, so nobody can open "
+            "the dashboard: without Tailscale LabMon cannot tell who is calling, and \"local\" matches only "
+            "connections to 127.0.0.1.",
+            "Set \"bind\" to \"127.0.0.1\" and open the dashboard through an SSH tunnel (recommended), or remove "
+            "\"access\" so that anyone on that network can view and change LabMon. See \"Without Tailscale\": "
+            + WITHOUT_TAILSCALE_DOCS))
+    if logins:
+        names = ", ".join(f'"{login}"' for login in logins)
+        problems.append((
+            f"access.users names {names}, but this hub is not on Tailscale, so it cannot tell who is calling and "
+            "these entries never match" + ("." if has_local and loopback else "; nobody can open the dashboard."),
+            "Without Tailscale only \"local\" applies (the hub machine itself and SSH tunnels to it, with \"bind\": "
+            "\"127.0.0.1\"). Use {\"local\": \"write\"}, or set \"bind\" to \"tailscale\" to use logins. "
+            "See \"Without Tailscale\": " + WITHOUT_TAILSCALE_DOCS))
+    return problems
 
 
 def _check_hosts(value) -> tuple:

@@ -2,7 +2,10 @@
 import contextlib
 import io
 import json
+import os
+from pathlib import Path
 import subprocess
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -77,6 +80,39 @@ class HubCheckTests(unittest.TestCase):
             labmon_setup.check_tailscale(report)
         self.assertEqual(report.verdict(), "compatible_with_warnings")
         self.assertEqual(report.questions[0]["id"], "owner-login")
+
+    def test_magicdns_off_is_read_from_the_current_tailnet(self):
+        def magicdns(document):
+            report = labmon_setup.Report()
+            with patch.object(labmon_setup, "tailscale_binary", return_value="/usr/bin/tailscale"), \
+                 patch.object(labmon_setup, "run", lambda argv, timeout=10: subprocess.CompletedProcess(argv, 0, json.dumps(document), "")):
+                labmon_setup.check_tailscale(report)
+            return next((c for c in report.checks if c["id"] == "magicdns"), None)
+        # Tailscale fills in the suffix and the DNS name even with MagicDNS off; the CurrentTailnet flag is what counts.
+        off = magicdns({**STATUS, "CurrentTailnet": {"Name": "example.com", "MagicDNSSuffix": "example-tailnet.ts.net",
+                                                    "MagicDNSEnabled": False}})
+        self.assertEqual(off["level"], "warn")
+        self.assertIn("will not resolve", off["message"])
+        self.assertIn("admin console", off["fix"])
+        self.assertIsNone(magicdns({**STATUS, "CurrentTailnet": {"MagicDNSEnabled": True}}))
+        # Older Tailscale without the field: fall back to the names.
+        self.assertIsNone(magicdns(STATUS))
+        self.assertEqual(magicdns({**STATUS, "MagicDNSSuffix": ""})["level"], "warn")
+        self.assertEqual(magicdns({**STATUS, "CurrentTailnet": None, "Self": {**STATUS["Self"], "DNSName": ""}})["level"], "warn")
+
+    def test_an_installed_access_policy_that_cannot_match_is_reported(self):
+        with tempfile.TemporaryDirectory() as home:
+            config = Path(home) / ".config/labmon/config.json"
+            config.parent.mkdir(parents=True)
+            config.write_text(json.dumps({"hub_node": "hub", "node_user": "labmon", "bind": "192.168.1.10",
+                                          "access": {"users": {"local": "write"}}}))
+            report = labmon_setup.Report()
+            with patch.dict(os.environ, {"HOME": home}), patch.object(labmon_setup, "check_ssh_key"):
+                labmon_setup.check_port_and_install(report, None)
+        access = [c for c in report.checks if c["id"] == "access"]
+        self.assertEqual([c["level"] for c in access], ["warn"])
+        self.assertIn("nobody can open the dashboard", access[0]["message"])
+        self.assertIn("Without Tailscale", access[0]["fix"])
 
     def test_the_cli_runs_before_labmon_is_configured(self):
         out = io.StringIO()

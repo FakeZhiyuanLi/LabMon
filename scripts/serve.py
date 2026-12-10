@@ -23,7 +23,8 @@ import threading
 from urllib.parse import parse_qs, urlsplit
 
 from collector_auth import CollectorPasswords
-from labmon_config import BIND_TAILSCALE, ConfigError, config_path, load_config, resolve_bind, tailscale_binary
+from labmon_config import (BIND_TAILSCALE, WITHOUT_TAILSCALE_DOCS, ConfigError, access_problems, config_path, identifies_callers,
+                           load_config, resolve_bind, tailscale_binary)
 import mcp_server
 from node_registry import RegistryError
 from public_mcp import make_public_server
@@ -165,7 +166,13 @@ class OverviewHandler(SimpleHTTPRequestHandler):
             return None
         who = self._caller().login or "This device"
         verb = "view" if needed == "read" else "change"
-        return APIError(403, "forbidden", f"{who} may not {verb} this LabMon" + (f" (role: {role})." if role else "."))
+        message = f"{who} may not {verb} this LabMon" + (f" (role: {role})." if role else ".")
+        if not role and not self.server.identifies_callers:
+            # Off Tailscale nobody but the hub machine can be identified, so "*" and logins in the policy never match.
+            message += (" This hub is not on Tailscale, so it cannot tell who is calling: of the access policy only "
+                        "\"local\" applies, and only when the hub is bound to 127.0.0.1 (open it on the hub machine or "
+                        f"through an SSH tunnel). See \"Without Tailscale\": {WITHOUT_TAILSCALE_DOCS}")
+        return APIError(403, "forbidden", message)
 
     def _viewer(self):
         if not self.server.access.enabled:
@@ -298,6 +305,7 @@ def make_server(bind, port, state_dir, asset_root=ROOT, fetcher=None, start_coll
     server.asset_root = Path(asset_root).resolve()
     server.allowed_hostnames = frozenset({hub_hostname} if hub_hostname else ())
     server.open_scope = "tailnet"  # who an open hub (no access policy) is open to; main() sets "network" off Tailscale
+    server.identifies_callers = True  # main() sets False off Tailscale, where only loopback callers are known
     server.access = access
     server.identify = identify or (TailnetIdentifier(tailscale_binary()) if access.enabled else (lambda address: UNKNOWN))
     server.config_path = str(config_path) if config_path else None
@@ -338,6 +346,9 @@ def main(argv=None):
                          lifecycle=config.lifecycle_rules, collector_passwords=CollectorPasswords(config.collector_passwords))
     holder["app"] = server.app
     server.open_scope = "tailnet" if config.bind == BIND_TAILSCALE else "network"
+    server.identifies_callers = identifies_callers(config.bind)
+    for problem, fix in access_problems(config):
+        print(f"labmon: warning: {problem} {fix}", file=sys.stderr, flush=True)
     if not config.access.enabled:
         where = "on your tailnet" if config.bind == BIND_TAILSCALE else f"at {bind}"
         print(f"labmon: warning: no access policy, so anyone who can reach port {config.port} {where} can change projects "
