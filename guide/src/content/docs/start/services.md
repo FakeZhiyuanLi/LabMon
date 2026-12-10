@@ -44,7 +44,9 @@ minute on the **Services** page.
 
 A service that keeps crashing and being restarted (a systemd unit waiting in
 `auto-restart`, a Docker container that is `restarting`) shows as **Failed**,
-with its restart count, and alerts like any other failed service.
+with its restart count, and alerts like any other failed service. Nodes set up
+before this was added show it once their readers are updated (see
+[Upgrade the readers and Glances on a node](/operations/running/#upgrade-the-readers-and-glances-on-a-node)).
 
 ![The Services page: each node with its listed services, running, failed or not running, and how long each has run or when it last ran; filters for problems, running and not running](../../../assets/screens/services.jpg)
 

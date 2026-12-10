@@ -63,8 +63,8 @@ The rest of the problems that testing marked for fixing before release.
 - **A crash-looping systemd service is failed, not running**, with the number
   of restarts, the same as containers already were. The node's service reader
   (`read_services.py`) decides this, so a node shows it only after its readers
-  are updated: an update bundle for a Tailscale node, `ssh-remove` and
-  `ssh-add` again for an SSH node. See "Upgrade the readers and Glances on a
+  are updated: an update bundle for a Tailscale node; for an SSH node,
+  `ssh-remove`, remove the registry record, then `ssh-add` again. See "Upgrade the readers and Glances on a
   node" in `docs/operations.md`.
 - **A message that could not be sent is tried again**, for each target: after
   the first try fails, up to 4 more tries, waiting 30 seconds, 1.5, 3 and 5
