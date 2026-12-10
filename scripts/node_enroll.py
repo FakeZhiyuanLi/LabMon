@@ -402,6 +402,13 @@ def observe_node(pending, config):
     return manifest, peer, known, collector
 
 
+def collector_hint(port):
+    return (f"The hub got no answer from the collector on port {port}. On the node, check that it runs: "
+            "systemctl --user status labmon-agent (Linux). Then check what could block the port: your Tailscale ACLs, "
+            "and a firewall on the node (firewalld, ufw or the NixOS firewall). `python3 prepare_node.py check` on the "
+            "node names the firewall and the command that lets the hub in.")
+
+
 def enroll(node_id, *, config, assume_yes=False, reader=prompt_stderr, observe=None, check_only=False):
     """``observe`` lets tests replace the network observations."""
     node_id = safe_node_id(node_id)
@@ -413,7 +420,10 @@ def enroll(node_id, *, config, assume_yes=False, reader=prompt_stderr, observe=N
     manifest, peer, known, collector = observe() if observe else observe_node(pending, config)
     checks, problems = verify(pending, manifest, peer=peer, known_prints=known, collector_ok=collector)
     if problems:
-        return {"ok": False, "node": node_id, "blocked": "verification-failed", "problems": problems, "checks": checks}
+        result = {"ok": False, "node": node_id, "blocked": "verification-failed", "problems": problems, "checks": checks}
+        if "collector reachable from hub" in problems:
+            result["hint"] = collector_hint(config.collector_port)
+        return result
     if check_only:  # nothing is written; the owner reads this and decides
         return {"ok": True, "node": node_id, "checked": True, "summary": format_summary(pending, manifest, checks).splitlines(),
                 "checks": checks, "next": f"Show this summary to the owner. Only if they approve, run: enroll {node_id} --yes"}

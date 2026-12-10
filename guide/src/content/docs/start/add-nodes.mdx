@@ -108,7 +108,10 @@ On the **hub**, check that:
    `check` changes nothing. It ends with `"ok": true`; otherwise each problem
    in its list says what to fix: for example a missing `python3-venv`
    package, no systemd user session (use [an SSH node](#add-an-ssh-node)
-   instead), or a 32-bit Raspberry Pi that needs a compiler. `all` installs
+   instead), or a 32-bit Raspberry Pi that needs a compiler. If a firewall is
+   on (firewalld, ufw or the NixOS firewall), `check` also prints a `firewall`
+   line with the command that lets the hub reach the collector over
+   Tailscale; run it. `all` installs
    the hub's enrollment key (its own key, never yours, limited to reading one
    file), a pinned Glances in a venv, the readers, and a systemd user unit
    (Linux) or a LaunchAgent (macOS). The first run takes a minute or two. It
@@ -162,7 +165,10 @@ the cause, then run `enroll` again with the same bundle.
 |---|---|
 | SSH host key matches known_hosts | Do step 1. |
 | Tailscale peer online, nodekey or IPv4 | Is the node up and logged in to the same tailnet? Is its machine name the node id? |
-| collector reachable from hub | On the node, `systemctl --user status labmon-agent` (Linux). Check that your ACLs let the hub reach port 61208. |
+| collector reachable from hub | On the node, `systemctl --user status labmon-agent` (Linux). Check that your ACLs let the hub reach port 61208, and that no firewall on the node blocks it (next rows). `prepare_node.py check` names an active firewall and its fix. |
+| collector reachable from hub, with firewalld (Fedora, RHEL, Rocky, AlmaLinux) | On the node: `sudo firewall-cmd --permanent --zone=trusted --add-interface=tailscale0 && sudo firewall-cmd --reload` |
+| collector reachable from hub, with ufw (Ubuntu, Debian) | On the node: `sudo ufw allow in on tailscale0` |
+| collector reachable from hub, on NixOS (its firewall is on by default) | Add `networking.firewall.trustedInterfaces = [ "tailscale0" ];` to the node's configuration and run `sudo nixos-rebuild switch`. |
 | collector refuses requests without its password | The node ran an older `prepare_node.py`: copy the new bundle over and run `python3 prepare_node.py all` again. |
 | nonce or service reader checksum | The node ran a different bundle. Copy the right one and run `prepare_node.py all` again. |
 | The bundle expired | Run `bundle` again (after 24 hours). |
@@ -174,7 +180,9 @@ Use `enroll nas --check` to see the result without registering anything.
 Use this for a Linux or macOS machine without Tailscale, or one where the
 Tailscale node setup cannot run (Alpine and other systems without systemd,
 appliance NAS systems, 32-bit Raspberry Pi OS). It needs Python 3.9 or newer
-and an SSH server (on a Mac, turn on **Remote Login**). The hub logs in with a
+and an SSH server (on a Mac, turn on **Remote Login**). When `python3` there is
+older (Python 3.6 on Rocky and RHEL 8), it uses a `python3.9` to `python3.14`
+that is installed next to it, for example after `sudo dnf install python3.12`. The hub logs in with a
 key, never a password: if `ssh admin@nas.lan` asks for a password, first run
 `ssh-copy-id admin@nas.lan` on the hub (and `ssh-keygen -t ed25519` before it
 if you have no key yet).
@@ -188,10 +196,19 @@ if you have no key yet).
    ssh admin@nas.lan true
    ```
 
-2. **On the hub**, in your LabMon folder:
+2. **On the hub**, in your LabMon folder, see what it will do first. With
+   `--check` it only reads the machine and prints what it would install and
+   register, with the host key fingerprint. It changes nothing:
 
    ```sh
    cd ~/LabMon
+   python3 scripts/node_enroll.py ssh-add nas \
+     --target admin@nas.lan --role "Storage and backups" --check
+   ```
+
+   Then run the same command without `--check`:
+
+   ```sh
    python3 scripts/node_enroll.py ssh-add nas \
      --target admin@nas.lan --role "Storage and backups"
    ```

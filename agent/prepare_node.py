@@ -62,6 +62,8 @@ MIN_PYTHON = (3, 9)
 COLLECTOR_START_SECONDS = 20  # Glances takes a few seconds to listen after a (re)start
 PYTHON_DIRS = ("~/.local/bin", "/opt/homebrew/bin", "/usr/local/bin")  # often missing from PATH over SSH
 MANIFEST_MARK = "labmon-agent/manifest.json"
+UFW_CONFIG = Path("/etc/ufw/ufw.conf")  # readable without root, unlike `ufw status`
+NIXOS_MARK = Path("/etc/NIXOS")
 
 
 class PrepareError(Exception):
@@ -217,6 +219,9 @@ def check(enrollment):
     if not checks["ssh_host_keys"]:
         problems.append("No SSH host keys found; enable Remote Login (macOS) or install/enable sshd (Linux)")
     problems += host_problems()
+    firewall = firewall_warning(enrollment["tailnet"].get("collector_port", 61208))
+    if firewall:
+        checks["firewall"] = firewall
     checks["problems"] = problems
     checks["ok"] = not problems
     return checks
@@ -249,6 +254,29 @@ def host_problems():
                         "a compiler first (Raspberry Pi OS: sudo apt install gcc python3-dev), or add this machine over SSH "
                         f"instead: {SSH_PATH}")
     return problems
+
+
+def firewall_warning(port):
+    """A host firewall that is on would block the hub from the collector port: say which one and the command that lets
+    the hub in over Tailscale. None when there is none (or it already trusts tailscale0). It only reads."""
+    if is_macos():
+        return None
+    blocked = f"blocks the hub from the collector (port {port}/tcp) unless you let the Tailscale interface in"
+    if run(["systemctl", "is-active", "--quiet", "firewalld"]).returncode == 0:
+        if run(["firewall-cmd", "--get-zone-of-interface=tailscale0"]).stdout.strip() == "trusted":
+            return None
+        return (f"firewalld is running and {blocked}: sudo firewall-cmd --permanent --zone=trusted "
+                "--add-interface=tailscale0 && sudo firewall-cmd --reload")
+    try:
+        ufw_on = re.search(r"^\s*ENABLED\s*=\s*yes\b", UFW_CONFIG.read_text(), re.MULTILINE | re.IGNORECASE)
+    except OSError:
+        ufw_on = None
+    if ufw_on:
+        return f"ufw is active and {blocked}: sudo ufw allow in on tailscale0"
+    if NIXOS_MARK.exists() and run(["systemctl", "is-active", "--quiet", "firewall"]).returncode == 0:
+        return (f"The NixOS firewall is on and {blocked}: add networking.firewall.trustedInterfaces = [ \"tailscale0\" ]; "
+                "to your configuration, then run sudo nixos-rebuild switch")
+    return None
 
 
 def install_authorized_key(enrollment):
@@ -593,6 +621,8 @@ def install(enrollment, bundle=BUNDLE):
                                          dns_name=preflight["tailscale"].get("dns_name", ""))
     if steps["collector"].get("warning"):
         steps["warning"] = steps["collector"]["warning"]  # where the person running this sees it
+    if preflight.get("firewall"):
+        steps["firewall"] = preflight["firewall"]
     if not is_macos():
         steps["note"] = "On a headless Linux node run `loginctl enable-linger \"$(id -un)\"` so the collector survives logout."
     return {"ok": True, "steps": steps}
