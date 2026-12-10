@@ -84,6 +84,17 @@ test("health checks show results from the hub and failures need attention", asyn
   assert.ok(attentionItems(withChecks).some((i) => i.level === "problem" && /Health check failed: alpha/.test(i.text)));
 });
 
+test("a check the hub skipped says why instead of waiting forever", async () => {
+  const { attentionItems } = await import("../../assets/js/health.js");
+  const widget = { type: "http-check", checks: [{ label: "Late", url: "http://alpha:7000/" }] };
+  const skipped = { ...data, checks: { "http://alpha:7000/": { status: "skipped", error: "not checked: the hub runs at most 130 health checks" } } };
+  const html = renderWidget(widget, skipped, ctx);
+  assert.match(html, /level-warn/);
+  assert.match(html, /Not checked.*at most 130/s);
+  assert.doesNotMatch(html, /Waiting/);
+  assert.ok(attentionItems(skipped).some((i) => i.level === "warn" && /Health check not run: alpha/.test(i.text) && /at most 130/.test(i.detail)));
+});
+
 test("environments render as a widget and readiness rows read as installed", async () => {
   const { serviceLevel, serviceText, serviceCounts } = await import("../../assets/js/health.js");
   const withEnvs = { ...data, nodes: [{ ...data.nodes[0], environments: [

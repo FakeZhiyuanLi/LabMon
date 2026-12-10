@@ -130,12 +130,31 @@ class StoreTests(unittest.TestCase):
             self.catalog.approve(proposal["id"], places={"alpha"}, check_hosts=frozenset())
         self.assertEqual(self.catalog.proposal(proposal["id"])["status"], "open")
 
-    def test_health_checks_cover_active_cards_up_to_the_limit(self):
-        for index in range(MAX_HEALTH_CHECKS + 3):
+    def test_health_checks_beyond_the_limit_are_refused_not_ignored(self):
+        for index in range(MAX_HEALTH_CHECKS):
             self.catalog.approve(self.publish(card(id=f"svc-{index:02d}", health=f"http://alpha:{8000 + index}/"))["id"])
-        self.catalog.approve(self.publish(card(id="no-health", health=""))["id"])
         self.assertEqual(len(self.catalog.health_checks()), MAX_HEALTH_CHECKS)
         self.assertTrue(all(value is None for value in self.catalog.health_checks().values()))
+        with self.assertRaises(CatalogError) as caught:
+            self.publish(card(id="one-more", health="http://alpha:7999/"))
+        self.assertEqual(caught.exception.code, "too_many_checks")
+        self.assertIn(str(MAX_HEALTH_CHECKS), caught.exception.message)
+        # Without a health URL, with a URL already checked, or updating a card that has one, there is room.
+        self.catalog.approve(self.publish(card(id="no-health", health=""))["id"])
+        self.catalog.approve(self.publish(card(id="shared", health="http://alpha:8000/"))["id"])
+        self.catalog.approve(self.publish(card(id="svc-01", health="http://alpha:7998/"))["id"])
+        self.assertEqual(len(self.catalog.health_checks()), MAX_HEALTH_CHECKS)
+
+    def test_approval_rechecks_the_health_limit(self):
+        for index in range(MAX_HEALTH_CHECKS - 1):
+            self.catalog.approve(self.publish(card(id=f"svc-{index:02d}", health=f"http://alpha:{8000 + index}/"))["id"])
+        first = self.publish(card(id="first", health="http://alpha:7001/"))
+        second = self.publish(card(id="second", health="http://alpha:7002/"))
+        self.catalog.approve(first["id"])
+        with self.assertRaises(CatalogError) as caught:
+            self.catalog.approve(second["id"])
+        self.assertEqual(caught.exception.code, "too_many_checks")
+        self.assertEqual(self.catalog.proposal(second["id"])["status"], "open")
 
 
 class AppTests(unittest.TestCase):

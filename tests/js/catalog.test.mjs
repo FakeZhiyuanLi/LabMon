@@ -14,6 +14,9 @@ test("health levels and text", () => {
   assert.equal(healthText(up), "Up · 12 ms");
   assert.equal(healthText(down), "Down · timeout");
   assert.equal(healthText({ ...up, healthResult: null }), "Not checked yet");
+  const skipped = { ...up, healthResult: { status: "skipped", error: "not checked" } };
+  assert.equal(healthLevel(skipped), "warn");
+  assert.match(healthText(skipped), /too many health checks/);
 });
 
 test("search matches every word across fields and tags", () => {

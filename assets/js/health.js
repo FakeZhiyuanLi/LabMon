@@ -98,6 +98,7 @@ export function attentionItems(data) {
   for (const [url, result] of Object.entries(data.checks || {})) {
     if (result.status === "down") items.push({ level: "problem", check: url, text: `Health check failed: ${hostOf(url)}`, detail: result.error || "" });
     if (result.status === "blocked") items.push({ level: "warn", check: url, text: `Health check not allowed: ${hostOf(url)}`, detail: "Add the host to check_hosts or register it" });
+    if (result.status === "skipped") items.push({ level: "warn", check: url, text: `Health check not run: ${hostOf(url)}`, detail: result.error || "" });
   }
   const services = new Map();
   for (const node of data.nodes || []) for (const s of node.services || []) services.set(`${node.id}/${s.name}`, { node, s });

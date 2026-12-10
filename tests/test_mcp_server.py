@@ -107,6 +107,12 @@ class ToolTests(McpTestBase):
         self.assertEqual((result["isError"], envelope["error"]), (True, "not_found"))
         result, envelope = self.call("dashboard_propose", {"spec": default_spec()})
         self.assertIn("missing: note", envelope["message"])
+        crowded = default_spec()
+        crowded["pages"][0]["widgets"] += [{"type": "http-check", "checks": [
+            {"label": "Port", "url": f"tcp://alpha:{10000 + 20 * widget + index}"} for index in range(20)]} for widget in range(6)]
+        result, envelope = self.call("dashboard_propose", {"spec": crowded, "note": "Many checks"})
+        self.assertTrue(result["isError"])
+        self.assertIn("at most 100", json.dumps(envelope))
         result, envelope = self.call("describe", {"surprise": 1})
         self.assertIn("unknown: surprise", envelope["message"])
 
