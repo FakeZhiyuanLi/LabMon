@@ -140,7 +140,7 @@ python3 ~/LabMon/scripts/labmon.py demo     # then open http://127.0.0.1:8190/
 | Host metrics | Yes, every 15 s | Yes | Yes, every second | No |
 | Uptime and certificate checks | HTTP, TCP, TLS | No | Some | Yes, many kinds |
 | Alerts to your phone | ntfy, webhook, Telegram | Yes | Yes | Yes, many services |
-| Built for Tailscale | Binds to the tailnet only; logins come from Tailscale; device list | No | No | No |
+| Built for Tailscale | Binds to the tailnet only (or `127.0.0.1` without Tailscale); logins come from Tailscale; device list | No | No | No |
 | Project and task tracker | Yes | No | No | No |
 | Changed by AI agents, with your approval | Yes (MCP and CLI) | No | No | No |
 | Hub needs | Python 3.9, standard library only | Go binary or Docker | Agent on each node, optional cloud | Node.js or Docker |
@@ -200,7 +200,7 @@ this:
 | `poll_seconds` | The collection interval (default `15`). |
 | `check_hosts` | Optional. Extra hosts that `http-check` widgets may probe, besides registered nodes (for example `["nas.lan"]`). |
 | `public_mcp` | Optional, off by default. `{"base_url": "https://hub.<tailnet>.ts.net", "port": 8188}` starts a separate listener for chat apps (OAuth, read and propose only). See [docs/providers.md](docs/providers.md#chat-apps-chatgpt-claudeai-grok-and-others). |
-| `access` | Gives Tailscale logins (`user@example.com`, or a plain user name with Headscale) a role (`read`, `propose` or `write`) and turns on remote MCP at `/mcp`. `write` also changes Settings, alerts included. The installer sets your own login to `write` (on a hub without Tailscale, `"local"`: the hub machine itself, on `127.0.0.1`). Logins and `"*"` need Tailscale. Without `access`, anyone who can reach the hub can edit projects and tasks, and only the hub itself can change settings (the header then says "Open to your tailnet"). See [the agent guide](docs/agent-guide.md#remote-mcp-inside-your-tailnet). |
+| `access` | Gives Tailscale logins (`user@example.com`, or a plain user name with Headscale) a role (`read`, `propose` or `write`) and turns on remote MCP at `/mcp`. `write` also changes Settings, alerts included. The installer sets your own login to `write` (on a hub without Tailscale, `"local"`: the hub machine itself, on `127.0.0.1`). Logins and `"*"` need Tailscale. Without `access`, anyone who can reach the hub can edit projects and tasks, and only the hub itself can change settings (the header then says "Open to your tailnet", or "Open to your network" on a hub without Tailscale). See [the agent guide](docs/agent-guide.md#remote-mcp-inside-your-tailnet). |
 | `alerts` | Optional. Alert rules and notification targets (ntfy, webhook, Telegram). Alerts are on with sensible defaults. See [docs/operations.md](docs/operations.md#alerts-and-notifications). |
 | `history_days` | How long hourly averages are kept for the 7-, 30- and 90-day charts (default `90`). |
 | `ssh_key` | The hub's key for SSH nodes (default `ssh/labmon_ed25519` next to the config; created by `ssh-add`). |
@@ -224,8 +224,9 @@ project tracker at once.
 
 Tailscale is the way LabMon is meant to run. Without it, LabMon still works,
 with these limits: the hub listens on `127.0.0.1` only and you open it through
-an SSH tunnel, anyone who reaches it that way can change things, remote MCP
-and other machines' agent hooks are off, and machines are added over SSH
+an SSH tunnel, anyone who reaches it that way can change things, agents on
+other machines reach remote MCP and the agent hooks only through a tunnel
+(where they have write access), and machines are added over SSH
 ([2b](#2b-or-add-a-machine-without-tailscale-over-ssh)).
 
 ```sh
@@ -239,8 +240,10 @@ identified, so Tailscale logins and `"*"` in `access` never match. A LAN
 address in `bind` works only after you remove the `access` block, and then
 anyone on that network can change projects and tasks; prefer the tunnel. To
 move to Tailscale later, set `bind` to `"tailscale"`, set `hub_node` and
-`tailnet_domain`, and replace `{"local": "write"}` in `access` with your own
-login, such as `{"you@example.com": "write"}`; then restart the hub.
+`tailnet_domain`, and replace `"access": {"users": {"local": "write"}}` with
+your own login, such as `"access": {"users": {"you@example.com": "write"}}`;
+then restart the hub. If you keep `"local"`, nobody can open the dashboard: on
+Tailscale the hub is never reached over `127.0.0.1`.
 
 **Without a service (a quick try, or another system):**
 
@@ -565,14 +568,17 @@ The security of LabMon rests on these points. Read them before you install it.
    can change who it is. The installer writes a policy that gives only your
    own login `write`, and on a tagged machine it stops until you name one.
    The `write` role can also change Settings: turn alerts off, loosen alert
-   rules, change the poll interval and history retention (lowering it deletes
-   history, after a confirmation). Give `write` only to people you would
-   trust to turn alerts off. Logins and `"*"` need Tailscale; `"local"` means
-   requests from the hub machine itself (`127.0.0.1`, where an SSH tunnel
-   arrives), and on a hub without Tailscale it is the only identity that can
-   match. A hub without a policy says "Open to your tailnet" in the header
-   and warns in its log, and accepts settings changes only from the hub
-   itself. Either way, use
+   rules and how often they repeat, change the poll interval and history
+   retention (lowering it deletes history, after a confirmation), add extra
+   health-check hosts (`check_hosts`) and change the quiet and archive
+   thresholds. Give `write` only to people you would trust to turn alerts
+   off. Logins and `"*"` need Tailscale; `"local"` means any caller on
+   `127.0.0.1` (the hub machine itself, an SSH tunnel to it, another account
+   there, or a reverse proxy on the hub and everyone behind it), and on a hub
+   without Tailscale it is the only identity that can match. A hub without a
+   policy says "Open to your tailnet" (or "Open to your network") in the
+   header and warns in its log, and accepts settings changes only from the
+   hub itself. Either way, use
    [Tailscale ACLs/grants](https://tailscale.com/kb/1018/acls) to limit who can
    reach `hub:8187` and the nodes' collector port: `labmon setup acl` prints
    grants for your hub and nodes. (Node collectors also have a password of

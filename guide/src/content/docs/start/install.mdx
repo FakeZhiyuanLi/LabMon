@@ -112,8 +112,9 @@ these differences:
 - The hub listens on `127.0.0.1` only. You open it on the hub itself, or from
   another computer through an SSH tunnel.
 - Everyone who reaches the dashboard that way can change things; LabMon has
-  no login of its own. Remote MCP and the Agents page's hooks from other
-  machines are off.
+  no login of its own. Agents on other machines can use remote MCP and the
+  Agents page's hooks only through an SSH tunnel to the hub, and there they
+  count as `"local"`, with write access.
 - You add machines over SSH ([Add a machine without Tailscale](/start/add-nodes/#add-an-ssh-node)).
 
 To install it this way:
@@ -141,7 +142,9 @@ To move to Tailscale later, install it and log in, then run
 `hub_node` to the hub's Tailscale name and `tailnet_domain` to your MagicDNS
 suffix, and replace `"access": {"users": {"local": "write"}}` with your own
 login, for example `"access": {"users": {"you@example.com": "write"}}`.
-Otherwise only the hub itself can change things. Then restart the hub.
+If you keep `{"local": "write"}`, nobody can open the dashboard: on Tailscale
+the hub is never reached over `127.0.0.1`, so `"local"` never matches. Then
+restart the hub.
 
 ### A LAN address instead of a tunnel
 

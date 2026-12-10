@@ -7,14 +7,17 @@ address.
 
 Roles, from least to most: ``read`` (view), ``propose`` (also submit and
 discard dashboard proposals), ``write`` (also edit projects, tasks and
-notes, and change Settings: alerts on or off, alert rules, the poll interval
-and history retention, where lowering it deletes history after a
-confirmation). Give ``write`` only to people you would trust to turn alerts
-off. No role applies, rolls back or resets the dashboard layout: that needs a
-shell on the hub (``labmon dashboard apply``).
+notes, and change Settings: alerts on or off, alert rules and how often
+they repeat, the poll interval, history retention (lowering it deletes
+history after a confirmation), the extra health-check hosts
+(``check_hosts``) and the quiet and archive thresholds). Give ``write`` only
+to people you would trust to turn alerts off. No role applies, rolls back or
+resets the dashboard layout: that needs a shell on the hub
+(``labmon dashboard apply``).
 
-Logins and ``"*"`` need Tailscale. ``"local"`` is a loopback caller (the hub
-machine itself, or an SSH tunnel to it); without Tailscale it is the only
+Logins and ``"*"`` need Tailscale. ``"local"`` is any loopback caller: the
+hub machine itself, an SSH tunnel to it, another account there, or a reverse
+proxy on the hub and everyone behind it. Without Tailscale it is the only
 identity that can match.
 """
 from __future__ import annotations

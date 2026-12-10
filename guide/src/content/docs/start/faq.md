@@ -24,8 +24,10 @@ it changes nothing. See [Install the hub](/start/install/).
 Yes, though Tailscale is the way LabMon is meant to run, and some features
 need it. Install the hub with `deploy/install-hub.sh --no-tailscale`: it
 listens on `127.0.0.1`, you open it through an SSH tunnel, and you add
-machines over SSH. Without Tailscale, LabMon cannot tell people apart, so
-remote MCP and the Agents page's hooks from other machines are off. See
+machines over SSH. Without Tailscale, LabMon cannot tell people apart:
+everyone who comes through the tunnel has write access, and agents on other
+machines reach remote MCP and the Agents page's hooks only through a tunnel.
+See
 [Without Tailscale](/start/install/#without-tailscale). Headscale works like
 Tailscale.
 

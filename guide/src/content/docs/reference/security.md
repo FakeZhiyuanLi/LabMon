@@ -39,7 +39,7 @@ Add their Tailscale logins to `access` in the
 |---|---|
 | `read` | See every page, and use the read-only agent tools. |
 | `propose` | Also propose layout changes and catalog cards. |
-| `write` | Also edit projects, tasks and notes, and change Settings: alerts on or off, alert rules, the poll interval and history retention (lowering retention deletes history, after a confirmation). |
+| `write` | Also edit projects, tasks and notes, and change Settings: alerts on or off, alert rules and how often they repeat, the poll interval, history retention (lowering it deletes history, after a confirmation), the extra health-check hosts (`check_hosts`) and the quiet and archive thresholds (see [What you can change in the browser](/reference/configuration/#what-you-can-change-in-the-browser)). |
 
 Give `write` only to people you would trust to turn alerts off. Every
 settings change is in the activity feed with who made it, and the old config
@@ -49,6 +49,12 @@ is kept as a backup.
 machine itself, on `127.0.0.1` (an SSH tunnel to the hub arrives there too).
 Tagged devices act for no user and get no role. Access cannot be changed on
 the Settings page.
+
+Anything that reaches `127.0.0.1` on the hub gets the `"local"` role: another
+account on that machine, anyone who may forward a port to it over SSH, and a
+reverse proxy on the hub (such as `tailscale serve` or nginx) along with every
+user behind it. Do not put a proxy in front of a hub on `127.0.0.1` that gives
+`"local"` write access.
 
 Logins and `"*"` need Tailscale: the hub learns who is calling only from
 `tailscale whois`. On a hub without Tailscale, or on a LAN address, no caller

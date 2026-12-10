@@ -68,8 +68,9 @@ Read `verdict`:
   `fix`, and ask whether to continue. If the `tailscale` check warns that
   Tailscale is not installed, recommend installing it (LabMon is built for
   it), and offer the alternative: a hub without Tailscale on `127.0.0.1`,
-  opened through an SSH tunnel, with machines added over SSH, no remote MCP
-  and no agent hooks from other machines. Let the owner choose; remember the
+  opened through an SSH tunnel, with machines added over SSH, and remote MCP
+  and agent hooks from other machines only through that tunnel (where every
+  caller has write access). Let the owner choose; remember the
   choice for step 3.
 - `compatible`: continue.
 
@@ -151,9 +152,11 @@ If the owner named other people in step 2, add their Tailscale logins to
 - `read`: view only;
 - `propose`: view, and propose layout changes and catalog cards;
 - `write`: also edit projects, tasks and notes, and change Settings: turn
-  alerts off, loosen alert rules, change the poll interval and history
-  retention (lowering it deletes history, after a confirmation). Tell the
-  owner to give `write` only to people they would trust to turn alerts off.
+  alerts off, loosen alert rules and how often they repeat, change the poll
+  interval and history retention (lowering it deletes history, after a
+  confirmation), add extra health-check hosts (`check_hosts`) and change the
+  quiet and archive thresholds. Tell the owner to give `write` only to people
+  they would trust to turn alerts off.
 
 `"*": "read"` gives everyone on the tailnet read access. Logins and `"*"`
 need Tailscale: on a hub without Tailscale they never match, so leave
