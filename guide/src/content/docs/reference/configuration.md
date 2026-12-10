@@ -34,7 +34,7 @@ notification targets it holds secrets.
 | `collector_port` | The Glances port on nodes (default `61208`). |
 | `collector_passwords` | Each node collector's password (default `collector-passwords.json` next to the config; written when you build a bundle, mode 0600). |
 | `poll_seconds` | The collection interval (default `15`). |
-| `check_hosts` | Optional. Extra hosts that health checks may probe, besides registered nodes (for example `["nas.lan"]`). |
+| `check_hosts` | Optional. Extra hosts that health checks may probe, besides registered nodes (for example `["nas.lan"]`). At most 50. |
 | `history_days` | How long hourly averages are kept for the 7-, 30- and 90-day charts (default `90`). |
 | `access` | Gives Tailscale logins (`user@example.com`, or a plain user name with Headscale) a role (`read`, `propose` or `write`) and turns on remote MCP at `/mcp`. The installer sets your own login to `write`. Without it, anyone who can reach the hub can edit projects and tasks, and only the hub itself can change settings (the header then says "Open to your tailnet"). See [Give other people access](/reference/security/#give-other-people-access). |
 | `alerts` | Optional. Alert rules and notification targets (ntfy, webhook, Telegram). Alerts are on with sensible defaults. See [Alerts and notifications](/operations/running/#alerts-and-notifications). |
@@ -75,6 +75,29 @@ launchctl kickstart -k gui/$(id -u)/local.labmon.hub
 - `~/.config/labmon-agent/services.json`, on each node: the services,
   environments and facts that the node reports. See
   [Choose which services appear](/start/services/).
+
+## Limits
+
+The hub refuses anything over these limits, with an error that names the
+limit. Nothing over a limit is dropped without a word.
+
+| What | Limit |
+|---|---|
+| Hosts in `check_hosts` | 50 |
+| Checks in one `http-check` widget | 20 |
+| Distinct health check URLs in a layout, across all its widgets (the same URL twice counts once) | 100 |
+| Service catalog cards with a `health` URL (distinct URLs) | 30 |
+| Active service catalog cards | 100 |
+| Pages of a layout's own, and widgets per page | 20 and 30 |
+| Rows in a list widget (`limit`), node ids in a `nodes` option, links in a `links` widget | 50, 50 and 20 |
+
+The hub runs the layout's checks and the catalog's together after each poll,
+16 at a time, each with a 4-second timeout. A layout or catalog saved by an
+older version of LabMon can hold more checks than these limits allow. The hub
+then runs the first 130, layout checks first and catalog cards last, and shows
+the rest as **Not checked**, with the reason (the hub log also says how many).
+To fix it, remove health URLs from catalog cards (or retire cards) until 30 or
+fewer remain, and trim the layout to 100 or fewer distinct check URLs.
 
 ## How long data is kept
 

@@ -118,7 +118,8 @@ sys.path.insert(0, sys.argv[1])
 import dashboard_spec as s
 print(json.dumps({"catalog": s.CATALOG, "common": s.COMMON_OPTIONS, "pages": s.BUILTIN_PAGES,
                   "metrics": s.METRICS, "ranges": s.RANGES, "default_nav": s.DEFAULT_SPEC["nav"],
-                  "limits": {"pages": s.MAX_PAGES, "widgets": s.MAX_WIDGETS, "list": s.MAX_LIST, "links": s.MAX_LINKS}}))
+                  "limits": {"pages": s.MAX_PAGES, "widgets": s.MAX_WIDGETS, "list": s.MAX_LIST, "links": s.MAX_LINKS,
+                             "checks": s.MAX_CHECKS_PER_WIDGET, "layout_checks": s.MAX_CHECKS_PER_LAYOUT}}))
 `;
 	const spec = JSON.parse(execFileSync('python3', ['-I', '-c', py, join(repo, 'scripts')], { encoding: 'utf8' }));
 	const cell = (s) => String(s).replace(/\|/g, '\\|').replace(/</g, '&lt;');
@@ -179,7 +180,9 @@ every poll; 7 days and longer use hourly averages.
 
 A layout has at most ${spec.limits.pages} pages of its own and ${spec.limits.widgets} widgets per page.
 A list widget shows at most ${spec.limits.list} rows, and a \`links\` widget holds at most
-${spec.limits.links} links.
+${spec.limits.links} links. An \`http-check\` widget holds at most ${spec.limits.checks} checks, and a
+layout at most ${spec.limits.layout_checks} distinct check URLs across all its widgets (the same URL
+in two widgets counts once). A layout over any limit is rejected with an error that names it.
 
 See [Edit the layout](/dashboard/layout/) for how a layout is changed, and
 [Work with your agent](/agents/agent-guide/#a-whole-layout-in-one-example)

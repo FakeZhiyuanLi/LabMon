@@ -369,7 +369,9 @@ and a failed check appears in the attention list:
 The hub only probes registered nodes (by id, Tailscale name or address) and
 the hosts that the operator lists in `check_hosts` in the hub config.
 `describe` returns the allowed hosts, and a proposal that targets any other
-host is rejected. Agents cannot widen this list, because it is not part of
+host is rejected. A widget holds at most 20 checks and a layout at most 100
+distinct check URLs (`limits` in `describe`); a proposal with more is
+rejected. Agents cannot widen this list, because it is not part of
 the spec.
 
 Built-in pages (`nodes`, `services`, `projects`, `tasks`, `activity`) can be

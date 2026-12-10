@@ -1,6 +1,8 @@
 """HTTP health checks: allowed targets, probing, and results in the overview."""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+import contextlib
+import io
 import socket
 import tempfile
 import threading
@@ -8,8 +10,9 @@ import unittest
 
 from support import TAILNET, node, registry
 
-from dashboard_spec import SpecError, default_spec, validate
-from health_checks import CheckRunner, check_hosts, probe, spec_checks
+from catalog_store import MAX_HEALTH_CHECKS
+from dashboard_spec import MAX_CHECKS_PER_LAYOUT, MAX_CHECKS_PER_WIDGET, SpecError, default_spec, describe, validate
+from health_checks import MAX_CHECKS, CheckRunner, check_hosts, probe, spec_checks
 from labmon_config import ConfigError, parse_config
 from tracker_backend import TrackerApp, build_node_config
 
@@ -19,6 +22,15 @@ NODES = build_node_config(registry(node("alpha", 1)), TAILNET, 61208)
 def spec_with_checks(*checks):
     spec = default_spec()
     spec["pages"][0]["widgets"].append({"type": "http-check", "checks": list(checks)})
+    return spec
+
+
+def spec_with_many_checks(count):
+    """``count`` distinct checks, in widgets as full as a widget may be."""
+    checks = [{"label": f"Port {index}", "url": f"tcp://alpha:{10000 + index}"} for index in range(count)]
+    spec = default_spec()
+    for start in range(0, count, MAX_CHECKS_PER_WIDGET):
+        spec["pages"][0]["widgets"].append({"type": "http-check", "checks": checks[start:start + MAX_CHECKS_PER_WIDGET]})
     return spec
 
 
@@ -42,6 +54,28 @@ class AllowedHostsTests(unittest.TestCase):
     def test_spec_checks_are_collected_once_per_url(self):
         spec = spec_with_checks({"label": "A", "url": "http://alpha/"}, {"label": "B", "url": "http://alpha/", "expect": 204})
         self.assertEqual(spec_checks(spec), {"http://alpha/": None})
+
+    def test_spec_checks_keep_every_check(self):
+        self.assertEqual(len(spec_checks(spec_with_many_checks(MAX_CHECKS + 5))), MAX_CHECKS + 5)  # nothing is dropped here
+
+    def test_a_layout_over_the_check_limit_is_refused_and_says_so(self):
+        validate(spec_with_many_checks(MAX_CHECKS_PER_LAYOUT))
+        with self.assertRaises(SpecError) as caught:
+            validate(spec_with_many_checks(MAX_CHECKS_PER_LAYOUT + 1))
+        problem = caught.exception.problems[0]
+        self.assertEqual(problem["path"], "pages")
+        self.assertIn(f"at most {MAX_CHECKS_PER_LAYOUT}", problem["message"])
+        self.assertIn(f"has {MAX_CHECKS_PER_LAYOUT + 1} distinct", problem["message"])
+
+    def test_the_same_url_in_two_widgets_counts_once(self):
+        spec = spec_with_many_checks(MAX_CHECKS_PER_LAYOUT)
+        spec["pages"][0]["widgets"].append({"type": "http-check", "checks": [{"label": "Again", "url": "tcp://alpha:10000"}]})
+        validate(spec)
+
+    def test_the_limits_are_published_and_fit_one_poll(self):
+        limits = describe()["limits"]
+        self.assertEqual((limits["checks_per_widget"], limits["checks_per_layout"]), (MAX_CHECKS_PER_WIDGET, MAX_CHECKS_PER_LAYOUT))
+        self.assertGreaterEqual(MAX_CHECKS, MAX_CHECKS_PER_LAYOUT + MAX_HEALTH_CHECKS)  # a valid layout and catalog all run
 
     def test_validation_refuses_hosts_the_hub_may_not_probe(self):
         spec = spec_with_checks({"label": "Evil", "url": "http://169.254.169.254/latest/"})
@@ -100,6 +134,25 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(results["http://example.org/"]["status"], "blocked")
         self.assertEqual(runner.results()[self.base + "/"]["status"], "up")
 
+    def test_checks_past_the_limit_are_reported_as_skipped(self):
+        contacted = []
+
+        def prober(url, expect):
+            contacted.append(url)
+            return {"status": "up", "httpStatus": 200, "latencyMs": 1.0, "error": None}
+        checks = {f"tcp://alpha:{10000 + index}": None for index in range(MAX_CHECKS + 2)}
+        runner = CheckRunner({"alpha"}, prober=prober)
+        log = io.StringIO()
+        with contextlib.redirect_stderr(log):
+            results = runner.run(checks)
+            runner.run(checks)  # logged once, not every poll
+        self.assertEqual(log.getvalue().count("2 health checks not run"), 1)
+        self.assertEqual(len(contacted), MAX_CHECKS * 2)
+        self.assertEqual(set(results), set(checks))
+        skipped = [url for url, result in results.items() if result["status"] == "skipped"]
+        self.assertEqual(skipped, list(checks)[MAX_CHECKS:])
+        self.assertIn(f"at most {MAX_CHECKS}", results[skipped[0]]["error"])
+
 
 class AppTests(unittest.TestCase):
     def test_live_layout_checks_run_after_each_poll_and_reach_the_overview(self):
@@ -118,6 +171,22 @@ class AppTests(unittest.TestCase):
             self.assertEqual(seen, [("http://alpha:8080/", 200)])
             self.assertEqual(app.overview()["checks"]["http://alpha:8080/"]["httpStatus"], 503)
             self.assertIs(app.collector.after_cycle.__func__, TrackerApp.run_checks)
+
+    def test_layout_checks_come_before_catalog_checks(self):
+        seen = []
+
+        def prober(url, expect):
+            seen.append((url, expect))
+            return {"status": "up", "httpStatus": 200, "latencyMs": 1.0, "error": None}
+        with tempfile.TemporaryDirectory() as temp:
+            app = TrackerApp(temp, node_config=NODES, fetcher=lambda url: {}, tailnet_domain=TAILNET, prober=prober)
+            app.catalog.health_checks = lambda: {"http://alpha:9000/": None, "http://alpha:8080/": None}
+            spec = spec_with_checks({"label": "Web", "url": "http://alpha:8080/", "expect": 204})
+            app.dashboard.apply(app.dashboard.propose(spec)["id"])
+            checks = []
+            app.checks.run = lambda given: checks.append(given) or {}
+            app.run_checks()
+            self.assertEqual(list(checks[0].items()), [("http://alpha:8080/", 204), ("http://alpha:9000/", None)])
 
 
 if __name__ == "__main__":

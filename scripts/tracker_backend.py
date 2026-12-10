@@ -1114,8 +1114,11 @@ class TrackerApp:
 
     def run_checks(self):
         """Probe the live layout's check targets, then run the other after-poll steps (called after each poll)."""
-        # The layout's checks, plus the health URL of every service in the catalog.
-        results = self.checks.run({**self.catalog.health_checks(), **spec_checks(self.dashboard.current()["spec"])})
+        # The layout's checks, then the health URL of every service in the catalog.
+        checks = spec_checks(self.dashboard.current()["spec"])
+        for url, expect in self.catalog.health_checks().items():
+            checks.setdefault(url, expect)
+        results = self.checks.run(checks)
         now = self.clock()
         self.store.record_checks(results, now)
         self.uptime = self.store.check_uptime(now)

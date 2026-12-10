@@ -22,6 +22,7 @@ import re
 from urllib.parse import urlsplit
 
 MAX_CHECKS_PER_WIDGET = 20
+MAX_CHECKS_PER_LAYOUT = 100  # distinct check URLs across all widgets; the hub runs no more (health_checks.py)
 
 SCHEMA = 1
 BUILTIN_PAGES = {
@@ -104,7 +105,9 @@ CATALOG = {
     "http-check": {"description": "Health checks the hub runs every poll: up/down, response time, uptime over 24 hours, 7 and "
                                   "30 days, and certificate days left. url is http(s)://... (a GET), tcp://host:port (the port "
                                   "accepts connections) or tls://host:port (a verified TLS handshake). Targets must be "
-                                  "registered nodes or hosts listed in the hub's check_hosts (see describe).",
+                                  "registered nodes or hosts listed in the hub's check_hosts (see describe). A widget holds at most "
+                                  f"{MAX_CHECKS_PER_WIDGET} checks and a layout at most {MAX_CHECKS_PER_LAYOUT} distinct "
+                                  "check URLs; a layout with more is rejected.",
                    "options": {"checks": _opt("checks", "Checks: [{label, url, expect?}]; expect is the HTTP status that "
                                                         "means up (default: any 2xx or 3xx; http(s) only)", required=True)}},
     "alert-list": {"description": "Alerts that are firing or waiting to fire, then recently resolved ones",
@@ -316,6 +319,10 @@ class _Checker:
         else:
             for index, page in enumerate(pages):
                 self.page(f"pages[{index}]", page, seen)
+            urls = layout_check_urls(spec)
+            if len(urls) > MAX_CHECKS_PER_LAYOUT:
+                self.error("pages", f"the layout has {len(urls)} distinct health check URLs; the hub runs at most "
+                                    f"{MAX_CHECKS_PER_LAYOUT} per layout, so remove {len(urls) - MAX_CHECKS_PER_LAYOUT}")
         nav = spec.get("nav")
         if not isinstance(nav, list) or not 1 <= len(nav) <= MAX_PAGES + len(BUILTIN_PAGES):
             return self.error("nav", "must list at least one page id")
@@ -326,6 +333,20 @@ class _Checker:
                 self.error(f"nav[{index}]", f"{ident!r} is neither a built-in page nor a page in this spec")
         for ident in sorted(seen - set(nav)):
             self.warn("nav", f"page {ident!r} is not in the nav; it is reachable only by link (#{ident})")
+
+
+def layout_check_urls(spec):
+    """The distinct check URLs of every http-check widget, in layout order (each counts once)."""
+    urls = {}
+    pages = spec.get("pages") if isinstance(spec, dict) else None
+    for page in pages if isinstance(pages, list) else ():
+        widgets = page.get("widgets") if isinstance(page, dict) else None
+        for widget in widgets if isinstance(widgets, list) else ():
+            checks = widget.get("checks") if isinstance(widget, dict) and widget.get("type") == "http-check" else None
+            for check in checks if isinstance(checks, list) else ():
+                if isinstance(check, dict) and isinstance(check.get("url"), str):
+                    urls.setdefault(check["url"], None)
+    return list(urls)
 
 
 def validate(spec, known_nodes=None, known_items=None, check_hosts=None):
@@ -350,6 +371,7 @@ def describe():
         "common_widget_options": COMMON_OPTIONS,
         "metrics": METRICS,
         "limits": {"pages": MAX_PAGES, "widgets_per_page": MAX_WIDGETS, "title_chars": MAX_TITLE,
-                   "text_chars": MAX_TEXT, "links_per_widget": MAX_LINKS},
+                   "text_chars": MAX_TEXT, "links_per_widget": MAX_LINKS, "list_rows": MAX_LIST,
+                   "checks_per_widget": MAX_CHECKS_PER_WIDGET, "checks_per_layout": MAX_CHECKS_PER_LAYOUT},
         "default_spec": default_spec(),
     }

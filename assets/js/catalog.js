@@ -14,7 +14,7 @@ export function healthLevel(card) {
   const r = card.healthResult;
   if (!card.health) return "neutral";
   if (!r) return "unknown";
-  return r.status === "up" ? "ok" : r.status === "blocked" ? "warn" : "problem";
+  return r.status === "up" ? "ok" : r.status === "blocked" || r.status === "skipped" ? "warn" : "problem";
 }
 
 export function healthText(card) {
@@ -23,6 +23,7 @@ export function healthText(card) {
   if (!r) return "Not checked yet";
   if (r.status === "up") return isNum(r.latencyMs) ? `Up · ${Math.round(r.latencyMs)} ms` : "Up";
   if (r.status === "blocked") return "Check blocked";
+  if (r.status === "skipped") return "Not checked (too many health checks)";
   return `Down${r.error ? " · " + r.error : ""}`;
 }
 

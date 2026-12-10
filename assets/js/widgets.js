@@ -242,14 +242,14 @@ function environmentList(data, w) {
   return panel(w.title || "Environments", body, { action: '<a class="text-link" href="#services">All services</a>' });
 }
 
-const CHECK_TEXT = { up: "Up", down: "Down", blocked: "Not allowed" };
+const CHECK_TEXT = { up: "Up", down: "Down", blocked: "Not allowed", skipped: "Not checked" };
 
 // Results come from the hub, which probes only registered nodes and check_hosts.
 function httpCheck(data, w) {
   const results = data.checks || {};
   const rows = (w.checks || []).map((check) => {
     const r = results[check.url];
-    const level = !r ? "unknown" : r.status === "up" ? "ok" : r.status === "blocked" ? "warn" : "problem";
+    const level = !r ? "unknown" : r.status === "up" ? "ok" : r.status === "blocked" || r.status === "skipped" ? "warn" : "problem";
     const cert = r && isNum(r.certificateDaysLeft) ? `certificate ${Math.floor(r.certificateDaysLeft)} days` : "";
     const detail = !r
       ? "Waiting for the first check"

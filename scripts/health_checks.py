@@ -19,13 +19,19 @@ import datetime as dt
 import http.client
 import socket
 import ssl
+import sys
 import threading
 import time
 from urllib.parse import urlsplit
 
 CHECK_TIMEOUT_SECONDS = 4
-MAX_CHECKS = 50
-MAX_WORKERS = 8
+# Per poll: a layout's checks (dashboard_spec.MAX_CHECKS_PER_LAYOUT) and the catalog's
+# (catalog_store.MAX_HEALTH_CHECKS). Both are refused beyond their limit when they are
+# proposed; this cap only guards what was saved before, and checks past it are
+# reported as skipped, never dropped. 16 workers keep a poll where every check times
+# out about as short as 80 checks with 8 workers were.
+MAX_CHECKS = 130
+MAX_WORKERS = 16
 
 
 def check_hosts(node_config, tailnet_domain, extra_hosts=()):
@@ -55,7 +61,7 @@ def spec_checks(spec):
             if widget.get("type") == "http-check":
                 for check in widget.get("checks", []):
                     found.setdefault(check["url"], check.get("expect"))
-    return dict(list(found.items())[:MAX_CHECKS])
+    return found
 
 
 def _days_left(certificate):
@@ -135,14 +141,29 @@ class CheckRunner:
         self.prober, self.clock = prober, clock
         self.lock = threading.Lock()
         self.latest = {}
+        self.skipped = 0
 
     def run(self, checks):
-        """``checks`` is {url: expect}. Disallowed hosts are recorded, never contacted."""
+        """``checks`` is {url: expect}. Disallowed hosts are recorded, never contacted.
+
+        Checks past MAX_CHECKS are recorded as skipped, so they show why they have no result.
+        """
         now = dt.datetime.fromtimestamp(self.clock(), dt.timezone.utc).isoformat(timespec="seconds")
+        urls = list(checks)
+        skipped = {url: {"status": "skipped", "httpStatus": None, "latencyMs": None, "checkedAt": now,
+                         "error": f"not checked: the hub runs at most {MAX_CHECKS} health checks"}
+                   for url in urls[MAX_CHECKS:]}
+        checks = {url: checks[url] for url in urls[:MAX_CHECKS]}
+        if len(skipped) != self.skipped:  # say so in the hub log once, not every poll
+            self.skipped = len(skipped)
+            if skipped:
+                print(f"labmon: {len(skipped)} health checks not run, the hub runs at most {MAX_CHECKS}; "
+                      "remove checks from the layout or health URLs from catalog cards", file=sys.stderr, flush=True)
         allowed = {url: expect for url, expect in checks.items() if host_of(url) in self.allowed_hosts}
         results = {url: {"status": "blocked", "httpStatus": None, "latencyMs": None, "checkedAt": now,
                          "error": "host is not a registered node or in check_hosts"}
                    for url in checks if url not in allowed}
+        results.update(skipped)
         if allowed:
             with concurrent.futures.ThreadPoolExecutor(max_workers=min(MAX_WORKERS, len(allowed)), thread_name_prefix="health-check") as pool:
                 futures = {url: pool.submit(self.prober, url, expect) for url, expect in allowed.items()}
