@@ -8,7 +8,7 @@ from unittest.mock import patch
 from support import ROOT
 
 import read_services
-from read_services import ServicesConfigError, collect, docker_state, parse_config, render
+from read_services import ServicesConfigError, collect, docker_state, parse_config, render, systemd_state
 
 
 def config(*entries, **extra):
@@ -90,6 +90,27 @@ class CollectTests(unittest.TestCase):
         self.assertEqual(docker_state({"State": {"Status": "restarting"}}), ("failed", "restarting"))
         self.assertEqual(docker_state({"State": {"Status": "restarting"}, "RestartCount": 17}), ("failed", "restarting (crash loop, 17 restarts)"))
         self.assertEqual(docker_state({"State": {"Status": "paused"}}), ("inactive", "paused"))
+
+    def test_a_crash_looping_unit_is_failed_not_running(self):
+        systemd = ("Id=web.service\nLoadState=loaded\nActiveState=activating\nSubState=auto-restart\nNRestarts=17\n\n"
+                   "Id=db.service\nLoadState=loaded\nActiveState=activating\nSubState=start\nNRestarts=0\n")
+        runner = FakeRunner(systemd)
+        with patch.object(read_services, "find_command", side_effect=found):
+            rows = collect(config({"type": "systemd", "unit": "web.service"}, {"type": "systemd", "unit": "db.service"}), runner)
+        # Starting normally stays "activating"; waiting to restart after a crash is a failure.
+        self.assertEqual(rows, [("web.service", "failed", "auto-restart (crash loop, 17 restarts)"), ("db.service", "activating", "start")])
+        self.assertIn("--property=Id,LoadState,ActiveState,SubState,NRestarts", runner.calls[0])
+
+    def test_systemd_state_mapping(self):
+        self.assertEqual(systemd_state({"LoadState": "loaded", "ActiveState": "active", "SubState": "running", "NRestarts": "3"}),
+                         ("active", "running"))
+        # systemd 254+ names the step before the restart; before 235 there is no NRestarts.
+        self.assertEqual(systemd_state({"LoadState": "loaded", "ActiveState": "activating", "SubState": "auto-restart-queued", "NRestarts": "1"}),
+                         ("failed", "auto-restart-queued (crash loop, 1 restart)"))
+        self.assertEqual(systemd_state({"LoadState": "loaded", "ActiveState": "activating", "SubState": "auto-restart"}),
+                         ("failed", "auto-restart (crash loop)"))
+        self.assertEqual(systemd_state({"LoadState": "not-found", "ActiveState": "inactive", "SubState": "dead"}), ("not-found", "dead"))
+        self.assertEqual(systemd_state({}), ("unavailable", "unknown"))
 
     def test_render_matches_the_hub_format(self):
         stamp = dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)
