@@ -217,15 +217,19 @@ class CatalogStore:
         """{url: None} for the health URL of every active card (publishing keeps them to MAX_HEALTH_CHECKS)."""
         return {entry["health"]: None for entry in self.services() if entry.get("health")}
 
-    def _check_health_room(self, db, card):
-        """Refuse a card whose health URL would be one more than MAX_HEALTH_CHECKS distinct URLs."""
-        if not card.get("health"):
+    def _check_health_room(self, db, card, current=None):
+        """Refuse a card whose health URL would be one more than MAX_HEALTH_CHECKS distinct URLs.
+
+        ``current`` is the card's active document, if any. A card that keeps its health URL adds
+        nothing, so it is never refused, even on a catalog that went over the limit before it existed.
+        """
+        if not card.get("health") or (current and current.get("health") == card["health"]):
             return
         rows = db.execute("SELECT id, document FROM catalog_services WHERE status='active'").fetchall()
         urls = {json.loads(document).get("health") for ident, document in rows if ident != card["id"]} - {"", None}
         if card["health"] not in urls and len(urls) >= MAX_HEALTH_CHECKS:
-            raise CatalogError("too_many_checks", f"The catalog already has {MAX_HEALTH_CHECKS} health checks, the most the hub "
-                               "runs. Leave health empty, or remove the health URL from another card first.", 429)
+            raise CatalogError("too_many_checks", f"The catalog already has {len(urls)} health checks (the most the hub runs "
+                               f"is {MAX_HEALTH_CHECKS}). Leave health empty, or remove the health URL from another card first.", 429)
 
     @staticmethod
     def _proposal_row(row):
@@ -282,7 +286,7 @@ class CatalogStore:
                     raise CatalogError("catalog_full", f"The catalog already holds {MAX_SERVICES} services. Retire some first.", 429)
             if status == "active" and {k: current.get(k) for k in CARD_FIELDS} == clean:
                 raise CatalogError("no_change", f"{clean['id']} is already published exactly like this", 409)
-            self._check_health_room(db, clean)
+            self._check_health_room(db, clean, current if status == "active" else None)
             ident = self._store_proposal(db, author=author, note=note, service_id=clean["id"], action="publish", base=base, card=clean)
         previous = {k: current.get(k) for k in CARD_FIELDS} if status == "active" else None
         return {"id": ident, "serviceId": clean["id"], "action": "update" if previous else "publish", "baseRevision": base,
@@ -322,7 +326,7 @@ class CatalogStore:
                 entry = {**current, "status": "retired", "revision": base + 1, "updatedAt": now, "proposal": ident}
                 text = f"Catalog: retired {entry['name']} ({proposal['note']})"
             else:
-                self._check_health_room(db, card)  # other cards may have been approved since
+                self._check_health_room(db, card, current if status == "active" else None)  # others may have been approved since
                 created = current.get("createdAt") if current else None
                 entry = {**card, "status": "active", "revision": base + 1, "createdAt": created or now, "updatedAt": now,
                          "publishedBy": proposal["author"], "approvedBy": approver or "owner", "proposal": ident}

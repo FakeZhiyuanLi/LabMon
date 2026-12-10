@@ -107,7 +107,7 @@ CATALOG = {
                                   "accepts connections) or tls://host:port (a verified TLS handshake). Targets must be "
                                   "registered nodes or hosts listed in the hub's check_hosts (see describe). A widget holds at most "
                                   f"{MAX_CHECKS_PER_WIDGET} checks and a layout at most {MAX_CHECKS_PER_LAYOUT} distinct "
-                                  "check URLs; a layout with more is rejected",
+                                  "check URLs; a layout with more is rejected.",
                    "options": {"checks": _opt("checks", "Checks: [{label, url, expect?}]; expect is the HTTP status that "
                                                         "means up (default: any 2xx or 3xx; http(s) only)", required=True)}},
     "alert-list": {"description": "Alerts that are firing or waiting to fire, then recently resolved ones",

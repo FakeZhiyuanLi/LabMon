@@ -19,6 +19,7 @@ import datetime as dt
 import http.client
 import socket
 import ssl
+import sys
 import threading
 import time
 from urllib.parse import urlsplit
@@ -140,6 +141,7 @@ class CheckRunner:
         self.prober, self.clock = prober, clock
         self.lock = threading.Lock()
         self.latest = {}
+        self.skipped = 0
 
     def run(self, checks):
         """``checks`` is {url: expect}. Disallowed hosts are recorded, never contacted.
@@ -152,6 +154,11 @@ class CheckRunner:
                          "error": f"not checked: the hub runs at most {MAX_CHECKS} health checks"}
                    for url in urls[MAX_CHECKS:]}
         checks = {url: checks[url] for url in urls[:MAX_CHECKS]}
+        if len(skipped) != self.skipped:  # say so in the hub log once, not every poll
+            self.skipped = len(skipped)
+            if skipped:
+                print(f"labmon: {len(skipped)} health checks not run, the hub runs at most {MAX_CHECKS}; "
+                      "remove checks from the layout or health URLs from catalog cards", file=sys.stderr, flush=True)
         allowed = {url: expect for url, expect in checks.items() if host_of(url) in self.allowed_hosts}
         results = {url: {"status": "blocked", "httpStatus": None, "latencyMs": None, "checkedAt": now,
                          "error": "host is not a registered node or in check_hosts"}

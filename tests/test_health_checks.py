@@ -1,6 +1,8 @@
 """HTTP health checks: allowed targets, probing, and results in the overview."""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+import contextlib
+import io
 import socket
 import tempfile
 import threading
@@ -139,8 +141,13 @@ class ProbeTests(unittest.TestCase):
             contacted.append(url)
             return {"status": "up", "httpStatus": 200, "latencyMs": 1.0, "error": None}
         checks = {f"tcp://alpha:{10000 + index}": None for index in range(MAX_CHECKS + 2)}
-        results = CheckRunner({"alpha"}, prober=prober).run(checks)
-        self.assertEqual(len(contacted), MAX_CHECKS)
+        runner = CheckRunner({"alpha"}, prober=prober)
+        log = io.StringIO()
+        with contextlib.redirect_stderr(log):
+            results = runner.run(checks)
+            runner.run(checks)  # logged once, not every poll
+        self.assertEqual(log.getvalue().count("2 health checks not run"), 1)
+        self.assertEqual(len(contacted), MAX_CHECKS * 2)
         self.assertEqual(set(results), set(checks))
         skipped = [url for url, result in results.items() if result["status"] == "skipped"]
         self.assertEqual(skipped, list(checks)[MAX_CHECKS:])

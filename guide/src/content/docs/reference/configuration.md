@@ -92,9 +92,12 @@ limit. Nothing over a limit is dropped without a word.
 | Rows in a list widget (`limit`), node ids in a `nodes` option, links in a `links` widget | 50, 50 and 20 |
 
 The hub runs the layout's checks and the catalog's together after each poll,
-16 at a time, each with a 4-second timeout. A layout saved by an older
-version of LabMon can hold more checks than these limits allow: the hub then
-runs the first 130 and shows the rest as **Not checked**, with the reason.
+16 at a time, each with a 4-second timeout. A layout or catalog saved by an
+older version of LabMon can hold more checks than these limits allow. The hub
+then runs the first 130, layout checks first and catalog cards last, and shows
+the rest as **Not checked**, with the reason (the hub log also says how many).
+To fix it, remove health URLs from catalog cards (or retire cards) until 30 or
+fewer remain, and trim the layout to 100 or fewer distinct check URLs.
 
 ## How long data is kept
 
