@@ -45,6 +45,52 @@ distributions, Raspberry Pis and labs of up to 200 nodes.
   keeps SQLite's log open and uses `synchronous=NORMAL`. A 5-node hub wrote
   3.7 GB a day before and 0.8 GB now, which matters on an SD card.
 
+The rest of the problems that testing marked for fixing before release.
+
+- **Every disk is watched, not just one.** Data disks, ZFS pools, mergerfs
+  and Unraid shares now show on the node and alert on their own, so a pool at
+  97% no longer hides behind "Disk 8%". Read-only volumes, disk images and
+  macOS system volumes are left out, and an Incus or LXD storage pool is kept.
+  On SSH nodes, ZFS use comes from `zfs list`, which counts snapshots. The main
+  disk keeps its alert, so an alert that is firing does not resolve and fire
+  again on upgrade. Glances nodes need `prepare_node.py install` again, and
+  SSH nodes `ssh-add` again, to send more than `/` and one data disk.
+- **A crash-looping systemd service is failed, not running**, with the number
+  of restarts, the same as containers already were.
+- **A message that could not be sent is tried again**, up to 5 times over 10
+  minutes, for each target. When an alert resolves before its message got
+  through, the resolve message says so. Health shows messages still waiting.
+  Rejected requests (HTTP 4xx, such as a wrong token) are logged with their
+  status.
+- **No health check is ignored without saying so.** A layout may have up to
+  100 different check URLs, and one with more is refused with an error that
+  says how many to remove (before, checks past the 50th were never run and
+  showed "Waiting for the first check" forever). The catalog allows 30 health
+  URLs (`too_many_checks`). A check the hub cannot run shows as "Not checked".
+- **`ssh-add --check`** shows what would be installed and registered, with
+  the host-key fingerprint, and changes nothing, so you (or your agent) can
+  confirm first.
+- **`ssh-add` on an old Python** (such as Python 3.6 on RHEL or Rocky 8)
+  hands over to a newer `python3.x` when one is installed, or says which
+  version it found and how to install a newer one. It suggests checking SSH
+  keys only when SSH itself failed.
+- **Host firewalls.** `prepare_node.py` warns when firewalld, ufw or the NixOS
+  firewall would block the collector port, with the command that opens it,
+  and a failed reachability check mentions firewalls.
+- **MagicDNS off is detected.** `labmon setup check` warns that tailnet names,
+  including the dashboard and hook URLs, will not resolve.
+- **Without Tailscale, a config that locks everyone out is reported** at
+  startup and by `setup check`: a LAN address with an access policy, and
+  `"*"` or logins, which only Tailscale can identify. A refused visitor is
+  told why and where to read more. Who may connect is unchanged.
+- **The activity feed names who created or deleted a task**, as it already
+  did for other changes.
+- **Docs:** the guide's introduction and the website no longer say Tailscale
+  is required, and "Without Tailscale" explains LAN binds and what to change
+  when you move to Tailscale later. The `write` role is described as it is:
+  it can also change Settings, including turning alerts off. The agent-led
+  setup checks an SSH node before adding it and uses the hub's real URLs.
+
 Security fixes found in a review before the first release.
 
 - **A Glances without known vulnerabilities.** New bundles install Glances
