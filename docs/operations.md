@@ -168,8 +168,9 @@ No HTTP role can approve, so an agent connected over the tailnet or a chat
 app cannot list its own card. An agent that runs `labmon` on the hub (for
 example through `ssh hub labmon mcp`) acts as you and can approve; tell it
 not to. Cards with a
-`health` URL are checked after each poll (at most 30), and a down check
-raises the usual `check_down_minutes` alert. Cards are readable by anyone
+`health` URL are checked after each poll. At most 30 cards can have one: a
+card with a 31st distinct URL is refused when it is proposed or approved.
+A down check raises the usual `check_down_minutes` alert. Cards are readable by anyone
 with the read role; the hub refuses text that looks like a credential.
 Approved and retired cards are in `labmon export` and in backups.
 
@@ -383,6 +384,7 @@ need the data (take a backup first).
 | "SSH host key changed" | The node presented a different host key than the registry records, and the hub stopped reading it. If you reinstalled the machine or rotated its keys, check the new fingerprint on the machine itself, then set `ssh_host_key` in the registry to the new key (`ssh-keyscan -t ed25519 host`, compared with the fingerprint). Otherwise treat it as an attack. |
 | A node's services say "Unknown" | The service list is older than 90 seconds. Run `python3 ~/.local/share/labmon-agent/read_services.py` on the node to see the reader's output. |
 | A health check says "Not allowed" | The host is neither a registered node nor in `check_hosts` in the hub config. |
+| A health check says "Not checked" | The layout and the catalog together hold more checks than the hub runs (a layout saved by an older version). Remove checks from the layout: a layout can have at most 100 distinct check URLs. |
 | No alerts arrive | `labmon alerts test` reports each target's result. Check that Settings → Health shows a target and the last delivery, that alerts are not turned off, and that the rule is on. Rules wait before they fire (for example 5 minutes for a node that stops reporting). |
 | "Open to your tailnet" (or "your network") in the header | The hub has no access policy, so everyone who can reach it can edit projects and tasks; settings can be changed only on the hub itself. See [the security model](../README.md#security-model). |
 | "Lowering history ... cannot be brought back" when saving settings | A shorter `history_days` deletes the older hourly averages at the next poll. Confirm only if you mean it. |

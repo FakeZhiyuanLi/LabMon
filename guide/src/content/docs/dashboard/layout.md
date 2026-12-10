@@ -77,6 +77,10 @@ The hub only probes registered nodes and the hosts that you list in
 `check_hosts` in the [hub configuration](/reference/configuration/). A
 proposal that targets any other host is rejected.
 
+A widget holds at most 20 checks, and a layout at most 100 distinct check
+URLs across all its widgets. A proposal over either limit is rejected with an
+error that names the limit. See [Limits](/reference/configuration/#limits).
+
 To add a health check without an agent:
 
 1. If the host is not a node, add it to the extra health-check hosts on
