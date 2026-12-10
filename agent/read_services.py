@@ -206,19 +206,28 @@ def systemd_states(entries, runner=subprocess.run):
     scope = entries[0]["scope"]
     if not systemctl:
         return {e["name"]: ("unavailable", "no systemctl") for e in entries}
-    argv = [systemctl] + (["--user"] if scope == "user" else []) + ["show", "--no-pager", "--property=Id,LoadState,ActiveState,SubState", "--"]
+    argv = [systemctl] + (["--user"] if scope == "user" else []) + ["show", "--no-pager", "--property=Id,LoadState,ActiveState,SubState,NRestarts", "--"]
     result = run(argv + [e["name"] for e in entries], runner)
     records = {}
     for block in (result.stdout if result else "").strip().split("\n\n"):
         record = dict(line.split("=", 1) for line in block.splitlines() if "=" in line)
         if record.get("Id"):
             records[record["Id"]] = record
-    states = {}
-    for entry in entries:
-        record = records.get(entry["name"], {})
-        state = "not-found" if record.get("LoadState") == "not-found" else record.get("ActiveState", "unavailable")
-        states[entry["name"]] = (state, record.get("SubState", "unknown"))
-    return states
+    return {entry["name"]: systemd_state(records.get(entry["name"], {})) for entry in entries}
+
+
+def systemd_state(record):
+    """(state, detail) from one unit's ``systemctl show`` properties."""
+    if record.get("LoadState") == "not-found":
+        return "not-found", record.get("SubState", "unknown")
+    state, sub = record.get("ActiveState", "unavailable"), record.get("SubState", "unknown")
+    if state == "activating" and sub in {"auto-restart", "auto-restart-queued"}:
+        # A unit with Restart= that keeps crashing waits here between attempts (RestartSec), so a crash loop spends
+        # most of its time "activating". The alert's hold time keeps a single restart from paging anyone.
+        # NRestarts needs systemd 235 or later; older versions leave it out.
+        count = int(record["NRestarts"]) if record.get("NRestarts", "").isdigit() else 0
+        return "failed", f"{sub} (crash loop, {count} restart{'' if count == 1 else 's'})" if count else f"{sub} (crash loop)"
+    return state, sub
 
 
 def launchd_state(text):
@@ -341,7 +350,7 @@ def docker_state(info):
         # Docker restarts a crashing container by its restart policy and waits longer each time, so a crash loop
         # spends most of its time here. The alert's hold time keeps a single restart from paging anyone.
         count = info.get("RestartCount")
-        return "failed", f"restarting (crash loop, {count} restarts)" if isinstance(count, int) and count else "restarting"
+        return "failed", f"restarting (crash loop, {count} restart{'' if count == 1 else 's'})" if isinstance(count, int) and count else "restarting"
     if status == "exited":
         return ("inactive" if state.get("ExitCode") == 0 else "failed"), f"exited {state.get('ExitCode')}"
     if status == "dead":

@@ -42,6 +42,10 @@ has an example of each.
 Glances runs the reader about every 30 seconds, so a change shows up within a
 minute on the **Services** page.
 
+A service that keeps crashing and being restarted (a systemd unit waiting in
+`auto-restart`, a Docker container that is `restarting`) shows as **Failed**,
+with its restart count, and alerts like any other failed service.
+
 ![The Services page: each node with its listed services, running, failed or not running, and how long each has run or when it last ran; filters for problems, running and not running](../../../assets/screens/services.jpg)
 
 To print a fresh suggestion of what to list:

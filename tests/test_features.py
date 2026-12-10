@@ -128,6 +128,167 @@ class AlertTests(unittest.TestCase):
         self.assertEqual(sent[-1]["status"], "resolved")
         self.assertNotIn("events", sent[-1])
 
+    def test_a_failed_message_is_tried_again_and_merged_with_newer_events(self):
+        down = {"up": False}
+        sent = []
+
+        def flaky(target, event):  # the phone's target is unreachable until the network comes back
+            if target["type"] == "ntfy" and not down["up"]:
+                raise OSError("network is unreachable")
+            sent.append((target["type"], event))
+        notifier = Notifier([{"type": "ntfy", "url": "https://ntfy.example/t"}, {"type": "webhook", "url": "https://hooks.example/x"}],
+                            sender=flaky)
+        event = lambda key, status, text=None: {"status": status, "severity": "problem", "text": text or f"{key} is not reporting",
+                                                "key": key, "at": "now"}
+        notifier._queue(event("node:a:down", "firing"))
+        notifier.deliver(notifier.take(wait=False), now=NOW)
+        self.assertEqual([t for t, _ in sent], ["webhook"])  # the working target is not held back
+        self.assertFalse(notifier.last_delivery["ok"])
+        self.assertEqual(notifier.last_delivery["retrying"], 1)
+        self.assertEqual(notifier.next_retry(), NOW + alerts.RETRY_SECONDS[0])
+        notifier.deliver([], now=NOW + 10)  # not due yet: nothing is sent
+        self.assertEqual(len(sent), 1)
+        notifier.deliver([], now=NOW + alerts.RETRY_SECONDS[0])  # due, but still down
+        self.assertEqual(len(sent), 1)
+        retry_at = notifier.next_retry()
+        self.assertEqual(retry_at, NOW + alerts.RETRY_SECONDS[0] + alerts.RETRY_SECONDS[1])
+        notifier.deliver([event("node:b:down", "firing")], now=NOW + 35)  # goes along with a new event: no try used up
+        self.assertEqual(notifier.retrying[0]["node:a:down"][1:], (2, retry_at))
+        notifier.deliver([event("node:b:down", "resolved")], now=NOW + 36)  # back before ntfy heard: the resolve says so
+        self.assertEqual(notifier.retrying[0]["node:b:down"][0]["text"], "node:b:down is not reporting" + alerts.NOT_SENT)
+        down["up"] = True
+        for n in range(3):  # more alerts before the retry: the waiting one joins them in one digest, only for ntfy
+            notifier._queue(event(f"node:n{n}:down", "firing"))
+        notifier.deliver(notifier.take(wait=False), now=NOW + 40)
+        ntfy = [e for t, e in sent if t == "ntfy"]
+        self.assertEqual(len(ntfy), 1)
+        self.assertTrue(ntfy[0]["text"].startswith("5 alerts (4 firing, 1 resolved)"))
+        self.assertIn("node:a:down is not reporting", ntfy[0]["text"])
+        self.assertIn("Resolved: node:b:down is not reporting (its alert could not be sent when it fired)", ntfy[0]["text"])
+        self.assertEqual([e["key"] for t, e in sent if t == "webhook"][3:], [f"node:n{n}:down" for n in range(3)])
+        self.assertIsNone(notifier.next_retry())
+        self.assertTrue(notifier.last_delivery["ok"])
+        notifier.deliver([], now=retry_at)  # nothing left to retry
+        self.assertEqual(len([t for t, _ in sent if t == "ntfy"]), 1)
+
+    def test_a_resolve_replaces_a_firing_message_that_never_got_through(self):
+        sent, fails = [], {"left": 99}
+
+        def flaky(target, event):
+            if fails["left"]:
+                fails["left"] -= 1
+                raise OSError("timed out")
+            sent.append(event)
+        notifier = Notifier([{"type": "ntfy", "url": "https://ntfy.example/t"}], sender=flaky)
+        firing = {"status": "firing", "severity": "problem", "text": "Disk on alpha is 95% full", "key": "node:a:disk", "at": "now"}
+        resolved = {**firing, "status": "resolved"}
+        notifier.deliver([firing], now=NOW)
+        notifier.deliver([], now=NOW + 30)  # the retry fails too
+        fails["left"] = 0
+        notifier.deliver([resolved], now=NOW + 60)  # it resolved while its firing message was waiting
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(sent[0]["status"], "resolved")
+        self.assertEqual(sent[0]["text"], "Disk on alpha is 95% full (its alert could not be sent when it fired)")
+        self.assertIsNone(notifier.next_retry())
+        notifier.deliver([], now=NOW + 3600)  # no stale "firing" after "resolved"
+        self.assertEqual(len(sent), 1)
+
+    def test_a_message_is_given_up_after_its_retries_and_the_resolve_says_so(self):
+        sent, fails = [], {"left": 99}
+
+        def flaky(target, event):
+            if fails["left"]:
+                fails["left"] -= 1
+                raise OSError("timed out")
+            sent.append(event)
+        notifier = Notifier([{"type": "telegram", "bot_token": TOKEN, "chat_id": "42"}], sender=flaky)
+        firing = {"status": "firing", "severity": "problem", "text": "alpha is not reporting", "key": "node:a:down", "at": "now"}
+        now = NOW
+        notifier.deliver([firing], now=now)
+        with contextlib.redirect_stderr(io.StringIO()) as log:
+            while notifier.next_retry() is not None:
+                now = notifier.next_retry()
+                notifier.deliver([], now=now)
+        self.assertEqual(now - NOW, sum(alerts.RETRY_SECONDS))  # tried again over 10 minutes, then given up
+        self.assertIn("gave up on an alert to telegram after 5 tries", log.getvalue())
+        self.assertNotIn(TOKEN, log.getvalue())
+        self.assertEqual(sent, [])
+        fails["left"] = 0
+        notifier.deliver([{**firing, "status": "resolved"}], now=now + 3600)
+        self.assertEqual(sent[0]["text"], "alpha is not reporting (its alert could not be sent when it fired)")
+        notifier.deliver([firing], now=now + 7200)  # it comes back and is told normally
+        notifier.deliver([{**firing, "status": "resolved"}], now=now + 7300)
+        self.assertEqual(sent[-1]["text"], "alpha is not reporting")
+
+    def test_a_failed_resolve_is_tried_again(self):
+        calls = []
+
+        def flaky(target, event):
+            calls.append(event["status"])
+            if len(calls) == 2:
+                raise OSError("timed out")
+        notifier = Notifier([{"type": "webhook", "url": "https://hooks.example/x"}], sender=flaky)
+        firing = {"status": "firing", "severity": "warn", "text": "CPU of alpha is at 95 °C", "key": "node:a:hot", "at": "now"}
+        notifier.deliver([firing], now=NOW)
+        notifier.deliver([{**firing, "status": "resolved"}], now=NOW + 300)
+        notifier.deliver([], now=NOW + 330)
+        self.assertEqual(calls, ["firing", "resolved", "resolved"])
+        self.assertIsNone(notifier.next_retry())
+
+    def test_a_rejected_message_is_not_tried_again(self):
+        sent, status = [], {"code": 401}
+
+        def rejecting(target, event):
+            if status["code"]:
+                raise alerts.SendRejected(status["code"])
+            sent.append(event)
+        notifier = Notifier([{"type": "telegram", "bot_token": TOKEN, "chat_id": "42"}], sender=rejecting)
+        firing = {"status": "firing", "severity": "problem", "text": "alpha is not reporting", "key": "node:a:down", "at": "now"}
+        with contextlib.redirect_stderr(io.StringIO()) as log:
+            notifier.deliver([firing], now=NOW)  # a wrong chat ID: another try would fail the same way
+        self.assertIsNone(notifier.next_retry())
+        self.assertEqual(notifier.last_delivery["error"], "telegram: HTTP 401")
+        self.assertIn("gave up on an alert to telegram after 1 try", log.getvalue())
+        self.assertNotIn(TOKEN, log.getvalue())
+        status["code"] = 0  # the chat ID was fixed
+        notifier.deliver([{**firing, "status": "resolved"}], now=NOW + 60)
+        self.assertEqual(sent[0]["text"], "alpha is not reporting" + alerts.NOT_SENT)
+        for code in (429, 408, 503):  # rate limited, timed out or down: worth another try
+            status["code"] = code
+            with contextlib.redirect_stderr(io.StringIO()):
+                notifier.deliver([firing], now=NOW + 120)
+            self.assertEqual(notifier.next_retry(), NOW + 120 + alerts.RETRY_SECONDS[0])
+            notifier.retrying[0].clear()
+
+    def test_the_sending_thread_wakes_up_when_a_retry_is_due(self):
+        notifier = Notifier([{"type": "webhook", "url": "https://hooks.example/x"}], sender=lambda t, e: None, batch_seconds=0)
+        firing = {"status": "firing", "severity": "problem", "text": "alpha is not reporting", "key": "node:a:down", "at": "now"}
+        taken = []
+
+        def take_in_thread():
+            thread = threading.Thread(target=lambda: taken.append(notifier.take()), daemon=True)
+            thread.start()
+            thread.join(5)
+            self.assertFalse(thread.is_alive(), "take() did not wake up")
+        notifier.retrying[0][firing["key"]] = (firing, 1, time.time() - 1)  # already due: returns at once
+        take_in_thread()
+        self.assertEqual(taken, [[]])
+        notifier.retrying[0][firing["key"]] = (firing, 1, time.time() + 0.2)  # due soon: waits for it, not for an event
+        started = time.monotonic()
+        take_in_thread()
+        self.assertEqual(taken, [[], []])
+        self.assertGreaterEqual(time.monotonic() - started, 0.15)
+        notifier.retrying[0][firing["key"]] = (firing, 1, time.time() + 3600)  # due much later: a new event wakes it
+        thread = threading.Thread(target=lambda: taken.append(notifier.take()), daemon=True)
+        thread.start()
+        time.sleep(0.1)
+        with notifier.ready:
+            notifier._queue(firing)
+            notifier.ready.notify()
+        thread.join(5)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(taken[-1], [firing])
+
     def test_holds_restart_after_the_hub_was_not_watching(self):
         engine = alerts.AlertEngine(parse_alerts({}), self.store, notifier=Notifier([]))
         rule = {"x": {"severity": "problem", "text": "beta is not reporting", "hold": 300}}
