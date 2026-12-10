@@ -96,6 +96,22 @@ class StoreTests(unittest.TestCase):
         self.store.delete_task(task["id"], latest["revision"])
         self.assertEqual(self.store.tasks(), [])
 
+    def test_task_create_and_delete_name_the_author(self):
+        project = self.make_project()
+        task = self.store.create_task({"projectId": project["id"], "title": "One"}, author="alice@example.com")
+        self.assertEqual(self.store.activity()[0]["text"], "Created task: One (by alice@example.com)")
+        self.store.delete_task(task["id"], task["revision"], author="agent")
+        self.assertEqual(self.store.activity()[0]["text"], "Deleted task: One (by agent)")
+
+    def test_task_routes_pass_the_caller_as_author(self):
+        app = TrackerApp(self.temp.name)
+        project = app.store.create_project({"name": "Routed"})
+        _, body = app.route("POST", "/api/tasks", {}, {"projectId": project["id"], "title": "Via HTTP"}, author="bob@example.com")
+        self.assertEqual(app.store.activity()[0]["text"], "Created task: Via HTTP (by bob@example.com)")
+        task = body["task"]
+        app.route("DELETE", "/api/tasks/" + task["id"], {"revision": [str(task["revision"])]}, author="bob@example.com")
+        self.assertEqual(app.store.activity()[0]["text"], "Deleted task: Via HTTP (by bob@example.com)")
+
     def test_validation_rejects_invalid_dates_links_and_structures(self):
         for data in ({"name": "Bad", "dueDate": "2026-02-30"}, {"name": "Bad", "status": {}}, {"name": "Bad", "priority": []}, {"name": "Bad", "node": []}, {"name": "Bad", "progress": float("inf")}, {"name": "Bad", "links": [{"label": "x", "url": "https://u:secret@example.org/"}]}, {"name": "Bad", "unexpected": "x"}):
             with self.subTest(data=data), self.assertRaises(APIError) as caught:
