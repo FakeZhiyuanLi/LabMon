@@ -392,6 +392,7 @@ def nodes_status(ctx):
                      "secondsSinceLastSample": age,
                      "cpuPercent": metrics.get("cpuPercent"), "memoryPercent": metrics.get("memoryPercent"),
                      "diskPercent": metrics.get("diskPercent"), "load1": metrics.get("load1"), "cpuCores": metrics.get("cpuCores"),
+                     "disks": [{"mount": d.get("mount"), "percent": d.get("percent")} for d in node.get("disks") or []],
                      "uptimeSeconds": metrics.get("uptimeSeconds"), "temperatureC": metrics.get("temperatureC"),
                      "cpuFreqPercent": metrics.get("cpuFreqPercent"), "throttleEventsLastPoll": metrics.get("throttleEvents"),
                      "throttleCountSinceBoot": metrics.get("throttleCount"),

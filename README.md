@@ -51,7 +51,7 @@ and the change goes live only when you approve it.
   state change, the projects that depend on it and its alerts.
 - **Linux, macOS and Raspberry Pi.** systemd, OpenRC, runit and SysV
   services; launchd jobs and Homebrew services on macOS; Apple Silicon CPU
-  temperature without root; the real data volume on Macs and NAS systems;
+  temperature without root; every data disk and pool (ZFS, mergerfs, Unraid);
   Raspberry Pi throttling and under-voltage warnings.
 - **When things were last active.** Every project shows its last activity,
   and every service and container how long it has been running or when it

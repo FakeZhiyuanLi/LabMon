@@ -4,7 +4,7 @@
 // scripts/dashboard_spec.py; keep the two in step.
 
 import { esc, pct, rate, ago, label, shortDate, isOverdue, isNum, num, safeURL, hostOf, temp } from "./format.js";
-import { attentionItems, nodeLevel, NODE_TEXT, serviceCounts, serviceLevel, serviceText } from "./health.js";
+import { attentionItems, nodeLevel, NODE_TEXT, serviceCounts, serviceLevel, serviceText, fullDisks, DISK_WARN } from "./health.js";
 import { dot, pill, meter, sparkline, isHourlyRange, empty, sectionHead, linkButtons, placeChip, projectPill, NO_NODES_HINT, environmentRow, sortEnvironments, envLevel, historyAttrs } from "./ui.js";
 import { collapseRepeats, repeatBadge, activityTag, activityText, who } from "./activity.js";
 import { clusterTotals, totalsStrip, nodeTable } from "./nodes.js";
@@ -65,6 +65,19 @@ function attention(data, w) {
   return panel(w.title || "Needs attention", `<div class="attention">${rows.join("")}</div>`, { count: all.length });
 }
 
+// Other file systems on the card only when they fill up: at most two, the fullest first.
+const CARD_DISKS = 2;
+function diskRows(node) {
+  const full = fullDisks(node);
+  const rows = full.slice(0, CARD_DISKS).map((d) => {
+    const name = d.mount.split("/").filter(Boolean).pop() || d.mount;
+    return `<div class="meter-row meter-mount" title="${esc(d.mount)}"><span>${esc(name)}</span>${meter(d.percent)}<span class="num">${pct(d.percent)}</span></div>`;
+  });
+  const more = full.length - CARD_DISKS;
+  if (more > 0) rows.push(`<p class="meter-more">${more} more disk${more === 1 ? "" : "s"} over ${DISK_WARN}%</p>`);
+  return rows.join("");
+}
+
 function nodeCard(node) {
   const level = nodeLevel(node);
   const m = node.metrics || {};
@@ -82,6 +95,7 @@ function nodeCard(node) {
         [["CPU", m.cpuPercent], ["Memory", m.memoryPercent], ["Disk", m.diskPercent]]
           .map(([name, value]) => `<div class="meter-row"><span>${name}</span>${meter(value)}<span class="num">${pct(value)}</span></div>`)
           .join("") +
+        diskRows(node) +
         `</div>`
       : `<p class="node-down">No data since ${esc(node.lastSuccess ? ago(node.lastSuccess) : "it was added")}</p>`) +
     `<div class="node-card-foot"><span>${services}</span><span>${esc(ago(node.lastSuccess || node.checkedAt))}</span></div></a>`

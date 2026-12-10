@@ -189,6 +189,23 @@ def _service_failed(service):
     return service.get("state") in {"failed", "not-found"}
 
 
+def _disks(node):
+    """(alert key, label, percent) for each of the node's file systems; a node read by an older hub has only its main disk.
+
+    The main disk keeps the key ``node:<id>:disk`` that it had before nodes listed their file systems, so an alert
+    that is firing carries on through an upgrade, and through a poll without a list, instead of resolving and firing
+    again. The others are ``node:<id>:disk:<mount>``. A read-only main disk (a sealed "/") cannot fill up.
+    """
+    main_key = f"node:{node['id']}:disk"
+    metrics = node.get("metrics") or {}
+    listed = [disk for disk in node.get("disks") or [] if isinstance(disk, dict) and disk.get("mount")]
+    if not listed:
+        return [(main_key, "Disk", metrics.get("diskPercent"))]
+    main, named = metrics.get("diskMount"), len(listed) > 1
+    return [(main_key if disk["mount"] == main else f"{main_key}:{disk['mount']}", f"Disk {disk['mount']}" if named else "Disk",
+             disk.get("percent")) for disk in listed if not disk.get("readOnly")]
+
+
 def _days_until(value, now):
     try:
         moment = dt.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
@@ -220,9 +237,10 @@ def conditions(rules, nodes, checks, devices, now, agents=(), projects=None):
             add(f"node:{node['id']}:down", "problem", f"{name} is not reporting", rules["node_offline_minutes"] * 60)
         if node.get("status") != "online":
             continue
-        disk, memory = metrics.get("diskPercent"), metrics.get("memoryPercent")
-        if rules["disk_percent"] and isinstance(disk, (int, float)) and disk >= rules["disk_percent"]:
-            add(f"node:{node['id']}:disk", "problem", f"Disk on {name} is {round(disk)}% full", RESOURCE_HOLD_SECONDS)
+        memory = metrics.get("memoryPercent")
+        for key, label, disk in _disks(node) if rules["disk_percent"] else ():
+            if isinstance(disk, (int, float)) and disk >= rules["disk_percent"]:
+                add(key, "problem", f"{label} on {name} is {round(disk)}% full", RESOURCE_HOLD_SECONDS)
         if rules["memory_percent"] and isinstance(memory, (int, float)) and memory >= rules["memory_percent"]:
             add(f"node:{node['id']}:memory", "warn", f"Memory on {name} is {round(memory)}% used", RESOURCE_HOLD_SECONDS)
         temperature, events, freq, cpu = (metrics.get("temperatureC"), metrics.get("throttleEvents"),

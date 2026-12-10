@@ -11,7 +11,7 @@ Alerts are on by default. After every poll the hub checks these rules:
 | Rule | Default | Fires when |
 |---|---|---|
 | `node_offline_minutes` | 5 | a node has not reported for this many minutes |
-| `disk_percent` | 90 | a node's root disk is at least this full (for 2 minutes) |
+| `disk_percent` | 90 | any of a node's file systems is at least this full (for 2 minutes; one alert per file system) |
 | `memory_percent` | off | memory use is at least this high (for 2 minutes) |
 | `service_failed` | on | a listed service has failed or is missing (for 1 minute) |
 | `check_down_minutes` | 2 | a health check has been down this long |
@@ -26,6 +26,30 @@ Alerts are on by default. After every poll the hub checks these rules:
 How throttling is detected: throttle events on Intel, the speed limit on
 macOS, and on CPUs without a counter (AMD) a CPU that is hot, busy and well
 below its top clock.
+
+Which disks are watched: every file system that holds data, such as ext4,
+XFS, btrfs, ZFS, APFS, and the mergerfs and Unraid (shfs) pools. An Incus or
+LXD storage pool (for example `/var/lib/incus/storage-pools/default`) is
+watched; the containers' own mounts below it are not. Memory file systems
+(tmpfs), container layers (overlay), snap packages, network shares, removable
+media under `/run` and read-only file systems (disk images, a sealed "/") are
+left out. On macOS only the Data volume and the volumes Finder shows are
+watched: the system's own volumes, the recovery volume and Xcode's simulator
+runtimes are left out. A file system mounted in more than one place is counted
+once. The datasets of a ZFS pool share its free space, so LabMon shows the
+pool as one disk at its shortest mount point. On nodes read over SSH, the use
+comes from `zfs list` and includes snapshots, unmounted datasets and volumes.
+On Glances nodes it is the mounted datasets' data plus the pool's free space:
+the free space is exact, but the use reads low when snapshots are large.
+
+Each file system has its own alert. When a node has more than one, the alert
+names the mount, for example "Disk /mnt/tank on nas is 97% full". The main
+disk keeps the key `node:<id>:disk` it always had, so an alert that fires
+during an upgrade carries on; the others have the key `node:<id>:disk:<mount>`.
+Nodes set up with an older LabMon report only `/` and one data volume until
+their readers are updated (see
+[Upgrade the readers and Glances on a node](#upgrade-the-readers-and-glances-on-a-node)):
+the new `glances.conf` lets Glances report ZFS, mergerfs and shfs.
 
 Firing and resolved alerts appear in the activity feed, in `labmon alerts
 list`, in the `alert-list` widget and in the `alerts_list` MCP tool. To be

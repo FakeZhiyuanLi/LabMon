@@ -799,11 +799,102 @@ DATA_MOUNTS = ("/System/Volumes/Data", "/volume1", "/share/CACHEDEV1_DATA", "/mn
 
 
 def main_disk(filesystems):
-    by_mount = {entry.get("mnt_point"): entry for entry in filesystems}
+    by_mount = {entry.get("mount", entry.get("mnt_point")): entry for entry in filesystems}
     for mount in (*DATA_MOUNTS, "/"):
         if mount in by_mount:
             return by_mount[mount]
     return {}
+
+
+# File systems that never hold the owner's data, should a collector send them; and the kernel's, snap's and
+# containers' own mounts.
+NOT_DATA_TYPES = {"tmpfs", "devtmpfs", "ramfs", "overlay", "overlayfs", "aufs", "squashfs", "iso9660", "udf", "proc", "sysfs",
+                  "cgroup", "cgroup2", "devpts", "mqueue", "debugfs", "tracefs", "securityfs", "pstore", "bpf", "configfs",
+                  "fusectl", "efivarfs", "binfmt_misc", "hugetlbfs", "autofs", "nsfs", "devfs", "nfs", "nfs4", "cifs", "smb3",
+                  "smbfs", "9p", "fuse.sshfs", "fuse.lxcfs", "fuse.snapfuse", "fuse.gvfsd-fuse", "fuse.portal"}
+SYSTEM_MOUNTS = ("/proc", "/sys", "/dev", "/run", "/snap", "/var/snap")
+CONTAINER_MOUNTS = ("/var/lib/docker/", "/var/lib/containers/", "/var/lib/kubelet/", "/var/lib/lxd/", "/var/lib/incus/",
+                    "/var/lib/rancher/", "/var/lib/snapd/")
+# An Incus or LXD storage pool's root is a file system of its own (often a loop file) and is watched.
+STORAGE_POOL = re.compile(r"^(/var/lib/(incus|lxd)|/var/snap/lxd/common/lxd)/storage-pools/[^/]+$")
+# macOS: the system's own APFS volumes, the recovery volume and Xcode's simulator runtimes (disk images).
+MAC_SYSTEM_MOUNTS = ("/System/Volumes/", "/Library/Developer/CoreSimulator/")
+MAC_DATA_VOLUME = "/System/Volumes/Data"
+MAX_DISKS = 32
+
+
+def _not_data(mount, options):
+    """True for a mount that never holds the owner's data, or that cannot fill up."""
+    if STORAGE_POOL.match(mount):
+        return False
+    if mount == MAC_DATA_VOLUME:
+        return False
+    if "dontbrowse" in options or "nobrowse" in options:  # macOS hides it from Finder: a system volume or a backup
+        return True
+    return (mount == "/Volumes/Recovery" or mount.startswith(MAC_SYSTEM_MOUNTS) or "/.zfs/" in mount
+            or mount.startswith(CONTAINER_MOUNTS) or any(mount == path or mount.startswith(path + "/") for path in SYSTEM_MOUNTS))
+
+
+def _disk(mount, device, kind, used, total, percent=None):
+    if percent is None:
+        percent = min(100, round(used * 100 / total, 1)) if total else None
+    return {"mount": mount, "device": device, "fsType": kind, "usedBytes": used, "totalBytes": total, "percent": percent}
+
+
+def filesystems(entries):
+    """Every file system of the node that holds data, each once, the main disk first.
+
+    Bind mounts and btrfs subvolumes repeat one file system and are listed once. A ZFS pool's datasets share the
+    pool's free space, so they become one entry: the datasets' data plus the free space (snapshots are not counted
+    unless the node's reader sends the pool's own figures).
+
+    Read-only file systems (Glances' ``options``) cannot fill up and are left out, as Glances leaves them out of its
+    own alerts; a read-only "/" stays only when it is the main disk, marked ``readOnly`` so it does not alert.
+    """
+    def rank(entry):
+        return (entry["mount"] not in ("/", *DATA_MOUNTS), len(entry["mount"]), entry["mount"])
+    cleaned = []
+    for entry in entries:
+        mount = "".join(c for c in clean_text(entry.get("mnt_point"), 120) if c >= " ")
+        kind = clean_text(entry.get("fs_type"), 40).lower()
+        device = "".join(c for c in clean_text(entry.get("device_name"), 120) if c >= " ")
+        options = set(clean_text(entry.get("options"), 400).split(","))
+        used, total = number(entry.get("used")), number(entry.get("size"))
+        read_only = "ro" in options or "read-only" in options
+        if (not mount or not total or used is None or kind in NOT_DATA_TYPES or _not_data(mount, options)
+                or (read_only and mount != "/")):
+            continue
+        cleaned.append({"mount": mount, "device": device, "fsType": kind, "used": used, "total": total,
+                        "percent": number(entry.get("percent"), maximum=100), "readOnly": read_only})
+    found, seen, pools = [], set(), {}
+    for entry in sorted(cleaned, key=rank):
+        if entry["fsType"] == "zfs":
+            datasets = pools.setdefault(entry["device"].split("/")[0] or entry["mount"], {})
+            datasets.setdefault(entry["device"] or entry["mount"], entry)
+            continue
+        # A /dev device is one file system; other sources (mergerfs, shfs) can share a name, so the size is added. Use
+        # changes between the readings of two mounts, so it counts only where there is no device to tell them apart.
+        device = entry["device"]
+        same = device if device.startswith("/dev/") else (device, entry["fsType"], entry["total"]) + (() if device else (entry["used"],))
+        if same not in seen:
+            seen.add(same)
+            disk = _disk(entry["mount"], device, entry["fsType"], entry["used"], entry["total"], entry["percent"])
+            if entry["readOnly"]:
+                disk["readOnly"] = True
+            found.append(disk)
+    for pool, datasets in pools.items():
+        first = next(iter(datasets.values()))  # the pool's shortest mount point
+        used = sum(entry["used"] for entry in datasets.values())
+        free = max(max(0, entry["total"] - entry["used"]) for entry in datasets.values())
+        found.append(_disk(first["mount"], pool, "zfs", used, used + free))
+    found.sort(key=rank)
+    main = main_disk(found)
+    rest = [entry for entry in found if entry is not main and not entry.get("readOnly")]  # a read-only "/" only as the main disk
+    if len(rest) >= MAX_DISKS:
+        # Keep the fullest, by whole percent and then by mount, so the set does not change with every small movement.
+        keep = {id(entry) for entry in sorted(rest, key=lambda e: (-int(e["percent"] or 0), e["mount"]))[:MAX_DISKS - 1]}
+        rest = [entry for entry in rest if id(entry) in keep]
+    return ([main] if main else []) + rest
 
 
 PROCESSES_AMP = "Processes"
@@ -902,11 +993,12 @@ def sanitize_glances(raw, now):
     metrics["memoryPercent"] = number(mem.get("percent"), maximum=100)
     metrics["load1"] = number(load.get("min1"))
     metrics["uptimeSeconds"] = uptime_seconds(raw.get("uptime"))
-    root = main_disk(_dicts(raw.get("fs")))
-    metrics["diskUsedBytes"] = number(root.get("used"))
-    metrics["diskTotalBytes"] = number(root.get("size"))
-    metrics["diskPercent"] = number(root.get("percent"), maximum=100)
-    metrics["diskMount"] = clean_text(root.get("mnt_point"), 120) or None
+    disks = filesystems(_dicts(raw.get("fs")))
+    root = main_disk(disks)
+    metrics["diskUsedBytes"] = root.get("usedBytes")
+    metrics["diskTotalBytes"] = root.get("totalBytes")
+    metrics["diskPercent"] = root.get("percent")
+    metrics["diskMount"] = root.get("mount")
     _network_metrics(raw, metrics)
     _sensor_and_power_metrics(raw, metrics)
     rows, checked, stale = amp_entries(raw, "Services", now)
@@ -917,7 +1009,7 @@ def sanitize_glances(raw, now):
     environments, capacity = parse_environments(env_rows, env_checked, env_stale)
     facts = parse_facts(raw, now)
     metrics.update(facts.pop("metrics"))
-    return {**facts, "metrics": metrics, "services": services, "servicesCheckedAt": checked, "servicesStale": stale,
+    return {**facts, "metrics": metrics, "disks": disks, "services": services, "servicesCheckedAt": checked, "servicesStale": stale,
             "environments": environments, "environmentsFailed": [] if env_stale else failed_sources(env_rows),
             "environmentsCheckedAt": env_checked, "environmentsStale": env_stale, "capacity": capacity, "sampleIntervalSeconds": interval, "partial": bool(raw.get("_missingSources")), "missingSources": [name for name in raw.get("_missingSources", []) if name in PLUGIN_NAMES], "sourceMode": raw.get("_sourceMode", "all")}
 
@@ -938,7 +1030,7 @@ class ClusterCollector:
 
     @staticmethod
     def _new_sample(config):
-        return {"id": config["id"], "name": config["name"], "role": config["role"], "transport": config.get("transport", "tailscale"), "status": "loading", "checkedAt": None, "lastSuccess": None, "latencyMs": None, "error": None, "metrics": dict.fromkeys(METRIC_KEYS), "services": [], "source": {"url": config["url"], "lastCheckedAt": None}, "servicesStale": True, "environments": [], "environmentsStale": True, "capacity": None}
+        return {"id": config["id"], "name": config["name"], "role": config["role"], "transport": config.get("transport", "tailscale"), "status": "loading", "checkedAt": None, "lastSuccess": None, "latencyMs": None, "error": None, "metrics": dict.fromkeys(METRIC_KEYS), "disks": [], "services": [], "source": {"url": config["url"], "lastCheckedAt": None}, "servicesStale": True, "environments": [], "environmentsStale": True, "capacity": None}
 
     def replace_nodes(self, node_config):
         """Switch to a new node list; nodes that stay keep their last sample."""
@@ -1039,6 +1131,7 @@ class ClusterCollector:
             if last_success is not None and now - last_success > STALE_SECONDS:
                 node["status"] = "offline" if node["error"] else "stale"
                 node["metrics"] = {**node["metrics"], **dict.fromkeys(METRIC_KEYS)}
+                node["disks"] = []
             # Service freshness is independent of the metrics collector.
             checked = parse_time(node.get("servicesCheckedAt"))
             stale = checked is None or now - checked > STALE_SECONDS or checked > now + 30

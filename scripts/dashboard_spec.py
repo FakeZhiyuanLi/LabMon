@@ -39,7 +39,7 @@ BUILTIN_PAGES = {
 METRICS = {
     "cpuPercent": "CPU use (%)",
     "memoryPercent": "Memory use (%)",
-    "diskPercent": "Root disk use (%)",
+    "diskPercent": "Main disk use (%)",
     "networkRxBytesPerSec": "Network in (bytes/s)",
     "networkTxBytesPerSec": "Network out (bytes/s)",
     "temperatureC": "CPU temperature (°C)",

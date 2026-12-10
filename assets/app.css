@@ -343,6 +343,10 @@ kbd { display: inline-block; min-width: 20px; padding: 0 5px; border: 1px solid 
 .node-meters { display: flex; flex-direction: column; gap: 7px; }
 .meter-row { display: grid; grid-template-columns: 52px 1fr 40px; align-items: center; gap: 8px; font-size: 11px; color: var(--text-3); text-transform: uppercase; letter-spacing: .05em; }
 .meter-row .num { text-align: right; color: var(--text); font: 600 12px var(--mono); letter-spacing: 0; }
+.meter-mount > span:first-child { text-transform: none; letter-spacing: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.meter-more { color: var(--text-3); font-size: 11px; }
+.disk-use { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; font: 600 12px var(--mono); }
+.disk-use .meter { width: 80px; }
 .node-down { color: var(--text-2); font-size: 13px; padding: 14px 0; }
 .node-card-foot { display: flex; justify-content: space-between; gap: 8px; padding-top: 8px; border-top: 1px solid var(--line); color: var(--text-3); font-size: 11.5px; }
 

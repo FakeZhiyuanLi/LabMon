@@ -104,7 +104,7 @@ For diagnosis there are six read-only tools, which every role may use:
 
 | Tool | Returns |
 |---|---|
-| `nodes_status` | Every node: reachable or not, CPU, memory, disk, load, uptime, temperature, failed services, container counts |
+| `nodes_status` | Every node: reachable or not, CPU, memory, each disk's use, load, uptime, temperature, failed services, container counts |
 | `node_detail` | One node's metrics, services and containers in full |
 | `node_history` | A metric history: `1h`, `6h`, `24h` at poll resolution; `7d`, `30d`, `90d` as hourly averages |
 | `checks_status` | Each health check's latest result, uptime (24 h, 7 and 30 days) and certificate days left |

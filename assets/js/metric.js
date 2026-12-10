@@ -3,8 +3,8 @@
 // behind it, related charts, and the programs that use it. Opens in the side panel.
 
 import { esc, isNum, num, pct, bytes, rate, temp, dateTime } from "./format.js";
-import { dot, sparkline, isHourlyRange, SPARK_FORMATS, SPARK_TEXT } from "./ui.js";
-import { temperatureLevel, nodeLevel, TEMPERATURE_WARM, TEMPERATURE_WARN } from "./health.js";
+import { dot, meter, sparkline, isHourlyRange, SPARK_FORMATS, SPARK_TEXT } from "./ui.js";
+import { temperatureLevel, nodeLevel, nodeDisks, TEMPERATURE_WARM, TEMPERATURE_WARN, DISK_WARN, DISK_PROBLEM } from "./health.js";
 import { groupByName } from "./processes.js";
 
 export const METRIC_RANGES = [["1h", "1 hour"], ["6h", "6 hours"], ["24h", "24 hours"], ["7d", "7 days"], ["30d", "30 days"], ["90d", "90 days"]];
@@ -200,6 +200,22 @@ export function diskTrend(stats, total, used) {
   return { change, perDay, daysToFull };
 }
 
+// Every file system of the node with its use now; only the main disk has a history.
+export function diskList(node) {
+  const disks = nodeDisks(node);
+  if (disks.length < 2) return "";
+  const rows = disks
+    .map((d, i) => {
+      const level = d.percent >= DISK_PROBLEM ? "problem" : d.percent >= DISK_WARN ? "warn" : "ok";
+      const sub = [i === 0 ? "main disk" : "", d.fsType === "zfs" && d.device ? `ZFS pool ${d.device}` : d.fsType, `${bytes(d.usedBytes)} of ${bytes(d.totalBytes)}`]
+        .filter(Boolean).join(" · ");
+      return `<li class="svc-row level-${level}">${dot(level)}<span class="svc-name">${esc(d.mount)}<small>${esc(sub)}</small></span>` +
+        `<span class="disk-use">${meter(d.percent, { warn: DISK_WARN, danger: DISK_PROBLEM })}<span class="num">${esc(pct(d.percent))}</span></span></li>`;
+    })
+    .join("");
+  return section("File systems", `<ul class="svc-rows">${rows}</ul>`);
+}
+
 function diskBody(node, points, range) {
   const m = node.metrics || {};
   const stats = rangeStats(points, "diskPercent");
@@ -219,7 +235,8 @@ function diskBody(node, points, range) {
     summaryStats(stats, "diskPercent", m.diskPercent, esc(`${bytes(m.diskUsedBytes)} of ${bytes(m.diskTotalBytes)}`)) +
     bigChart(points, "diskPercent", { range, node, max: 100, label: "Disk use", marks: [{ value: 80, label: "80%", level: "warn" }, { value: 90, label: "90%", level: "problem" }] }) +
     `<dl class="facts mfacts">${facts.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>` +
-    `<p class="muted-note">The node's main data volume. The pace is a straight line through the range, so a longer range gives a steadier estimate.</p>`
+    diskList(node) +
+    `<p class="muted-note">The chart is the node's main data volume. The pace is a straight line through the range, so a longer range gives a steadier estimate.</p>`
   );
 }
 
