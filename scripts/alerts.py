@@ -78,6 +78,10 @@ DIGEST_AT = 4
 DIGEST_LINES = 12
 BATCH_SECONDS = 1.0  # wait this long after the first event, so one poll's events travel together
 MAX_PENDING = 1000
+# A message a target did not take is tried again after these waits (10 minutes in all), then given up. Each target
+# keeps its own queue, so one that is down neither delays the others nor gets their messages twice.
+RETRY_SECONDS = (30, 90, 180, 300)
+NOT_SENT = " (its alert could not be sent when it fired)"
 # A gap between evaluations this much longer than usual (the hub slept or was paused) restarts the pending holds.
 GAP_FACTOR, GAP_MIN_SECONDS = 3, 120
 
@@ -360,14 +364,23 @@ class Notifier:
     Waiting events are kept one per alert: a newer event for the same alert replaces the older one, and an alert that
     fired and resolved before its message went out is not sent at all. Many events at once become one digest. So a
     storm (a switch failing, the hub's uplink coming back) neither floods the phone nor leaves it believing nodes
-    are down that are back."""
+    are down that are back.
+
+    A target that fails (the network is often down just when an alert fires) gets the same events again after
+    RETRY_SECONDS, merged with anything newer for it in the same way. If an alert resolves while its firing message
+    is still waiting, or after it was given up on, that target gets only the resolve, which says the alert was not
+    sent."""
 
     def __init__(self, targets, sender=send, batch_seconds=BATCH_SECONDS):
         self.targets, self.sender, self.batch_seconds = tuple(targets), sender, batch_seconds
         self.pending = OrderedDict()  # key -> the latest event not sent yet, oldest first
         self.ready = threading.Condition()
         self.thread = None
-        self.last_delivery = None  # {"at", "ok", "error"} for LabMon's own health page; never the URL or token
+        self.last_delivery = None  # {"at", "ok", "error", "retrying"} for LabMon's own health page; never the URL or token
+        # Per target, used only by the sending thread: key -> (event, failed tries, when to try again) ...
+        self.retrying = [OrderedDict() for _ in self.targets]
+        # ... and the alerts whose firing message it never got (given up), as an ordered set.
+        self.unsent = [OrderedDict() for _ in self.targets]
 
     def notify(self, event):
         if not self.targets:
@@ -388,29 +401,92 @@ class Notifier:
             print("labmon: too many alerts waiting to be sent; dropped the oldest", file=sys.stderr, flush=True)
         self.pending[event["key"]] = event
 
+    def next_retry(self):
+        """When the earliest failed message is due again, or None."""
+        return min((due for queue in self.retrying for _, _, due in queue.values()), default=None)
+
     def take(self, wait=True):
-        """Every waiting event, as one batch (blocks until there is one)."""
+        """Every waiting event, as one batch (blocks until there is one, or a retry is due)."""
         with self.ready:
             while wait and not self.pending:
-                self.ready.wait()
-        if wait and self.batch_seconds:
+                due = self.next_retry()
+                if due is not None and due <= time.time():
+                    break
+                self.ready.wait(None if due is None else due - time.time())
+        if wait and self.batch_seconds and self.pending:
             time.sleep(self.batch_seconds)  # let the rest of this poll's events arrive
         with self.ready:
             batch = list(self.pending.values())
             self.pending.clear()
         return batch
 
-    def deliver(self, batch):
-        events = [digest(batch)] if len(batch) >= DIGEST_AT else batch
-        for event in events:
-            failed = []
-            for target in self.targets:
+    def _for_target(self, index, batch, now):
+        """This target's events: its waiting retries, then the new ones. Retries that are not due yet go only along
+        with new events, and a failure then does not count against them. Returns [(event, failed tries, due)], where
+        due is None for an event whose try counts."""
+        queue, unsent = self.retrying[index], self.unsent[index]
+        merged = OrderedDict()
+        for key, (event, tries, due) in list(queue.items()):
+            if due <= now or batch:
+                del queue[key]
+                merged[key] = (event, tries, None if due <= now else due)
+        for event in batch:
+            old = merged.pop(event["key"], (None,))[0]
+            if event["status"] == "resolved":
+                # A resolve replaces a firing message this target never got: no "firing" after "resolved".
+                missed = old is not None and old["status"] == "firing" and not old["text"].endswith("(still)")
+                if unsent.pop(event["key"], None) is not None or missed:
+                    event = {**event, "text": event["text"] + NOT_SENT}
+            merged[event["key"]] = (event, 0, None)
+        return list(merged.values())
+
+    def _failed(self, index, event, tries, now, due=None):
+        """Keep an event the target did not take for another try, or give up on it."""
+        target, queue = self.targets[index], self.retrying[index]
+        if due is not None:  # it only went along with newer events: its own next try stays as it was
+            queue[event["key"]] = (event, tries, due)
+            return
+        tries += 1
+        if tries > len(RETRY_SECONDS):
+            print(f"labmon: gave up on an alert to {target['type']} after {tries} tries", file=sys.stderr, flush=True)
+            if event["status"] == "firing" and not event["text"].endswith("(still)"):
+                unsent = self.unsent[index]
+                unsent[event["key"]] = True
+                while len(unsent) > MAX_PENDING:
+                    unsent.popitem(last=False)
+            return
+        if len(queue) >= MAX_PENDING:
+            queue.popitem(last=False)
+            print(f"labmon: too many alerts waiting to be sent to {target['type']}; dropped the oldest", file=sys.stderr, flush=True)
+        queue[event["key"]] = (event, tries, now + RETRY_SECONDS[tries - 1])
+
+    def deliver(self, batch, now=None):
+        """Send new events and the retries that are due to every target; failures wait for their next try."""
+        now = time.time() if now is None else now
+        failed, attempted = [], False
+        for index, target in enumerate(self.targets):
+            items = self._for_target(index, batch, now)
+            if not items:
+                continue
+            attempted = True
+            tries = {event["key"]: (count, due) for event, count, due in items}
+            events = [event for event, _, _ in items]
+            for message in [digest(events)] if len(events) >= DIGEST_AT else events:
+                parts = message["events"] if message.get("key") == "digest" else [message]
                 try:
-                    self.sender(target, event)
+                    self.sender(target, message)
                 except Exception as error:  # never log the URL or token
                     failed.append(f"{target['type']}: {type(error).__name__}")
                     print(f"labmon: alert to {target['type']} failed: {type(error).__name__}", file=sys.stderr, flush=True)
-            self.last_delivery = {"at": time.time(), "ok": not failed, "error": "; ".join(failed)}
+                    for event in parts:
+                        count, due = tries[event["key"]]
+                        self._failed(index, event, count, now, due)
+                else:
+                    for event in parts:
+                        self.unsent[index].pop(event["key"], None)  # a later "(still)" did get through
+        if attempted:
+            self.last_delivery = {"at": now, "ok": not failed, "error": "; ".join(failed),
+                                  "retrying": sum(len(queue) for queue in self.retrying)}
 
     def _run(self):
         while True:

@@ -107,6 +107,11 @@ class SettingsServiceTests(unittest.TestCase):
         self.assertIn("The config file is readable by others", [c["title"] for c in self.service.health()["checks"]])
         self.assertEqual(self.service.summary()["level"], "warn")
 
+    def test_health_says_how_many_alerts_wait_to_be_sent_again(self):
+        self.app.alerts.notifier.last_delivery = {"at": self.service.clock(), "ok": False, "error": "ntfy: OSError", "retrying": 2}
+        failed = [c for c in self.service.health()["checks"] if c["title"] == "The last notification failed"]
+        self.assertEqual(failed[0]["detail"], "ntfy: OSError · 2 alerts waiting to be sent again")
+
     def test_test_notifications_are_rate_limited(self):
         sent = []
         self.app.alerts.notifier.sender = lambda target, event: sent.append(target["type"])

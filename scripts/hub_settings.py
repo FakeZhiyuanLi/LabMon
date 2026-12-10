@@ -313,7 +313,9 @@ class SettingsService:
         elif not alerts.targets:
             add("warn", "Alerts have nowhere to go", "Add a notification target to the config")
         elif sent and not sent["ok"]:
-            add("problem", "The last notification failed", sent.get("error", ""))
+            waiting = sent.get("retrying") or 0
+            add("problem", "The last notification failed", sent.get("error", "")
+                + (f" · {waiting} alert{'s' if waiting != 1 else ''} waiting to be sent again" if waiting else ""))
         else:
             add("ok", "Alerts on", f"{len(alerts.targets)} notification target{'s' if len(alerts.targets) != 1 else ''}"
                 + (f" · last sent {_ago(now - sent['at'])}" if sent else ""))
