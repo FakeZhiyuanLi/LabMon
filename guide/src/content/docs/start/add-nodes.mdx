@@ -109,7 +109,8 @@ On the **hub**, check that:
    in its list says what to fix: for example a missing `python3-venv`
    package, no systemd user session (use [an SSH node](#add-an-ssh-node)
    instead), or a 32-bit Raspberry Pi that needs a compiler. If a firewall is
-   on (firewalld, ufw or the NixOS firewall), `check` also prints a `firewall`
+   on (firewalld, ufw or the NixOS firewall) and does not already let the
+   collector port in, `check` also prints a `firewall`
    line with the command that lets the hub reach the collector over
    Tailscale; run it. `all` installs
    the hub's enrollment key (its own key, never yours, limited to reading one

@@ -198,7 +198,7 @@ def operator_ssh(target, port, script, runner=subprocess.run, timeout=120):
         last = (stderr.strip().splitlines()[-1:] or [""])[0][:200]
         if "Host key verification failed" in stderr:
             raise SshAddError(f"SSH to {target} failed: {last} (its host key is not the one in your ~/.ssh/known_hosts)")
-        if result.returncode == SSH_FAILED or "Permission denied" in stderr:
+        if result.returncode == SSH_FAILED:  # a remote PermissionError (exit 1) is the installer's, not SSH's
             raise SshAddError(f"SSH to {target} failed: {last} "
                               "(you need SSH access without a password prompt, e.g. a key or ssh-agent)")
         if result.returncode == 127:
@@ -263,17 +263,19 @@ def check_summary(node_id, target, port, role, host_print, found, key_path, key_
     ])
 
 
-def add_command(node_id, target, port, role, name):
-    words = ["python3", "scripts/node_enroll.py", "ssh-add", node_id, "--target", target, "--role", role]
+def add_command(node_id, target, port, role, name, config_file=None):
+    words = ["python3", "scripts/node_enroll.py"] + (["--config", str(config_file)] if config_file else [])
+    words += ["ssh-add", node_id, "--target", target, "--role", role]
     words += ["--port", str(port)] if port != 22 else []
     words += ["--name", name] if name else []
     return " ".join(shlex.quote(word) for word in words + ["--yes"])
 
 
 def ssh_add(node_id, *, config, target, role, port=22, name=None, assume_yes=False, confirm=None, runner=subprocess.run,
-            reader_factory=SshReader, registry_ops=None, check_only=False):
+            reader_factory=SshReader, registry_ops=None, check_only=False, config_file=None):
     """Install the reader, read once, confirm, then register. ``registry_ops`` = (read, with_node, write) for tests.
-    ``check_only``: only read the machine and say what would happen; nothing is installed, created or written."""
+    ``check_only``: only read the machine and say what would happen; nothing is installed, created or written.
+    ``config_file``: the --config the operator gave, kept in the command the check suggests next."""
     _, host = split_target(target, port)
     read_registry, registry_with_node, write_registry = registry_ops
     registry = read_registry(config.registry)
@@ -289,7 +291,7 @@ def ssh_add(node_id, *, config, target, role, port=22, name=None, assume_yes=Fal
         host_print = fingerprint(host_key, runner)
         text = check_summary(node_id, target, port, role, host_print, found, config.ssh_key, key_exists)
         return {"ok": True, "node": node_id, "checked": True, "hostKey": host_print, "summary": text.splitlines(),
-                "next": f"Show this summary to the owner. Only if they approve, run: {add_command(node_id, target, port, role, name)}"}
+                "next": f"Show this summary to the owner. Only if they approve, run: {add_command(node_id, target, port, role, name, config_file)}"}
     pubkey = ensure_key(config.ssh_key, comment=f"labmon-hub@{config.hub_node}", runner=runner)
     installed = operator_ssh(target, port, installer_script("install", pubkey), runner)
     if not installed.get("ok"):

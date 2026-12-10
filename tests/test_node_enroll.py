@@ -361,16 +361,32 @@ class PrepareNodeTests(EnrollTestBase):
         with patch.object(prepare_node, "is_macos", return_value=True):
             self.assertEqual(prepare_node.host_problems(), [])
 
-    def firewall(self, active=(), zone="public", ufw=None, nixos=False):
-        """firewall_warning with ``active`` systemd units, firewalld's zone for tailscale0, ufw.conf text and /etc/NIXOS."""
+    ZONES = {"public": ("default", "ssh dhcpv6-client", ""), "trusted": ("ACCEPT", "", ""),
+             "FedoraWorkstation": ("default", "dhcpv6-client ssh samba-client", "1025-65535/udp 1025-65535/tcp"),
+             "udp-only": ("default", "", "1025-65535/udp 61208/udp"), "exact": ("%%REJECT%%", "", "22/tcp 61208/tcp")}
+
+    def firewall(self, active=(), zone="public", ufw=None, nixos=False, default="public", info_fails=False):
+        """firewall_warning with ``active`` systemd units, firewalld's zone for tailscale0 (None: in no zone, so the
+        ``default`` zone), ufw.conf text and /etc/NIXOS. ``info_fails``: a user firewalld will not answer."""
         calls = []
 
         def run(argv, timeout=None):
             calls.append(argv)
             if argv[:2] == ["systemctl", "is-active"]:
                 return subprocess.CompletedProcess(argv, 0 if argv[-1] in active else 3, "", "")
-            if argv[0] == "firewall-cmd":
-                return subprocess.CompletedProcess(argv, 0, zone + "\n", "")
+            if argv == ["firewall-cmd", "--get-zone-of-interface=tailscale0"]:
+                return subprocess.CompletedProcess(argv, 0, zone + "\n", "") if zone else \
+                    subprocess.CompletedProcess(argv, 2, "no zone\n", "")
+            if argv == ["firewall-cmd", "--get-default-zone"]:
+                return subprocess.CompletedProcess(argv, 0, default + "\n", "")
+            if argv[0] == "firewall-cmd" and argv[-1] == "--info-zone":
+                if info_fails:
+                    return subprocess.CompletedProcess(argv, 11, "", "Authorization failed.")
+                name = argv[1].split("=", 1)[1]
+                target, services, ports = self.ZONES[name]
+                text = (f"{name} (active)\n  target: {target}\n  icmp-block-inversion: no\n  interfaces: tailscale0\n"
+                        f"  sources: \n  services: {services}\n  ports: {ports}\n  protocols: \n  forward: yes\n")
+                return subprocess.CompletedProcess(argv, 0, text, "")
             return subprocess.CompletedProcess(argv, 127, "", "not found")
         ufw_config = self.root / "ufw.conf"
         if ufw is not None:
@@ -391,6 +407,20 @@ class PrepareNodeTests(EnrollTestBase):
         self.assertIn("firewall-cmd --permanent --zone=trusted --add-interface=tailscale0 && sudo firewall-cmd --reload", warning)
         self.assertTrue(all(argv[0] in ("systemctl", "firewall-cmd") for argv in calls))  # only status queries
         self.assertIsNone(self.firewall(active=("firewalld",), zone="trusted")[0])  # tailscale0 already trusted
+        self.assertIn("blocks the hub", self.firewall(active=("firewalld",), zone=None)[0])  # no zone: the default one
+        self.assertIn("blocks the hub", self.firewall(active=("firewalld",), zone="udp-only")[0])
+
+    def test_firewalld_that_already_admits_the_port_gets_no_warning(self):
+        # Fedora Workstation's default zone opens 1025-65535/tcp, so a working node must not be told to trust tailscale0.
+        warning, calls = self.firewall(active=("firewalld",), zone="FedoraWorkstation")
+        self.assertIsNone(warning)
+        self.assertIn(["firewall-cmd", "--zone=FedoraWorkstation", "--info-zone"], calls)
+        self.assertIsNone(self.firewall(active=("firewalld",), zone="exact")[0])  # 61208/tcp listed on its own
+        self.assertIsNone(self.firewall(active=("firewalld",), zone=None, default="FedoraWorkstation")[0])
+        warning = self.firewall(active=("firewalld",), zone="FedoraWorkstation", info_fails=True)[0]
+        self.assertIn("could not tell whether", warning)  # says so plainly instead of claiming a block
+        self.assertNotIn("blocks the hub", warning)
+        self.assertIn("--add-interface=tailscale0", warning)
         self.assertIn("sudo ufw allow in on tailscale0", self.firewall(ufw="# ufw.conf\nENABLED=yes\nLOGLEVEL=low\n")[0])
         self.assertIsNone(self.firewall(ufw="ENABLED=no\n")[0])
         warning = self.firewall(active=("firewall",), nixos=True)[0]

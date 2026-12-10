@@ -453,7 +453,8 @@ def ssh_add_command(args, config):
     try:
         result = ssh_add(safe_node_id(args.node), config=config, target=args.target, role=args.role, port=args.port, name=args.name,
                          assume_yes=args.yes, confirm=lambda node, text: confirm(node, text),
-                         registry_ops=(read_registry, registry_with_node, write), check_only=args.check)
+                         registry_ops=(read_registry, registry_with_node, write), check_only=args.check,
+                         config_file=args.config)
     except SshAddError as error:
         return {"ok": False, "node": args.node, "error": str(error)}
     if result.get("ok") and not result.get("checked"):

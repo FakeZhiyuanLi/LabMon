@@ -256,6 +256,39 @@ def host_problems():
     return problems
 
 
+def firewalld_admits(port):
+    """True when the firewalld zone that holds tailscale0 lets ``port``/tcp in (target ACCEPT, or a listed port or
+    range covers it, as Fedora Workstation's 1025-65535 does); False when it does not; None when it cannot be read."""
+    zone = run(["firewall-cmd", "--get-zone-of-interface=tailscale0"])
+    name = zone.stdout.strip() if zone.returncode == 0 else ""
+    if not name:  # an interface in no zone gets the default zone
+        default = run(["firewall-cmd", "--get-default-zone"])
+        name = default.stdout.strip() if default.returncode == 0 else ""
+    if not name:
+        return None
+    info = run(["firewall-cmd", "--zone=" + name, "--info-zone"])
+    if info.returncode != 0:
+        return None
+    fields = {}
+    for line in info.stdout.splitlines():
+        key, colon, value = line.strip().partition(":")
+        if colon:
+            fields[key.strip()] = value.strip()
+    if "target" not in fields:
+        return None
+    if fields["target"] == "ACCEPT":
+        return True
+    for entry in fields.get("ports", "").split():
+        numbers, _, protocol = entry.partition("/")
+        low, _, high = numbers.partition("-")
+        try:
+            if protocol == "tcp" and int(low) <= port <= int(high or low):
+                return True
+        except ValueError:
+            continue
+    return False
+
+
 def firewall_warning(port):
     """A host firewall that is on would block the hub from the collector port: say which one and the command that lets
     the hub in over Tailscale. None when there is none (or it already trusts tailscale0). It only reads."""
@@ -263,10 +296,14 @@ def firewall_warning(port):
         return None
     blocked = f"blocks the hub from the collector (port {port}/tcp) unless you let the Tailscale interface in"
     if run(["systemctl", "is-active", "--quiet", "firewalld"]).returncode == 0:
-        if run(["firewall-cmd", "--get-zone-of-interface=tailscale0"]).stdout.strip() == "trusted":
+        fix = "sudo firewall-cmd --permanent --zone=trusted --add-interface=tailscale0 && sudo firewall-cmd --reload"
+        admits = firewalld_admits(port)
+        if admits:
             return None
-        return (f"firewalld is running and {blocked}: sudo firewall-cmd --permanent --zone=trusted "
-                "--add-interface=tailscale0 && sudo firewall-cmd --reload")
+        if admits is None:
+            return (f"firewalld is running and this check could not tell whether it lets the hub reach the collector "
+                    f"(port {port}/tcp). If the hub cannot reach it, run: {fix}")
+        return f"firewalld is running and {blocked}: {fix}"
     try:
         ufw_on = re.search(r"^\s*ENABLED\s*=\s*yes\b", UFW_CONFIG.read_text(), re.MULTILINE | re.IGNORECASE)
     except OSError:

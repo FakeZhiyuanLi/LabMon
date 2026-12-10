@@ -7,6 +7,7 @@ import sys
 import tempfile
 import types
 import unittest
+import unittest.mock
 
 from support import TAILNET, node, registry
 
@@ -224,6 +225,10 @@ class SshAddTests(unittest.TestCase):
             (127, "bash: python3: command not found", "has no python3"),
             (1, "Traceback (most recent call last):\n  File ...\nAttributeError: 'PosixPath' object has no attribute 'x'",
              "AttributeError: 'PosixPath' object has no attribute 'x'"),
+            # the installer could not write a root-owned authorized_keys: not an SSH login problem
+            (1, "Traceback (most recent call last):\n  File ...\n"
+                "PermissionError: [Errno 13] Permission denied: '/home/a/.ssh/authorized_keys'",
+             "The installer failed on admin@nas.lan (exit 1): PermissionError: [Errno 13] Permission denied"),
         ]
         for code, stderr, expected in cases:
             with self.subTest(code=code, expected=expected):
@@ -314,6 +319,28 @@ class SshAddTests(unittest.TestCase):
         for words in ("Would add SSH node nas", "SHA256:abc", "port 2222", "Python 3.12.4", "docker", "(created first)", "Nothing has been changed"):
             self.assertIn(words, text)
         self.assertIn("ssh-add nas --target admin@nas.lan --role 'Storage and backups' --port 2222 --yes", result["next"])
+        self.assertNotIn("--config", result["next"])
+
+    def test_check_keeps_the_config_in_the_next_command_and_writes_no_receipt(self):
+        with tempfile.TemporaryDirectory() as temp:
+            state = Path(temp) / "state"
+            config = types.SimpleNamespace(registry=Path(temp) / "nodes.json", ssh_key=Path(temp) / "key", hub_node="hub",
+                                           state_dir=state)
+            seen = {}
+
+            def fake_ssh_add(node_id, **kw):
+                seen.update(kw)
+                return {"ok": True, "node": node_id, "checked": True, "summary": [],
+                        "next": node_ssh.add_command(node_id, kw["target"], kw["port"], kw["role"], kw["name"], kw["config_file"])}
+            with unittest.mock.patch.object(node_enroll, "load_config", return_value=config), \
+                 unittest.mock.patch.object(node_ssh, "ssh_add", fake_ssh_add), \
+                 unittest.mock.patch("builtins.print"):
+                code = node_enroll.main(["--config", "/srv/my labmon.json", "ssh-add", "nas", "--target", "admin@nas.lan",
+                                         "--role", "r", "--check"])
+            self.assertTrue(seen["check_only"])
+            self.assertFalse(state.exists() and any(state.rglob("*")))  # no receipt, nothing written
+        self.assertEqual(code, 0)
+        self.assertIn("node_enroll.py --config '/srv/my labmon.json' ssh-add nas", fake_ssh_add("nas", **seen)["next"])
 
     def test_check_shows_the_node_error_and_the_command_line_has_the_flag(self):
         with tempfile.TemporaryDirectory() as temp:
