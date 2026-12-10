@@ -24,6 +24,9 @@ Nodes that are already enrolled:
 Nodes without Tailscale (any Linux machine you can SSH to):
 
   ssh-add <id> --target user@host --role TEXT [--port N] [--name TEXT] [--yes]
+  ssh-add <id> --target user@host --role TEXT --check
+                          read the machine and print what ssh-add would do, changing nothing (for agents: show it
+                          to the owner, then run the same command with --yes only after they approve)
   ssh-remove --target user@host [--port N]   take the hub's key and readers off a node
 """
 from __future__ import annotations
@@ -399,6 +402,13 @@ def observe_node(pending, config):
     return manifest, peer, known, collector
 
 
+def collector_hint(port):
+    return (f"The hub got no answer from the collector on port {port}. On the node, check that it runs: "
+            "systemctl --user status labmon-agent (Linux). Then check what could block the port: your Tailscale ACLs, "
+            "and a firewall on the node (firewalld, ufw or the NixOS firewall). `python3 prepare_node.py check` on the "
+            "node names the firewall and the command that lets the hub in.")
+
+
 def enroll(node_id, *, config, assume_yes=False, reader=prompt_stderr, observe=None, check_only=False):
     """``observe`` lets tests replace the network observations."""
     node_id = safe_node_id(node_id)
@@ -410,7 +420,10 @@ def enroll(node_id, *, config, assume_yes=False, reader=prompt_stderr, observe=N
     manifest, peer, known, collector = observe() if observe else observe_node(pending, config)
     checks, problems = verify(pending, manifest, peer=peer, known_prints=known, collector_ok=collector)
     if problems:
-        return {"ok": False, "node": node_id, "blocked": "verification-failed", "problems": problems, "checks": checks}
+        result = {"ok": False, "node": node_id, "blocked": "verification-failed", "problems": problems, "checks": checks}
+        if "collector reachable from hub" in problems:
+            result["hint"] = collector_hint(config.collector_port)
+        return result
     if check_only:  # nothing is written; the owner reads this and decides
         return {"ok": True, "node": node_id, "checked": True, "summary": format_summary(pending, manifest, checks).splitlines(),
                 "checks": checks, "next": f"Show this summary to the owner. Only if they approve, run: enroll {node_id} --yes"}
@@ -440,10 +453,11 @@ def ssh_add_command(args, config):
     try:
         result = ssh_add(safe_node_id(args.node), config=config, target=args.target, role=args.role, port=args.port, name=args.name,
                          assume_yes=args.yes, confirm=lambda node, text: confirm(node, text),
-                         registry_ops=(read_registry, registry_with_node, write))
+                         registry_ops=(read_registry, registry_with_node, write), check_only=args.check,
+                         config_file=args.config)
     except SshAddError as error:
         return {"ok": False, "node": args.node, "error": str(error)}
-    if result.get("ok"):
+    if result.get("ok") and not result.get("checked"):
         result["receipt"] = write_receipt(config.state_dir, "ssh-add", args.node, {"version": 1, "at": utc_now(), **result})
     return result
 
@@ -486,6 +500,8 @@ def parser():
     s.add_argument("--role", required=True, help="What the node does, shown on the dashboard")
     s.add_argument("--name", help="Display name (default: the node id)")
     s.add_argument("--yes", action="store_true", help="Skip the typed confirmation")
+    s.add_argument("--check", action="store_true",
+                   help="Read the machine and print what would be installed and registered, changing nothing")
     r = sub.add_parser("ssh-remove", help="Remove the hub's key and the readers from an SSH node")
     r.add_argument("--target", required=True)
     r.add_argument("--port", type=int, default=22)

@@ -161,6 +161,17 @@ class EnrollFlowTests(EnrollTestBase):
         self.assertEqual(result["blocked"], "verification-failed")
         self.assertEqual(self.config.registry.read_text(), before)
 
+    def test_an_unreachable_collector_points_at_firewalls_too(self):
+        pending = self.make_bundle()
+        observe = lambda: (self.manifest_for(pending), self.peer(), {"SHA256:hostkey"}, {"reachable": False, "locked": True})
+        result = node_enroll.enroll("mac-dev", config=self.config, observe=observe, check_only=True)
+        self.assertEqual(result["blocked"], "verification-failed")
+        self.assertIn("collector reachable from hub", result["problems"])
+        for words in ("firewall", "ufw", "NixOS", "prepare_node.py check", str(self.config.collector_port)):
+            self.assertIn(words, result["hint"])
+        result = self.enroll(lambda prompt: "mac-dev", self.observe(pending, service_reader_sha256="0" * 64))
+        self.assertNotIn("hint", result)  # only for the collector check
+
     def test_approval_registers_verified_identity_and_spends_nonce(self):
         pending = self.make_bundle()
         result = self.enroll(lambda prompt: "mac-dev", self.observe(pending))
@@ -349,6 +360,87 @@ class PrepareNodeTests(EnrollTestBase):
         self.assertIn("ARMv6", problems[2])
         with patch.object(prepare_node, "is_macos", return_value=True):
             self.assertEqual(prepare_node.host_problems(), [])
+
+    ZONES = {"public": ("default", "ssh dhcpv6-client", ""), "trusted": ("ACCEPT", "", ""),
+             "FedoraWorkstation": ("default", "dhcpv6-client ssh samba-client", "1025-65535/udp 1025-65535/tcp"),
+             "udp-only": ("default", "", "1025-65535/udp 61208/udp"), "exact": ("%%REJECT%%", "", "22/tcp 61208/tcp")}
+
+    def firewall(self, active=(), zone="public", ufw=None, nixos=False, default="public", info_fails=False):
+        """firewall_warning with ``active`` systemd units, firewalld's zone for tailscale0 (None: in no zone, so the
+        ``default`` zone), ufw.conf text and /etc/NIXOS. ``info_fails``: a user firewalld will not answer."""
+        calls = []
+
+        def run(argv, timeout=None):
+            calls.append(argv)
+            if argv[:2] == ["systemctl", "is-active"]:
+                return subprocess.CompletedProcess(argv, 0 if argv[-1] in active else 3, "", "")
+            if argv == ["firewall-cmd", "--get-zone-of-interface=tailscale0"]:
+                return subprocess.CompletedProcess(argv, 0, zone + "\n", "") if zone else \
+                    subprocess.CompletedProcess(argv, 2, "no zone\n", "")
+            if argv == ["firewall-cmd", "--get-default-zone"]:
+                return subprocess.CompletedProcess(argv, 0, default + "\n", "")
+            if argv[0] == "firewall-cmd" and argv[-1] == "--info-zone":
+                if info_fails:
+                    return subprocess.CompletedProcess(argv, 11, "", "Authorization failed.")
+                name = argv[1].split("=", 1)[1]
+                target, services, ports = self.ZONES[name]
+                text = (f"{name} (active)\n  target: {target}\n  icmp-block-inversion: no\n  interfaces: tailscale0\n"
+                        f"  sources: \n  services: {services}\n  ports: {ports}\n  protocols: \n  forward: yes\n")
+                return subprocess.CompletedProcess(argv, 0, text, "")
+            return subprocess.CompletedProcess(argv, 127, "", "not found")
+        ufw_config = self.root / "ufw.conf"
+        if ufw is not None:
+            ufw_config.write_text(ufw)
+        mark = self.root / "NIXOS"
+        if nixos:
+            mark.write_text("")
+        with patch.object(prepare_node, "is_macos", return_value=False), patch.object(prepare_node, "run", run), \
+             patch.object(prepare_node, "UFW_CONFIG", ufw_config), patch.object(prepare_node, "NIXOS_MARK", mark):
+            warning = prepare_node.firewall_warning(61208)
+        ufw_config.unlink(missing_ok=True)
+        mark.unlink(missing_ok=True)
+        return warning, calls
+
+    def test_preflight_names_an_active_firewall_and_the_fix(self):
+        warning, calls = self.firewall(active=("firewalld",))
+        self.assertIn("61208/tcp", warning)
+        self.assertIn("firewall-cmd --permanent --zone=trusted --add-interface=tailscale0 && sudo firewall-cmd --reload", warning)
+        self.assertTrue(all(argv[0] in ("systemctl", "firewall-cmd") for argv in calls))  # only status queries
+        self.assertIsNone(self.firewall(active=("firewalld",), zone="trusted")[0])  # tailscale0 already trusted
+        self.assertIn("blocks the hub", self.firewall(active=("firewalld",), zone=None)[0])  # no zone: the default one
+        self.assertIn("blocks the hub", self.firewall(active=("firewalld",), zone="udp-only")[0])
+
+    def test_firewalld_that_already_admits_the_port_gets_no_warning(self):
+        # Fedora Workstation's default zone opens 1025-65535/tcp, so a working node must not be told to trust tailscale0.
+        warning, calls = self.firewall(active=("firewalld",), zone="FedoraWorkstation")
+        self.assertIsNone(warning)
+        self.assertIn(["firewall-cmd", "--zone=FedoraWorkstation", "--info-zone"], calls)
+        self.assertIsNone(self.firewall(active=("firewalld",), zone="exact")[0])  # 61208/tcp listed on its own
+        self.assertIsNone(self.firewall(active=("firewalld",), zone=None, default="FedoraWorkstation")[0])
+        warning = self.firewall(active=("firewalld",), zone="FedoraWorkstation", info_fails=True)[0]
+        self.assertIn("could not tell whether", warning)  # says so plainly instead of claiming a block
+        self.assertNotIn("blocks the hub", warning)
+        self.assertIn("--add-interface=tailscale0", warning)
+        self.assertIn("sudo ufw allow in on tailscale0", self.firewall(ufw="# ufw.conf\nENABLED=yes\nLOGLEVEL=low\n")[0])
+        self.assertIsNone(self.firewall(ufw="ENABLED=no\n")[0])
+        warning = self.firewall(active=("firewall",), nixos=True)[0]
+        self.assertIn('networking.firewall.trustedInterfaces = [ "tailscale0" ]', warning)
+        self.assertIsNone(self.firewall(active=("firewall",))[0])  # a unit named firewall elsewhere is not NixOS's
+        self.assertIsNone(self.firewall()[0])
+        with patch.object(prepare_node, "is_macos", return_value=True):
+            self.assertIsNone(prepare_node.firewall_warning(61208))
+
+    def test_preflight_shows_the_firewall_warning_without_failing(self):
+        enrollment = {"node_id": "mac-dev", "coordinator_pubkey": PUBKEY, "tailnet": {"dns_suffix": TAILNET, "collector_port": 61300}}
+        joined = {"ok": True, "dns_name": f"mac-dev.{TAILNET}", "ipv4": "192.0.2.9", "public_key": NODEKEY}
+        with patch.object(prepare_node, "tailscale_self", return_value=joined), \
+             patch.object(prepare_node, "ssh_host_keys", return_value=[{"type": "ED25519", "fingerprint": "SHA256:x"}]), \
+             patch.object(prepare_node, "host_problems", return_value=[]), \
+             patch.object(prepare_node, "firewall_warning", side_effect=lambda port: f"ufw blocks {port}") as warning:
+            result = prepare_node.check(enrollment)
+        warning.assert_called_once_with(61300)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["firewall"], "ufw blocks 61300")
 
 
 if __name__ == "__main__":

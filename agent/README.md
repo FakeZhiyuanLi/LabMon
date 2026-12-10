@@ -32,6 +32,10 @@ python3 prepare_node.py check      # read-only preflight
 python3 prepare_node.py all        # install, then write the evidence manifest
 ```
 
+If a firewall is on (firewalld, ufw or the NixOS firewall), `check` and
+`all` print a `firewall` line with the command that lets the hub reach the
+collector over Tailscale. Run it, or the hub cannot read the node.
+
 On a headless Linux node, run this so that the collector survives logout:
 
 ```sh

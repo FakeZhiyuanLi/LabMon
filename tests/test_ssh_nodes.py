@@ -1,16 +1,20 @@
 """Nodes the hub reaches over SSH: registry, pinned host keys, the reader, the collector and ssh-add."""
+import ast
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import types
 import unittest
+import unittest.mock
 
 from support import TAILNET, node, registry
 
 import alerts
 from labmon_config import parse_config
 from node_registry import RegistryError, check_tailscale, validate_registry
+import node_enroll
 import node_ssh
 import read_node
 import ssh_collector
@@ -155,15 +159,89 @@ class SshAddTests(unittest.TestCase):
 
     def test_installer_carries_the_readers_and_a_restricted_forced_command(self):
         script = node_ssh.installer_script("install", "ssh-ed25519 AAAAhub labmon-hub@hub")
-        self.assertTrue(script.startswith("PAYLOAD = "))
+        self.assertTrue(script.startswith("SCRIPT = "))
         self.assertIn('restrict,command="', script)
         self.assertIn("read_node.py", script)
         compile(script, "installer", "exec")
 
+    def test_the_installer_checks_the_python_version_first_in_python_3_6_syntax(self):
+        # Rocky and RHEL 8 have Python 3.6: what runs first must parse there and check before anything 3.7+ only.
+        script = node_ssh.installer_script("install", "ssh-ed25519 AAAAhub labmon-hub@hub")
+        ast.parse(script, feature_version=(3, 6))
+        bootstrap = script.split("\n", 1)[1]
+        self.assertNotIn("capture_output", bootstrap)
+        self.assertNotIn("f\"", bootstrap)
+        self.assertLess(bootstrap.index("sys.version_info"), bootstrap.index("exec("))
+
+    def run_script(self, script, home, path=""):
+        """Run an installer script the way ssh does (``python3 -``), with ``home`` as HOME."""
+        result = subprocess.run([sys.executable, "-"], input=script, capture_output=True, text=True,
+                                env={"HOME": str(home), "PATH": path}, timeout=60, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout.strip().splitlines()[-1])
+
+    def test_an_old_python_gets_a_clear_error_naming_its_version(self):
+        script = node_ssh.installer_script("install", "ssh-ed25519 AAAAhub labmon-hub@hub").replace("MINIMUM = (3, 9)", "MINIMUM = (3, 99)")
+        with tempfile.TemporaryDirectory() as home:
+            found = self.run_script(script, home, path=home)
+            self.assertEqual(labmon_files(home), [])  # nothing installed
+        self.assertFalse(found["ok"])
+        self.assertIn(f"Python {sys.version.split()[0]} is too old", found["error"])
+        self.assertIn("dnf install python3.12", found["error"])
+
+    def test_an_old_python_hands_the_installer_to_a_newer_python3_x(self):
+        too_new = "MINIMUM = (%d, %d)" % (sys.version_info[0], sys.version_info[1] + 1)
+        script = node_ssh.installer_script("check", "").replace("MINIMUM = (3, 9)", too_new)
+        with tempfile.TemporaryDirectory() as home:
+            bin_dir = Path(home) / "bin"
+            bin_dir.mkdir()
+            newer = bin_dir / "python3.14"  # stands in for a newer Python: passes the version test, then runs this one
+            newer.write_text(f'#!/bin/sh\nif [ "$1" = "-c" ]; then exit 0; fi\nexec "{sys.executable}" "$@"\n')
+            newer.chmod(0o755)
+            found = self.run_script(script, home, path=str(bin_dir))
+        self.assertTrue(found["ok"])
+        self.assertEqual(found["python"], sys.version.split()[0])
+
+    def test_check_reads_the_machine_and_changes_nothing(self):
+        with tempfile.TemporaryDirectory() as home:
+            keys = Path(home) / ".ssh/authorized_keys"
+            keys.parent.mkdir()
+            keys.write_text("ssh-ed25519 AAAAother me@laptop\nrestrict ssh-ed25519 AAAAhub labmon-hub@hub\n")
+            before = keys.read_text()
+            found = self.run_script(node_ssh.installer_script("check", "ssh-ed25519 AAAAhub labmon-hub@hub"), home, path="/usr/bin:/bin")
+            self.assertEqual(labmon_files(home), [str(keys)])
+            self.assertEqual(keys.read_text(), before)
+        self.assertTrue(found["ok"])
+        self.assertEqual((found["servicesExists"], found["readersInstalled"], found["hubKeyPresent"]), (False, False, True))
+        self.assertEqual(found["python"], sys.version.split()[0])
+
+    def test_operator_ssh_blames_ssh_only_when_ssh_failed(self):
+        def failing(code, stderr):
+            return lambda argv, **kw: completed(code, b"", stderr.encode())
+        cases = [
+            (255, "admin@nas.lan: Permission denied (publickey).", "without a password prompt"),
+            (255, "ssh: connect to host nas.lan port 22: Connection refused", "Connection refused"),
+            (255, "Host key verification failed.", "known_hosts"),
+            (127, "bash: python3: command not found", "has no python3"),
+            (1, "Traceback (most recent call last):\n  File ...\nAttributeError: 'PosixPath' object has no attribute 'x'",
+             "AttributeError: 'PosixPath' object has no attribute 'x'"),
+            # the installer could not write a root-owned authorized_keys: not an SSH login problem
+            (1, "Traceback (most recent call last):\n  File ...\n"
+                "PermissionError: [Errno 13] Permission denied: '/home/a/.ssh/authorized_keys'",
+             "The installer failed on admin@nas.lan (exit 1): PermissionError: [Errno 13] Permission denied"),
+        ]
+        for code, stderr, expected in cases:
+            with self.subTest(code=code, expected=expected):
+                with self.assertRaises(node_ssh.SshAddError) as caught:
+                    node_ssh.operator_ssh("admin@nas.lan", 22, "print(1)", failing(code, stderr))
+                self.assertIn(expected, str(caught.exception))
+                if code not in (255,):
+                    self.assertNotIn("password prompt", str(caught.exception))
+
     def test_ssh_add_registers_only_after_approval(self):
         with tempfile.TemporaryDirectory() as temp:
             config = types.SimpleNamespace(registry=Path(temp) / "nodes.json", ssh_key=Path(temp) / "key", hub_node="hub", state_dir=Path(temp))
-            written = []
+            written, seen_payloads = [], []
 
             def runner(argv, **kw):
                 if argv[:2] == ["ssh-keygen", "-F"]:
@@ -175,6 +253,7 @@ class SshAddTests(unittest.TestCase):
                     Path(argv[-1] + ".pub").write_text("ssh-ed25519 AAAAhub labmon-hub@hub\n")
                     return types.SimpleNamespace(returncode=0, stderr="")
                 self.assertIn("StrictHostKeyChecking=yes", argv)  # the operator's own SSH, host verified
+                seen_payloads.append(payload_of(kw["input"]))
                 result = {"ok": True, "python": "3.12", "system": "Linux", "hostname": "nas", "servicesFile": "s.json",
                           "servicesCreated": True, "services": 2, "environmentSources": ["docker"]}
                 return completed(stdout=json.dumps(result).encode())
@@ -197,9 +276,97 @@ class SshAddTests(unittest.TestCase):
             added = node_ssh.ssh_add("nas", config=config, target="admin@nas.lan", role="Storage", confirm=lambda n, t: True,
                                      runner=runner, reader_factory=FakeReader, registry_ops=ops)
         self.assertTrue(added["ok"])
+        self.assertEqual(json.loads(__import__("base64").b64decode(seen_payloads[-1]))["action"], "install")
         entry = written[0]["nodes"][0]
         self.assertEqual((entry["transport"], entry["ssh_target"], entry["ssh_host_key"]), ("ssh", "admin@nas.lan", HOST_KEY))
         validate_registry(written[0])
+
+    def test_check_only_reads_the_machine_and_writes_nothing(self):
+        with tempfile.TemporaryDirectory() as temp:
+            config = types.SimpleNamespace(registry=Path(temp) / "nodes.json", ssh_key=Path(temp) / "key", hub_node="hub", state_dir=Path(temp))
+            actions = []
+
+            def runner(argv, **kw):
+                if argv[:2] == ["ssh-keygen", "-F"]:
+                    return types.SimpleNamespace(returncode=0, stdout=f"nas.lan {HOST_KEY}\n")
+                if argv[:2] == ["ssh-keygen", "-lf"]:
+                    return types.SimpleNamespace(returncode=0, stdout="256 SHA256:abc nas (ED25519)\n")
+                if argv[0] == "ssh-keygen":
+                    raise AssertionError("--check must not create the hub key")
+                payload = json.loads(__import__("base64").b64decode(payload_of(kw["input"])))
+                actions.append(payload["action"])
+                self.assertEqual(payload["files"], {})  # nothing to install
+                found = {"ok": True, "python": "3.12.4", "system": "Linux 6.1 x86_64", "hostname": "nas", "servicesFile": "/home/a/s.json",
+                         "servicesExists": False, "services": 0, "environmentSources": ["docker"], "readersInstalled": False,
+                         "hubKeyPresent": False}
+                return completed(stdout=json.dumps(found).encode())
+
+            class NoReader:
+                def __init__(self, *args):
+                    raise AssertionError("--check reads nothing through the hub's key")
+
+            def write(path, doc):
+                raise AssertionError("--check must not write the registry")
+            ops = (lambda path: {"schema": 1, "nodes": []}, lambda reg, entry: reg, write)
+            result = node_ssh.ssh_add("nas", config=config, target="admin@nas.lan", role="Storage and backups", port=2222,
+                                      confirm=lambda n, t: self.fail("must not ask"), runner=runner, reader_factory=NoReader,
+                                      registry_ops=ops, check_only=True)
+            self.assertEqual(sorted(p.name for p in Path(temp).iterdir()), [])
+        self.assertEqual(actions, ["check"])
+        self.assertTrue(result["ok"] and result["checked"])
+        self.assertEqual(result["hostKey"], "SHA256:abc")
+        text = "\n".join(result["summary"])
+        for words in ("Would add SSH node nas", "SHA256:abc", "port 2222", "Python 3.12.4", "docker", "(created first)", "Nothing has been changed"):
+            self.assertIn(words, text)
+        self.assertIn("ssh-add nas --target admin@nas.lan --role 'Storage and backups' --port 2222 --yes", result["next"])
+        self.assertNotIn("--config", result["next"])
+
+    def test_check_keeps_the_config_in_the_next_command_and_writes_no_receipt(self):
+        with tempfile.TemporaryDirectory() as temp:
+            state = Path(temp) / "state"
+            config = types.SimpleNamespace(registry=Path(temp) / "nodes.json", ssh_key=Path(temp) / "key", hub_node="hub",
+                                           state_dir=state)
+            seen = {}
+
+            def fake_ssh_add(node_id, **kw):
+                seen.update(kw)
+                return {"ok": True, "node": node_id, "checked": True, "summary": [],
+                        "next": node_ssh.add_command(node_id, kw["target"], kw["port"], kw["role"], kw["name"], kw["config_file"])}
+            with unittest.mock.patch.object(node_enroll, "load_config", return_value=config), \
+                 unittest.mock.patch.object(node_ssh, "ssh_add", fake_ssh_add), \
+                 unittest.mock.patch("builtins.print"):
+                code = node_enroll.main(["--config", "/srv/my labmon.json", "ssh-add", "nas", "--target", "admin@nas.lan",
+                                         "--role", "r", "--check"])
+            self.assertTrue(seen["check_only"])
+            self.assertFalse(state.exists() and any(state.rglob("*")))  # no receipt, nothing written
+        self.assertEqual(code, 0)
+        self.assertIn("node_enroll.py --config '/srv/my labmon.json' ssh-add nas", fake_ssh_add("nas", **seen)["next"])
+
+    def test_check_shows_the_node_error_and_the_command_line_has_the_flag(self):
+        with tempfile.TemporaryDirectory() as temp:
+            config = types.SimpleNamespace(registry=Path(temp) / "nodes.json", ssh_key=Path(temp) / "key", hub_node="hub", state_dir=Path(temp))
+
+            def runner(argv, **kw):
+                if argv[:2] == ["ssh-keygen", "-F"]:
+                    return types.SimpleNamespace(returncode=0, stdout=f"nas.lan {HOST_KEY}\n")
+                return completed(stdout=json.dumps({"ok": False, "error": "Python 3.6.8 is too old"}).encode())
+            ops = (lambda path: {"schema": 1, "nodes": []}, None, None)
+            with self.assertRaises(node_ssh.SshAddError) as caught:
+                node_ssh.ssh_add("nas", config=config, target="admin@nas.lan", role="r", runner=runner, registry_ops=ops, check_only=True)
+        self.assertIn("3.6.8 is too old", str(caught.exception))
+        args = node_enroll.parser().parse_args(["ssh-add", "nas", "--target", "admin@nas.lan", "--role", "r", "--check"])
+        self.assertTrue(args.check)
+
+
+def labmon_files(home):
+    """What an installer could have written under ``home`` (macOS's own Python may add ~/Library caches)."""
+    return sorted(str(p) for folder in (".config", ".local", ".ssh") for p in (Path(home) / folder).rglob("*") if p.is_file())
+
+
+def payload_of(script_bytes):
+    """The base64 payload inside an installer script sent to the node."""
+    script = ast.literal_eval(script_bytes.decode().split("\n", 1)[0].split(" = ", 1)[1])
+    return ast.literal_eval(script.split("\n", 1)[0].split(" = ", 1)[1])
 
 
 if __name__ == "__main__":
