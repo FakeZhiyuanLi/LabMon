@@ -102,7 +102,9 @@ each. You need answers to these before installing:
   The owner must have connected to it once themselves, so its host key is in
   `~/.ssh/known_hosts`; LabMon never trusts a host key it has not seen. If
   the verdict is `incompatible`, tell the owner why (for example no Python
-  3.9+, or not Linux or macOS).
+  3.9+, or not Linux or macOS). An older `python3` (3.6 on Rocky and RHEL 8)
+  is enough when a `python3.9` to `python3.14` is installed next to it:
+  ssh-check then names the one `ssh-add` will use.
 - **Alerts:** ntfy, a webhook, Telegram, or none for now.
 - **Other people:** who else may view or change the dashboard. By default
   only the owner's Tailscale login can change things.
@@ -355,6 +357,7 @@ Tell the owner, briefly:
 | `enroll --check`: collector unreachable, but it runs on the node | A host firewall on the node may block the collector port (61208). NixOS and firewalld (Fedora, RHEL, Rocky) have one on by default, and ufw may be on. The owner allows the port on the Tailscale interface (it needs root); the guide's "Add nodes" page has the command for each firewall. |
 | A node shows `offline` | Is the machine on and on the tailnet? Is its collector running? On Linux, is lingering on? |
 | `ssh-check`: no python3 | Python 3.9+ must be installed there first, or the machine cannot be a node. |
+| `ssh-check`: Python too old | The owner installs a `python3.9` to `python3.14` there (for example `sudo dnf install python3.12` on Rocky or RHEL 8). The old `python3` can stay: `ssh-add` finds the newer one by name. Run ssh-check again. |
 | `bundle`: no SSH public key | Create a key pair on the hub with `ssh-keygen -t ed25519` (step 5). |
 | `ssh-check`: "answered, but not with the probe's result" | The key used there is restricted to a fixed command (for example after enrolling that machine as a Tailscale node). Use another account or key. |
 | Port 8187 is taken | Set another `port` in the config before starting the hub. |

@@ -72,7 +72,9 @@ The rest of the problems that testing marked for fixing before release.
   confirm first.
 - **`ssh-add` on an old Python** (such as Python 3.6 on RHEL or Rocky 8)
   hands over to a newer `python3.x` when one is installed, or says which
-  version it found and how to install a newer one. It suggests checking SSH
+  version it found and how to install a newer one. `labmon setup ssh-check`
+  looks for the same `python3.x`, so it no longer calls such a machine
+  incompatible. It suggests checking SSH
   keys only when SSH itself failed.
 - **Host firewalls.** `prepare_node.py` warns when firewalld, ufw or the NixOS
   firewall would block the collector port, with the command that opens only

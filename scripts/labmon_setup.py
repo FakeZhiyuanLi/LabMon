@@ -295,17 +295,40 @@ def check(status=None, run_checks=True):
 
 # ---- a machine over SSH ----------------------------------------------------------------------------
 
+# Runs with the machine's python3, which may be as old as 3.6 (Rocky and RHEL 8), so it uses nothing newer. When
+# that python3 is older than 3.9 it looks for a python3.9 to python3.14 the same way ssh-add's BOOTSTRAP does
+# (scripts/node_ssh.py), and reports the one ssh-add would use.
 PROBE = r'''
-import json, os, platform, shutil, sys
+import json, os, platform, shutil, subprocess, sys
+MINIMUM = (3, 9)
 info = {"system": platform.system(), "release": platform.release(), "machine": platform.machine(),
         "python": platform.python_version(), "proc": os.path.exists("/proc/stat"), "user": os.environ.get("USER") or "",
         "busybox": os.path.realpath(shutil.which("sh") or "/bin/sh").endswith("busybox"),
         "init": "systemd" if os.path.isdir("/run/systemd/system") else "openrc" if shutil.which("rc-service") else
                 "runit" if shutil.which("sv") else "launchd" if platform.system() == "Darwin" else "unknown",
         "containers": [t for t in ("docker", "podman", "incus") if shutil.which(t)],
-        "free": shutil.disk_usage(os.path.expanduser("~")).free}
+        "free": shutil.disk_usage(os.path.expanduser("~")).free, "newerPython": None}
+if sys.version_info[:2] < MINIMUM:
+    search = os.pathsep.join([os.environ.get("PATH", ""), os.path.expanduser("~/.local/bin"), "/usr/local/bin", "/opt/homebrew/bin"])
+    for name in ("python3.14", "python3.13", "python3.12", "python3.11", "python3.10", "python3.9"):
+        found = shutil.which(name, path=search)
+        if not found:
+            continue
+        try:
+            version = subprocess.check_output([found, "-c", "import platform; print(platform.python_version())"],
+                                              stderr=subprocess.DEVNULL, universal_newlines=True, timeout=10).strip()
+            if tuple(int(x) for x in version.split(".")[:2]) >= MINIMUM:
+                info["newerPython"] = {"name": name, "path": found, "version": version}
+                break
+        except (OSError, ValueError, subprocess.SubprocessError):
+            continue
 print(json.dumps(info))
 '''
+
+
+def python_version(text):
+    """(major, minor) from a version string such as "3.6.8"; (0,) when there is none."""
+    return tuple(int(x) for x in re.findall(r"\d+", text or "0")[:2]) or (0,)
 
 
 def evaluate_remote(info):
@@ -317,9 +340,14 @@ def evaluate_remote(info):
         report.add("system", "blocker", "This Linux has no /proc, which the reader needs.")
     else:
         report.add("system", "ok", f"{'macOS' if system == 'Darwin' else 'Linux'} {info.get('release')} ({info.get('machine')}).")
-    version = tuple(int(x) for x in re.findall(r"\d+", info.get("python") or "0")[:2]) or (0,)
-    if version < MIN_PYTHON:
-        report.add("python", "blocker", f"Python {info.get('python')} is too old; the reader needs 3.9+.", "Install python3 3.9 or newer there.")
+    newer = info.get("newerPython") or {}
+    if python_version(info.get("python")) < MIN_PYTHON and python_version(newer.get("version")) >= MIN_PYTHON:
+        report.add("python", "info", f"python3 there is {info.get('python')}, too old for the reader, but {newer.get('name')} "
+                                     f"({newer.get('version')}) is installed: ssh-add will use it.")
+    elif python_version(info.get("python")) < MIN_PYTHON:
+        report.add("python", "blocker", f"Python {info.get('python')} is too old; the reader needs 3.9+.",
+                   "Install a python3.9 to python3.14 there (for example: sudo dnf install python3.12, or sudo apt install "
+                   "python3.11). It can sit next to the old python3: ssh-add finds it by name. Then run ssh-check again.")
     else:
         report.add("python", "ok", f"Python {info.get('python')}.")
     if info.get("busybox"):

@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -149,6 +150,41 @@ class SshCheckTests(unittest.TestCase):
         self.assertEqual(labmon_setup.ssh_check("u@old", runner=self.runner(0, json.dumps(old)))["verdict"], "incompatible")
         bsd = {"system": "FreeBSD", "python": "3.11.0", "proc": False}
         self.assertEqual(labmon_setup.ssh_check("u@bsd", runner=self.runner(0, json.dumps(bsd)))["verdict"], "incompatible")
+
+
+    def test_old_python3_with_a_newer_python3_x_is_compatible(self):
+        # Rocky and RHEL 8: python3 is 3.6, and `dnf install python3.12` adds python3.12 next to it. ssh-add uses that one.
+        old = {"system": "Linux", "release": "4.18", "machine": "x86_64", "python": "3.6.8", "proc": True, "busybox": False,
+               "init": "systemd", "containers": [], "free": 10 ** 10,
+               "newerPython": {"name": "python3.12", "path": "/usr/bin/python3.12", "version": "3.12.1"}}
+        result = labmon_setup.ssh_check("u@rocky", runner=self.runner(0, json.dumps(old)))
+        self.assertEqual(result["verdict"], "compatible")
+        check = next(c for c in result["checks"] if c["id"] == "python")
+        self.assertEqual(check["level"], "info")
+        self.assertIn("ssh-add will use it", check["message"])
+        self.assertIn("python3.12", check["message"])
+        self.assertIn("ssh-add", result["next"])
+        old["newerPython"] = None
+        result = labmon_setup.ssh_check("u@rocky", runner=self.runner(0, json.dumps(old)))
+        self.assertEqual(result["verdict"], "incompatible")
+        check = next(c for c in result["checks"] if c["id"] == "python")
+        self.assertIn("python3.12", check["fix"])  # how to get one, not "install python3", which stays 3.6
+        old["newerPython"] = {"name": "python3.9", "version": "3.8.0"}  # a misnamed older one does not count
+        self.assertEqual(labmon_setup.ssh_check("u@rocky", runner=self.runner(0, json.dumps(old)))["verdict"], "incompatible")
+
+    def test_probe_finds_a_newer_python3_x_like_ssh_add_does(self):
+        with tempfile.TemporaryDirectory() as folder:
+            stub = Path(folder) / "python3.14"
+            stub.write_text("#!/bin/sh\necho 3.14.0\n")
+            stub.chmod(0o755)
+            probe = labmon_setup.PROBE.replace("if sys.version_info[:2] < MINIMUM:", "if True:")  # act as an old python3
+            self.assertNotEqual(probe, labmon_setup.PROBE)
+            env = dict(os.environ, PATH=folder)
+            out = subprocess.run([sys.executable, "-"], input=probe, capture_output=True, text=True, env=env, check=True).stdout
+            self.assertEqual(json.loads(out)["newerPython"], {"name": "python3.14", "path": str(stub), "version": "3.14.0"})
+            out = subprocess.run([sys.executable, "-"], input=labmon_setup.PROBE, capture_output=True, text=True, env=env,
+                                 check=True).stdout
+            self.assertIsNone(json.loads(out)["newerPython"])  # this python3 is new enough: no search
 
 
 if __name__ == "__main__":
