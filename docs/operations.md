@@ -46,10 +46,12 @@ Each file system has its own alert. When a node has more than one, the alert
 names the mount, for example "Disk /mnt/tank on nas is 97% full". The main
 disk keeps the key `node:<id>:disk` it always had, so an alert that fires
 during an upgrade carries on; the others have the key `node:<id>:disk:<mount>`.
-Nodes set up with an older LabMon report only `/` and one data volume until
-their readers are updated (see
-[Upgrade the readers and Glances on a node](#upgrade-the-readers-and-glances-on-a-node)):
-the new `glances.conf` lets Glances report ZFS, mergerfs and shfs.
+Tailscale (Glances) nodes already report every disk-backed file system, so
+their data disks show, with their own alerts, as soon as the hub is upgraded.
+ZFS pools and mergerfs and Unraid (shfs) shares need the new `glances.conf`,
+which an update bundle installs. SSH nodes set up with an older LabMon report
+only `/` and one data volume until their readers are replaced. For both, see
+[Upgrade the readers and Glances on a node](#upgrade-the-readers-and-glances-on-a-node).
 
 Firing and resolved alerts appear in the activity feed, in `labmon alerts
 list`, in the `alert-list` widget and in the `alerts_list` MCP tool. To be

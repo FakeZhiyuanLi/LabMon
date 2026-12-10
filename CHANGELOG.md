@@ -53,8 +53,13 @@ The rest of the problems that testing marked for fixing before release.
   macOS system volumes are left out, and an Incus or LXD storage pool is kept.
   On SSH nodes, ZFS use comes from `zfs list`, which counts snapshots. The main
   disk keeps its alert, so an alert that is firing does not resolve and fire
-  again on upgrade. Glances nodes need `prepare_node.py install` again, and
-  SSH nodes `ssh-add` again, to send more than `/` and one data disk.
+  again on upgrade. Tailscale (Glances) nodes already send every data disk,
+  so those show, and can alert, as soon as the hub is upgraded; ZFS pools and
+  mergerfs and Unraid shares show after an update bundle
+  (`node_enroll.py update-bundle <id>`, then `prepare_node.py update` on the
+  node). SSH nodes send only `/` and one data volume until their readers are
+  replaced: `ssh-remove`, remove the registry record, then `ssh-add` again.
+  See "Upgrade the readers and Glances on a node" in `docs/operations.md`.
 - **A crash-looping systemd service is failed, not running**, with the number
   of restarts, the same as containers already were.
 - **A message that could not be sent is tried again**, up to 5 times over 10
