@@ -61,17 +61,24 @@ The rest of the problems that testing marked for fixing before release.
   replaced: `ssh-remove`, remove the registry record, then `ssh-add` again.
   See "Upgrade the readers and Glances on a node" in `docs/operations.md`.
 - **A crash-looping systemd service is failed, not running**, with the number
-  of restarts, the same as containers already were.
-- **A message that could not be sent is tried again**, up to 5 times over 10
-  minutes, for each target. When an alert resolves before its message got
-  through, the resolve message says so. Health shows messages still waiting.
-  Rejected requests (HTTP 4xx, such as a wrong token) are logged with their
-  status.
+  of restarts, the same as containers already were. The node's service reader
+  (`read_services.py`) decides this, so a node shows it only after its readers
+  are updated: an update bundle for a Tailscale node, `ssh-remove` and
+  `ssh-add` again for an SSH node. See "Upgrade the readers and Glances on a
+  node" in `docs/operations.md`.
+- **A message that could not be sent is tried again**, for each target: after
+  the first try fails, up to 4 more tries, waiting 30 seconds, 1.5, 3 and 5
+  minutes after each failed try (10 minutes in all), then it is given up. A
+  target that answers with HTTP 4xx (such as a wrong token or chat ID) is not
+  tried again, except 408 and 429, which are; no answer, 5xx and other
+  statuses are. Every failure is logged, with the HTTP status when there was
+  one. When an alert resolves before its message got through, the resolve
+  message says so. Health shows messages still waiting.
 - **No health check is ignored without saying so.** A layout may have up to
   100 different check URLs, and one with more is refused with an error that
   says how many to remove (before, checks past the 50th were never run and
-  showed "Waiting for the first check" forever). The catalog allows 30 health
-  URLs (`too_many_checks`). A check the hub cannot run shows as "Not checked".
+  showed "Waiting for the first check" forever). The catalog allows 30
+  distinct health URLs (`too_many_checks`); cards that share a URL count once. A check the hub cannot run shows as "Not checked".
 - **`ssh-add --check`** shows what would be installed and registered, with
   the host-key fingerprint, and changes nothing, so you (or your agent) can
   confirm first.

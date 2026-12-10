@@ -27,6 +27,13 @@ How throttling is detected: throttle events on Intel, the speed limit on
 macOS, and on CPUs without a counter (AMD) a CPU that is hot, busy and well
 below its top clock.
 
+A systemd service that keeps crashing and being restarted (it waits in
+`auto-restart` between tries) counts as failed, with its restart count, and
+raises `service_failed`. The node's service reader (`read_services.py`)
+decides this, so on a node set up with an older LabMon it shows only after
+the node's readers are updated; see
+[Upgrade the readers and Glances on a node](#upgrade-the-readers-and-glances-on-a-node).
+
 Which disks are watched: every file system that holds data, such as ext4,
 XFS, btrfs, ZFS, APFS, and the mergerfs and Unraid (shfs) pools. An Incus or
 LXD storage pool (for example `/var/lib/incus/storage-pools/default`) is
@@ -41,6 +48,8 @@ pool as one disk at its shortest mount point. On nodes read over SSH, the use
 comes from `zfs list` and includes snapshots, unmounted datasets and volumes.
 On Glances nodes it is the mounted datasets' data plus the pool's free space:
 the free space is exact, but the use reads low when snapshots are large.
+The hub keeps at most 32 file systems per node: the main disk and the 31
+fullest of the others.
 
 Each file system has its own alert. When a node has more than one, the alert
 names the mount, for example "Disk /mnt/tank on nas is 97% full". The main
@@ -96,13 +105,15 @@ above 0, a firing alert is sent again at that interval. When four or more
 alerts happen at once (a switch fails, the hub's uplink comes back), they go
 out as one message that lists them, and webhooks get every event in its
 `events` field. An alert that fired and cleared before its message went out is
-not sent at all. If a target cannot be reached (the network is often down
-just when an alert fires), its messages are tried again after 30 seconds,
-1.5, 3 and 5 minutes, together with any newer alerts, and then given up; the
-**Health** tab shows how many are waiting. A target that rejects the message
-(HTTP 4xx, such as a wrong token or chat ID) is not tried again. Waiting
-messages are kept in memory only, so a hub restart drops them. If the alert
-resolves before its message got through, that target gets only the resolve,
+not sent at all. If a target does not take a message (the network is often
+down just when an alert fires), it gets up to 4 more tries after the first,
+waiting 30 seconds, 1.5, 3 and 5 minutes after each failed try (10 minutes in
+all), together with any newer alerts, and then it is given up; the **Health**
+tab shows how many are waiting. A target that answers with HTTP 4xx (such as a
+wrong token or chat ID) is not tried again, except 408 and 429, which are; no
+answer, 5xx and other statuses are. Every failure is logged, with the HTTP
+status when there was one. Waiting messages are kept in memory only, so a hub
+restart drops them. If the alert resolves before its message got through, that target gets only the resolve,
 which says the alert could not be sent. After the hub was asleep, paused or restarted, alerts wait
 their full hold time again before they fire. LabMon has no
 acknowledge, snooze or maintenance-window button. To stop an alert:
@@ -201,8 +212,9 @@ No HTTP role can approve, so an agent connected over the tailnet or a chat
 app cannot list its own card. An agent that runs `labmon` on the hub (for
 example through `ssh hub labmon mcp`) acts as you and can approve; tell it
 not to. Cards with a
-`health` URL are checked after each poll. At most 30 cards can have one: a
-card with a 31st distinct URL is refused when it is proposed or approved.
+`health` URL are checked after each poll. The catalog holds at most 30
+distinct health URLs (cards that share a URL count once): a card that would
+add a 31st is refused when it is proposed or approved.
 A down check raises the usual `check_down_minutes` alert. Cards are readable by anyone
 with the read role; the hub refuses text that looks like a credential.
 Approved and retired cards are in `labmon export` and in backups.
@@ -417,7 +429,7 @@ need the data (take a backup first).
 | "SSH host key changed" | The node presented a different host key than the registry records, and the hub stopped reading it. If you reinstalled the machine or rotated its keys, check the new fingerprint on the machine itself, then set `ssh_host_key` in the registry to the new key (`ssh-keyscan -t ed25519 host`, compared with the fingerprint). Otherwise treat it as an attack. |
 | A node's services say "Unknown" | The service list is older than 90 seconds. Run `python3 ~/.local/share/labmon-agent/read_services.py` on the node to see the reader's output. |
 | A health check says "Not allowed" | The host is neither a registered node nor in `check_hosts` in the hub config. |
-| A health check says "Not checked" | The layout and the catalog together hold more checks than the hub runs (130), which only an older version could save. The hub runs the layout's checks first and the catalog's last, so the checks it skips are usually catalog cards. Remove health URLs from catalog cards (or retire cards) until 30 or fewer remain, and trim the layout to 100 or fewer distinct check URLs. The hub log says how many checks it skipped. |
+| A health check says "Not checked" | The layout and the catalog together hold more checks than the hub runs (130), which only an older version could save. The hub runs the layout's checks first and the catalog's last, so the checks it skips are usually catalog cards. Remove health URLs from catalog cards (or retire cards) until 30 or fewer distinct URLs remain, and trim the layout to 100 or fewer distinct check URLs. The hub log says how many checks it skipped. |
 | No alerts arrive | `labmon alerts test` reports each target's result. Check that Settings → Health shows a target and the last delivery, that alerts are not turned off, and that the rule is on. Rules wait before they fire (for example 5 minutes for a node that stops reporting). |
 | "Open to your tailnet" (or "your network") in the header | The hub has no access policy, so everyone who can reach it can edit projects and tasks; settings can be changed only on the hub itself. See [the security model](../README.md#security-model). |
 | "Lowering history ... cannot be brought back" when saving settings | A shorter `history_days` deletes the older hourly averages at the next poll. Confirm only if you mean it. |

@@ -97,7 +97,14 @@ older version of LabMon can hold more checks than these limits allow. The hub
 then runs the first 130, layout checks first and catalog cards last, and shows
 the rest as **Not checked**, with the reason (the hub log also says how many).
 To fix it, remove health URLs from catalog cards (or retire cards) until 30 or
-fewer remain, and trim the layout to 100 or fewer distinct check URLs.
+fewer distinct URLs remain, and trim the layout to 100 or fewer distinct check
+URLs.
+
+One limit applies to what a node sends, so there is nothing to refuse: the hub
+keeps at most **32 file systems per node**, the main disk and then the 31
+fullest of the others (by whole percent, then by mount point). A node with
+more shows, and alerts on, only those 32, so the ones left out are the
+emptiest.
 
 ## How long data is kept
 
