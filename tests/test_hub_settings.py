@@ -111,6 +111,11 @@ class SettingsServiceTests(unittest.TestCase):
         self.app.alerts.notifier.last_delivery = {"at": self.service.clock(), "ok": False, "error": "ntfy: OSError", "retrying": 2}
         failed = [c for c in self.service.health()["checks"] if c["title"] == "The last notification failed"]
         self.assertEqual(failed[0]["detail"], "ntfy: OSError · 2 alerts waiting to be sent again")
+        # Another target's retry got through, but this one's are still waiting.
+        self.app.alerts.notifier.last_delivery = {"at": self.service.clock(), "ok": True, "error": "", "retrying": 1}
+        on = [c for c in self.service.health()["checks"] if c["title"] == "Alerts on"]
+        self.assertEqual(on[0]["level"], "warn")
+        self.assertTrue(on[0]["detail"].endswith(" · 1 alert waiting to be sent again"))
 
     def test_test_notifications_are_rate_limited(self):
         sent = []

@@ -89,6 +89,7 @@ class CollectTests(unittest.TestCase):
         self.assertEqual(docker_state({"State": {"Status": "exited", "ExitCode": 3}}), ("failed", "exited 3"))
         self.assertEqual(docker_state({"State": {"Status": "restarting"}}), ("failed", "restarting"))
         self.assertEqual(docker_state({"State": {"Status": "restarting"}, "RestartCount": 17}), ("failed", "restarting (crash loop, 17 restarts)"))
+        self.assertEqual(docker_state({"State": {"Status": "restarting"}, "RestartCount": 1}), ("failed", "restarting (crash loop, 1 restart)"))
         self.assertEqual(docker_state({"State": {"Status": "paused"}}), ("inactive", "paused"))
 
     def test_a_crash_looping_unit_is_failed_not_running(self):

@@ -309,6 +309,19 @@ def _held(key, held):
 
 # ---- notifications -----------------------------------------------------------
 
+class SendRejected(OSError):
+    """The target answered with an HTTP error status."""
+
+    def __init__(self, status):
+        super().__init__(f"HTTP {status}")
+        self.status = status
+
+    @property
+    def permanent(self):
+        """A 4xx other than 408 and 429 (a wrong token, chat ID or URL) fails the same way on another try."""
+        return 400 <= self.status < 500 and self.status not in (408, 429)
+
+
 def _post(url, body, headers):
     """One POST with a timeout; redirects are not followed."""
     parsed = urlsplit(url)
@@ -319,7 +332,7 @@ def _post(url, body, headers):
         connection.request("POST", path, body, {"User-Agent": "LabMon", **headers})
         status = connection.getresponse().status
         if not 200 <= status < 300:
-            raise OSError(f"HTTP {status}")
+            raise SendRejected(status)
     finally:
         connection.close()
 
@@ -367,9 +380,10 @@ class Notifier:
     are down that are back.
 
     A target that fails (the network is often down just when an alert fires) gets the same events again after
-    RETRY_SECONDS, merged with anything newer for it in the same way. If an alert resolves while its firing message
-    is still waiting, or after it was given up on, that target gets only the resolve, which says the alert was not
-    sent."""
+    RETRY_SECONDS, merged with anything newer for it in the same way, unless it answered with an error that another
+    try would not fix (a wrong token). If an alert resolves while its firing message is still waiting, or after it
+    was given up on, that target gets only the resolve, which says the alert was not sent. Waiting messages are kept
+    in memory only: a hub restart drops them."""
 
     def __init__(self, targets, sender=send, batch_seconds=BATCH_SECONDS):
         self.targets, self.sender, self.batch_seconds = tuple(targets), sender, batch_seconds
@@ -440,15 +454,16 @@ class Notifier:
             merged[event["key"]] = (event, 0, None)
         return list(merged.values())
 
-    def _failed(self, index, event, tries, now, due=None):
+    def _failed(self, index, event, tries, now, due=None, retry=True):
         """Keep an event the target did not take for another try, or give up on it."""
         target, queue = self.targets[index], self.retrying[index]
-        if due is not None:  # it only went along with newer events: its own next try stays as it was
+        if due is not None and retry:  # it only went along with newer events: its own next try stays as it was
             queue[event["key"]] = (event, tries, due)
             return
         tries += 1
-        if tries > len(RETRY_SECONDS):
-            print(f"labmon: gave up on an alert to {target['type']} after {tries} tries", file=sys.stderr, flush=True)
+        if not retry or tries > len(RETRY_SECONDS):
+            print(f"labmon: gave up on an alert to {target['type']} after {tries} tr{'y' if tries == 1 else 'ies'}",
+                  file=sys.stderr, flush=True)
             if event["status"] == "firing" and not event["text"].endswith("(still)"):
                 unsent = self.unsent[index]
                 unsent[event["key"]] = True
@@ -476,11 +491,13 @@ class Notifier:
                 try:
                     self.sender(target, message)
                 except Exception as error:  # never log the URL or token
-                    failed.append(f"{target['type']}: {type(error).__name__}")
-                    print(f"labmon: alert to {target['type']} failed: {type(error).__name__}", file=sys.stderr, flush=True)
+                    reason = str(error) if isinstance(error, SendRejected) else type(error).__name__
+                    retry = not (isinstance(error, SendRejected) and error.permanent)
+                    failed.append(f"{target['type']}: {reason}")
+                    print(f"labmon: alert to {target['type']} failed: {reason}", file=sys.stderr, flush=True)
                     for event in parts:
                         count, due = tries[event["key"]]
-                        self._failed(index, event, count, now, due)
+                        self._failed(index, event, count, now, due, retry)
                 else:
                     for event in parts:
                         self.unsent[index].pop(event["key"], None)  # a later "(still)" did get through

@@ -235,6 +235,60 @@ class AlertTests(unittest.TestCase):
         self.assertEqual(calls, ["firing", "resolved", "resolved"])
         self.assertIsNone(notifier.next_retry())
 
+    def test_a_rejected_message_is_not_tried_again(self):
+        sent, status = [], {"code": 401}
+
+        def rejecting(target, event):
+            if status["code"]:
+                raise alerts.SendRejected(status["code"])
+            sent.append(event)
+        notifier = Notifier([{"type": "telegram", "bot_token": TOKEN, "chat_id": "42"}], sender=rejecting)
+        firing = {"status": "firing", "severity": "problem", "text": "alpha is not reporting", "key": "node:a:down", "at": "now"}
+        with contextlib.redirect_stderr(io.StringIO()) as log:
+            notifier.deliver([firing], now=NOW)  # a wrong chat ID: another try would fail the same way
+        self.assertIsNone(notifier.next_retry())
+        self.assertEqual(notifier.last_delivery["error"], "telegram: HTTP 401")
+        self.assertIn("gave up on an alert to telegram after 1 try", log.getvalue())
+        self.assertNotIn(TOKEN, log.getvalue())
+        status["code"] = 0  # the chat ID was fixed
+        notifier.deliver([{**firing, "status": "resolved"}], now=NOW + 60)
+        self.assertEqual(sent[0]["text"], "alpha is not reporting" + alerts.NOT_SENT)
+        for code in (429, 408, 503):  # rate limited, timed out or down: worth another try
+            status["code"] = code
+            with contextlib.redirect_stderr(io.StringIO()):
+                notifier.deliver([firing], now=NOW + 120)
+            self.assertEqual(notifier.next_retry(), NOW + 120 + alerts.RETRY_SECONDS[0])
+            notifier.retrying[0].clear()
+
+    def test_the_sending_thread_wakes_up_when_a_retry_is_due(self):
+        notifier = Notifier([{"type": "webhook", "url": "https://hooks.example/x"}], sender=lambda t, e: None, batch_seconds=0)
+        firing = {"status": "firing", "severity": "problem", "text": "alpha is not reporting", "key": "node:a:down", "at": "now"}
+        taken = []
+
+        def take_in_thread():
+            thread = threading.Thread(target=lambda: taken.append(notifier.take()), daemon=True)
+            thread.start()
+            thread.join(5)
+            self.assertFalse(thread.is_alive(), "take() did not wake up")
+        notifier.retrying[0][firing["key"]] = (firing, 1, time.time() - 1)  # already due: returns at once
+        take_in_thread()
+        self.assertEqual(taken, [[]])
+        notifier.retrying[0][firing["key"]] = (firing, 1, time.time() + 0.2)  # due soon: waits for it, not for an event
+        started = time.monotonic()
+        take_in_thread()
+        self.assertEqual(taken, [[], []])
+        self.assertGreaterEqual(time.monotonic() - started, 0.15)
+        notifier.retrying[0][firing["key"]] = (firing, 1, time.time() + 3600)  # due much later: a new event wakes it
+        thread = threading.Thread(target=lambda: taken.append(notifier.take()), daemon=True)
+        thread.start()
+        time.sleep(0.1)
+        with notifier.ready:
+            notifier._queue(firing)
+            notifier.ready.notify()
+        thread.join(5)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(taken[-1], [firing])
+
     def test_holds_restart_after_the_hub_was_not_watching(self):
         engine = alerts.AlertEngine(parse_alerts({}), self.store, notifier=Notifier([]))
         rule = {"x": {"severity": "problem", "text": "beta is not reporting", "hold": 300}}

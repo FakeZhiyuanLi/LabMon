@@ -350,7 +350,7 @@ def docker_state(info):
         # Docker restarts a crashing container by its restart policy and waits longer each time, so a crash loop
         # spends most of its time here. The alert's hold time keeps a single restart from paging anyone.
         count = info.get("RestartCount")
-        return "failed", f"restarting (crash loop, {count} restarts)" if isinstance(count, int) and count else "restarting"
+        return "failed", f"restarting (crash loop, {count} restart{'' if count == 1 else 's'})" if isinstance(count, int) and count else "restarting"
     if status == "exited":
         return ("inactive" if state.get("ExitCode") == 0 else "failed"), f"exited {state.get('ExitCode')}"
     if status == "dead":

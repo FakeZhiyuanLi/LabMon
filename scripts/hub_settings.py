@@ -317,8 +317,11 @@ class SettingsService:
             add("problem", "The last notification failed", sent.get("error", "")
                 + (f" · {waiting} alert{'s' if waiting != 1 else ''} waiting to be sent again" if waiting else ""))
         else:
-            add("ok", "Alerts on", f"{len(alerts.targets)} notification target{'s' if len(alerts.targets) != 1 else ''}"
-                + (f" · last sent {_ago(now - sent['at'])}" if sent else ""))
+            # The last send worked, but another target's messages may still wait for their next try.
+            waiting = (sent or {}).get("retrying") or 0
+            add("warn" if waiting else "ok", "Alerts on", f"{len(alerts.targets)} notification target{'s' if len(alerts.targets) != 1 else ''}"
+                + (f" · last sent {_ago(now - sent['at'])}" if sent else "")
+                + (f" · {waiting} alert{'s' if waiting != 1 else ''} waiting to be sent again" if waiting else ""))
         add("ok" if config.access.enabled else "warn", "Access policy" if config.access.enabled else "No access policy",
             f"{len(config.access.users)} login{'s' if len(config.access.users) != 1 else ''}" if config.access.enabled
             else "Anyone on the tailnet can change projects and tasks")

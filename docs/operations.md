@@ -73,9 +73,11 @@ out as one message that lists them, and webhooks get every event in its
 not sent at all. If a target cannot be reached (the network is often down
 just when an alert fires), its messages are tried again after 30 seconds,
 1.5, 3 and 5 minutes, together with any newer alerts, and then given up; the
-**Health** tab shows how many are waiting. If the alert resolves before its
-message got through, that target gets only the resolve, which says the alert
-could not be sent. After the hub was asleep, paused or restarted, alerts wait
+**Health** tab shows how many are waiting. A target that rejects the message
+(HTTP 4xx, such as a wrong token or chat ID) is not tried again. Waiting
+messages are kept in memory only, so a hub restart drops them. If the alert
+resolves before its message got through, that target gets only the resolve,
+which says the alert could not be sent. After the hub was asleep, paused or restarted, alerts wait
 their full hold time again before they fire. LabMon has no
 acknowledge, snooze or maintenance-window button. To stop an alert:
 
