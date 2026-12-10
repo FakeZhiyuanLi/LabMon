@@ -121,6 +121,10 @@ class ToolTests(McpTestBase):
         self.assertEqual(note["note"]["text"], "Ran fine")
         _, deleted = self.call("task_delete", {"task_id": task["task"]["id"]})
         self.assertEqual(deleted["deleted"], task["task"]["id"])
+        _, context = self.call("project_context", {"project": "Backups"})
+        texts = [entry["text"] for entry in context["recentChanges"]]
+        self.assertIn("Created task: Check retention (by claude-code)", texts)
+        self.assertIn("Deleted task: Check retention (by claude-code)", texts)
 
     def test_older_protocol_gets_no_structured_content(self):
         self.initialize("2024-11-05")

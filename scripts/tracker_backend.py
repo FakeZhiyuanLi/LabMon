@@ -481,17 +481,17 @@ class TrackerStore:
             self._activity(db, updated["id"] if kind == "project" else updated["projectId"], kind, "Updated " + kind + ": " + label + _by(author) + changes)
         return updated
 
-    def create_task(self, data):
+    def create_task(self, data, author=None):
         fields = validate_fields(data, "task", True, self.places)
         now = iso(self.clock())
         task = {"id": uuid.uuid4().hex, "projectId": "", "title": "", "description": "", "status": "todo", "priority": "medium", "owner": "", "dueDate": "", "revision": 1, "createdAt": now, "updatedAt": now, **fields}
         with self.connection(True) as db:
             self._read(db, "projects", task["projectId"])
             db.execute("INSERT INTO tasks VALUES (?,?,?)", (task["id"], task["projectId"], json.dumps(task)))
-            self._activity(db, task["projectId"], "task", "Created task: " + task["title"])
+            self._activity(db, task["projectId"], "task", "Created task: " + task["title"] + _by(author))
         return task
 
-    def delete_task(self, ident, revision):
+    def delete_task(self, ident, revision, author=None):
         if type(revision) is not int or revision < 1:
             raise APIError(400, "revision_required", "A positive integer revision is required")
         with self.connection(True) as db:
@@ -499,7 +499,7 @@ class TrackerStore:
             if task["revision"] != revision:
                 raise APIError(409, "revision_conflict", "This task changed on another device. Reload it before deleting.", task)
             db.execute("DELETE FROM tasks WHERE id=?", (ident,))
-            self._activity(db, task["projectId"], "task", "Deleted task: " + task["title"])
+            self._activity(db, task["projectId"], "task", "Deleted task: " + task["title"] + _by(author))
 
     def add_note(self, data, author=None):
         """A note, or a handoff: an end-of-session summary that the next agent on this project reads first."""
@@ -1290,7 +1290,7 @@ class TrackerApp:
             if path == "/api/projects":
                 return 201, {"project": self.store.create_project(body, author=author)}
             if path == "/api/tasks":
-                return 201, {"task": self.store.create_task(body)}
+                return 201, {"task": self.store.create_task(body, author=author)}
             if path == "/api/notes":
                 return 201, {"note": self.store.add_note(body, author=author)}
             if path == "/api/agents/seen":
@@ -1326,6 +1326,6 @@ class TrackerApp:
                 revision = int(query.get("revision", [""])[0])
             except (ValueError, TypeError):
                 raise APIError(400, "revision_required", "Task deletion requires its revision")
-            self.store.delete_task(match[2], revision)
+            self.store.delete_task(match[2], revision, author=author)
             return 200, {"ok": True}
         raise APIError(404, "not_found", "API route not found")

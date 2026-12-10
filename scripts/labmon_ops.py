@@ -187,7 +187,7 @@ def project_update(ctx, project_id, fields):
 
 
 def task_add(ctx, fields):
-    return {"task": ctx.store.create_task(_fields(fields))}
+    return {"task": ctx.store.create_task(_fields(fields), author=ctx.author)}
 
 
 def task_update(ctx, task_id, fields):
@@ -198,7 +198,7 @@ def task_delete(ctx, task_id):
     task = next((t for t in ctx.store.tasks() if t["id"] == task_id), None)
     if task is None:
         raise OpError(f"no task with id {task_id}")
-    ctx.store.delete_task(task_id, task["revision"])
+    ctx.store.delete_task(task_id, task["revision"], author=ctx.author)
     return {"deleted": task_id}
 
 
