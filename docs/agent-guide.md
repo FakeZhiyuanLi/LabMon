@@ -156,10 +156,14 @@ role:
 |---|---|
 | `read` | View the dashboard and use read-only tools. |
 | `propose` | Also propose and discard layouts and catalog cards. |
-| `write` | Also edit projects, tasks and notes (web and MCP). |
+| `write` | Also edit projects, tasks and notes (web and MCP), and change Settings: alerts on or off, alert rules, the poll interval and history retention (lowering retention deletes history, after a confirmation). |
+
+Give `write` only to people you would trust to turn alerts off.
 
 `"*"` means any user on your tailnet. `"local"` means requests from the hub
-machine itself. Tagged devices act for no user and get no role.
+machine itself (`127.0.0.1`). Tagged devices act for no user and get no role.
+Logins and `"*"` need Tailscale; on a hub without Tailscale only `"local"`
+can match.
 
 The hub identifies each caller by asking its own `tailscaled`
 (`tailscale whois`). Clients send no token, and nothing they send can change

@@ -191,7 +191,7 @@ this:
 |---|---|
 | `tailnet_domain` | Your MagicDNS suffix (see the DNS page of the Tailscale admin console). Optional when `bind` is an address (a hub without Tailscale). |
 | `hub_node` | The hub's Tailscale machine name. `http://<hub_node>.<tailnet_domain>:<port>/` becomes an accepted origin. |
-| `bind` | `"tailscale"` (default) binds to this machine's Tailscale IPv4 address only. A specific private address is also accepted: `127.0.0.1` for a hub without Tailscale (reached through an SSH tunnel), or a LAN address. Wildcard (`0.0.0.0`, `::`) and public addresses are refused. |
+| `bind` | `"tailscale"` (default) binds to this machine's Tailscale IPv4 address only. A specific private address is also accepted: `127.0.0.1` for a hub without Tailscale (reached through an SSH tunnel), or a LAN address (only with no `access` block, so anyone on that network can change projects and tasks; see [Without Tailscale](#without-tailscale)). Wildcard (`0.0.0.0`, `::`) and public addresses are refused. |
 | `port` | The dashboard port. |
 | `state_dir` | Where the SQLite tracker and enrollment receipts are kept. |
 | `node_user` | The default SSH user on nodes, used as `node_user@<node>.<tailnet_domain>`. |
@@ -200,7 +200,7 @@ this:
 | `poll_seconds` | The collection interval (default `15`). |
 | `check_hosts` | Optional. Extra hosts that `http-check` widgets may probe, besides registered nodes (for example `["nas.lan"]`). |
 | `public_mcp` | Optional, off by default. `{"base_url": "https://hub.<tailnet>.ts.net", "port": 8188}` starts a separate listener for chat apps (OAuth, read and propose only). See [docs/providers.md](docs/providers.md#chat-apps-chatgpt-claudeai-grok-and-others). |
-| `access` | Gives Tailscale logins (`user@example.com`, or a plain user name with Headscale) a role (`read`, `propose` or `write`) and turns on remote MCP at `/mcp`. The installer sets your own login to `write`. Without it, anyone who can reach the hub can edit projects and tasks, and only the hub itself can change settings (the header then says "Open to your tailnet"). See [the agent guide](docs/agent-guide.md#remote-mcp-inside-your-tailnet). |
+| `access` | Gives Tailscale logins (`user@example.com`, or a plain user name with Headscale) a role (`read`, `propose` or `write`) and turns on remote MCP at `/mcp`. `write` also changes Settings, alerts included. The installer sets your own login to `write` (on a hub without Tailscale, `"local"`: the hub machine itself, on `127.0.0.1`). Logins and `"*"` need Tailscale. Without `access`, anyone who can reach the hub can edit projects and tasks, and only the hub itself can change settings (the header then says "Open to your tailnet"). See [the agent guide](docs/agent-guide.md#remote-mcp-inside-your-tailnet). |
 | `alerts` | Optional. Alert rules and notification targets (ntfy, webhook, Telegram). Alerts are on with sensible defaults. See [docs/operations.md](docs/operations.md#alerts-and-notifications). |
 | `history_days` | How long hourly averages are kept for the 7-, 30- and 90-day charts (default `90`). |
 | `ssh_key` | The hub's key for SSH nodes (default `ssh/labmon_ed25519` next to the config; created by `ssh-add`). |
@@ -232,6 +232,15 @@ and other machines' agent hooks are off, and machines are added over SSH
 deploy/install-hub.sh --no-tailscale
 ssh -N -L 8187:127.0.0.1:8187 you@hub-machine   # from your computer, then open http://localhost:8187/
 ```
+
+The installer gives `write` to `"local"`, the hub machine itself, which is
+where the tunnel arrives. Without Tailscale no other caller can be
+identified, so Tailscale logins and `"*"` in `access` never match. A LAN
+address in `bind` works only after you remove the `access` block, and then
+anyone on that network can change projects and tasks; prefer the tunnel. To
+move to Tailscale later, set `bind` to `"tailscale"`, set `hub_node` and
+`tailnet_domain`, and replace `{"local": "write"}` in `access` with your own
+login, such as `{"you@example.com": "write"}`; then restart the hub.
 
 **Without a service (a quick try, or another system):**
 
@@ -554,10 +563,16 @@ The security of LabMon rests on these points. Read them before you install it.
    (`tailscale whois`) who each caller is, and gives them only the role that
    the policy names (`read`, `propose` or `write`). Nothing the client sends
    can change who it is. The installer writes a policy that gives only your
-   own login `write`, and on a tagged machine it stops until you name one. A
-   hub without a policy says "Open to your tailnet" in the header and warns
-   in its log, and accepts settings changes only from the hub itself. Either
-   way, use
+   own login `write`, and on a tagged machine it stops until you name one.
+   The `write` role can also change Settings: turn alerts off, loosen alert
+   rules, change the poll interval and history retention (lowering it deletes
+   history, after a confirmation). Give `write` only to people you would
+   trust to turn alerts off. Logins and `"*"` need Tailscale; `"local"` means
+   requests from the hub machine itself (`127.0.0.1`, where an SSH tunnel
+   arrives), and on a hub without Tailscale it is the only identity that can
+   match. A hub without a policy says "Open to your tailnet" in the header
+   and warns in its log, and accepts settings changes only from the hub
+   itself. Either way, use
    [Tailscale ACLs/grants](https://tailscale.com/kb/1018/acls) to limit who can
    reach `hub:8187` and the nodes' collector port: `labmon setup acl` prints
    grants for your hub and nodes. (Node collectors also have a password of
@@ -566,7 +581,8 @@ The security of LabMon rests on these points. Read them before you install it.
    the hub reads its address from `tailscale ip -4` at startup. It refuses to
    start if it cannot find one, and it never falls back to another interface.
    Wildcard and public bind addresses are rejected in the config. The node collectors are
-   bound the same way.
+   bound the same way. A hub without Tailscale binds to the address in
+   `bind`; `127.0.0.1`, reached through an SSH tunnel, is the supported setup.
 3. **Write requests need a matching Origin.** Every request must carry a `Host`
    header that is the hub's own name or address (a defence against DNS
    rebinding). Every `POST`/`PATCH`/`DELETE` must also carry an `Origin` that
@@ -603,16 +619,16 @@ The security of LabMon rests on these points. Read them before you install it.
    offered only by `labmon` on the hub, or by `labmon mcp` over stdio there
    (for example through `ssh hub labmon mcp`). The server enforces this, so a
    remote agent cannot skip your approval even if it is told to. The `write`
-   role can still edit projects, tasks and notes directly; every change is in
-   the activity feed with who made it, and a changed project link is listed
-   in full (added and removed URLs), so a link swapped by a misled agent shows
-   up. At most 50 proposals can be open at once. The spec is plain
-   data checked against a fixed widget catalog: it cannot contain HTML or
-   scripts, links must be http(s), and all text is escaped when shown. Remote
-   MCP at `/mcp` is off unless an `access` policy names who may use it, and it
-   checks Host (and Origin, when one is sent) like the rest of the API. A
-   proposal based on an older version is refused rather than overwriting
-   newer work.
+   role can still edit projects, tasks and notes directly, and change
+   Settings (point 1); every change is in the activity feed with who made
+   it, and a changed project link is listed in full (added and removed URLs),
+   so a link swapped by a misled agent shows up. At most 50 proposals can be
+   open at once. The spec is plain data checked against a fixed widget
+   catalog: it cannot contain HTML or scripts, links must be http(s), and all
+   text is escaped when shown. Remote MCP at `/mcp` is off unless an
+   `access` policy names who may use it, and it checks Host (and Origin,
+   when one is sent) like the rest of the API. A proposal based on an older
+   version is refused rather than overwriting newer work.
 7. **The public endpoint for chat apps is off unless you configure it, and
    it is never the dashboard.** It is a separate listener on `127.0.0.1`
    that serves only OAuth and `/mcp`, and it reaches the internet only if you
