@@ -365,9 +365,16 @@ class PrepareNodeTests(EnrollTestBase):
              "FedoraWorkstation": ("default", "dhcpv6-client ssh samba-client", "1025-65535/udp 1025-65535/tcp"),
              "udp-only": ("default", "", "1025-65535/udp 61208/udp"), "exact": ("%%REJECT%%", "", "22/tcp 61208/tcp")}
 
-    def firewall(self, active=(), zone="public", ufw=None, nixos=False, default="public", info_fails=False):
+    # `firewall-cmd --info-zone=FedoraWorkstation` on a Fedora 43 Workstation (firewalld 2.4.4), as printed.
+    FEDORA_INFO = ("FedoraWorkstation (default, active)\n  target: default\n  ingress-priority: 0\n  egress-priority: 0\n"
+                   "  icmp-block-inversion: no\n  interfaces: wlp0s20f3\n  sources: \n"
+                   "  services: dhcpv6-client samba-client ssh\n  ports: 1025-65535/udp 1025-65535/tcp\n  protocols: \n"
+                   "  forward: yes\n  masquerade: no\n  forward-ports: \n  source-ports: \n  icmp-blocks: \n  rich rules: \n")
+
+    def firewall(self, active=(), zone="public", ufw=None, nixos=False, default="public", info_fails=False, info=None):
         """firewall_warning with ``active`` systemd units, firewalld's zone for tailscale0 (None: in no zone, so the
-        ``default`` zone), ufw.conf text and /etc/NIXOS. ``info_fails``: a user firewalld will not answer."""
+        ``default`` zone), ufw.conf text and /etc/NIXOS. ``info_fails``: a user firewalld will not answer. ``info``:
+        the exact --info-zone output to use instead of one built from ZONES."""
         calls = []
 
         def run(argv, timeout=None):
@@ -379,9 +386,13 @@ class PrepareNodeTests(EnrollTestBase):
                     subprocess.CompletedProcess(argv, 2, "no zone\n", "")
             if argv == ["firewall-cmd", "--get-default-zone"]:
                 return subprocess.CompletedProcess(argv, 0, default + "\n", "")
-            if argv[0] == "firewall-cmd" and argv[-1] == "--info-zone":
+            if argv[0] == "firewall-cmd" and any(arg.startswith("--info-zone") for arg in argv):
+                if len(argv) != 2 or not argv[1].startswith("--info-zone="):  # what firewall-cmd itself refuses
+                    return subprocess.CompletedProcess(argv, 2, "", "firewall-cmd: error: argument --info-zone: expected one argument")
                 if info_fails:
                     return subprocess.CompletedProcess(argv, 11, "", "Authorization failed.")
+                if info is not None:
+                    return subprocess.CompletedProcess(argv, 0, info, "")
                 name = argv[1].split("=", 1)[1]
                 target, services, ports = self.ZONES[name]
                 text = (f"{name} (active)\n  target: {target}\n  icmp-block-inversion: no\n  interfaces: tailscale0\n"
@@ -404,31 +415,49 @@ class PrepareNodeTests(EnrollTestBase):
     def test_preflight_names_an_active_firewall_and_the_fix(self):
         warning, calls = self.firewall(active=("firewalld",))
         self.assertIn("61208/tcp", warning)
-        self.assertIn("firewall-cmd --permanent --zone=trusted --add-interface=tailscale0 && sudo firewall-cmd --reload", warning)
+        self.assertIn("sudo firewall-cmd --permanent --zone=public --add-port=61208/tcp && sudo firewall-cmd --reload", warning)
+        self.assertNotIn("trusted", warning)  # only the collector port, not every port on tailscale0
         self.assertTrue(all(argv[0] in ("systemctl", "firewall-cmd") for argv in calls))  # only status queries
         self.assertIsNone(self.firewall(active=("firewalld",), zone="trusted")[0])  # tailscale0 already trusted
-        self.assertIn("blocks the hub", self.firewall(active=("firewalld",), zone=None)[0])  # no zone: the default one
+        warning = self.firewall(active=("firewalld",), zone=None)[0]  # no zone: the default one
+        self.assertIn("blocks the hub", warning)
+        self.assertIn("--zone=public --add-port=61208/tcp", warning)
         self.assertIn("blocks the hub", self.firewall(active=("firewalld",), zone="udp-only")[0])
 
     def test_firewalld_that_already_admits_the_port_gets_no_warning(self):
         # Fedora Workstation's default zone opens 1025-65535/tcp, so a working node must not be told to trust tailscale0.
         warning, calls = self.firewall(active=("firewalld",), zone="FedoraWorkstation")
         self.assertIsNone(warning)
-        self.assertIn(["firewall-cmd", "--zone=FedoraWorkstation", "--info-zone"], calls)
+        self.assertIn(["firewall-cmd", "--info-zone=FedoraWorkstation"], calls)
         self.assertIsNone(self.firewall(active=("firewalld",), zone="exact")[0])  # 61208/tcp listed on its own
         self.assertIsNone(self.firewall(active=("firewalld",), zone=None, default="FedoraWorkstation")[0])
         warning = self.firewall(active=("firewalld",), zone="FedoraWorkstation", info_fails=True)[0]
         self.assertIn("could not tell whether", warning)  # says so plainly instead of claiming a block
         self.assertNotIn("blocks the hub", warning)
-        self.assertIn("--add-interface=tailscale0", warning)
-        self.assertIn("sudo ufw allow in on tailscale0", self.firewall(ufw="# ufw.conf\nENABLED=yes\nLOGLEVEL=low\n")[0])
+        self.assertIn("--zone=FedoraWorkstation --add-port=61208/tcp", warning)
+        self.assertIn("sudo ufw allow in on tailscale0 to any port 61208 proto tcp",
+                      self.firewall(ufw="# ufw.conf\nENABLED=yes\nLOGLEVEL=low\n")[0])
         self.assertIsNone(self.firewall(ufw="ENABLED=no\n")[0])
         warning = self.firewall(active=("firewall",), nixos=True)[0]
-        self.assertIn('networking.firewall.trustedInterfaces = [ "tailscale0" ]', warning)
+        self.assertIn("networking.firewall.interfaces.tailscale0.allowedTCPPorts = [ 61208 ];", warning)
         self.assertIsNone(self.firewall(active=("firewall",))[0])  # a unit named firewall elsewhere is not NixOS's
         self.assertIsNone(self.firewall()[0])
         with patch.object(prepare_node, "is_macos", return_value=True):
             self.assertIsNone(prepare_node.firewall_warning(61208))
+
+    def test_firewalld_reads_real_info_zone_output(self):
+        # The text firewall-cmd prints for Fedora Workstation's default zone: 1025-65535/tcp covers the collector port.
+        warning, calls = self.firewall(active=("firewalld",), zone=None, default="FedoraWorkstation", info=self.FEDORA_INFO)
+        self.assertIsNone(warning)
+        self.assertIn(["firewall-cmd", "--info-zone=FedoraWorkstation"], calls)
+        with patch.object(prepare_node, "run", lambda argv, timeout=None: subprocess.CompletedProcess(argv, 0, self.FEDORA_INFO, "")):
+            self.assertTrue(prepare_node.firewalld_admits(61208, "FedoraWorkstation"))
+            self.assertFalse(prepare_node.firewalld_admits(1000, "FedoraWorkstation"))  # below the range, and udp alone is not enough
+            self.assertIsNone(prepare_node.firewalld_admits(61208, ""))
+        blocking = self.FEDORA_INFO.replace("1025-65535/udp 1025-65535/tcp", "22/tcp")
+        warning = self.firewall(active=("firewalld",), zone="FedoraWorkstation", info=blocking)[0]
+        self.assertIn("firewalld is running and blocks the hub", warning)  # a definite block, not "could not tell"
+        self.assertIn("sudo firewall-cmd --permanent --zone=FedoraWorkstation --add-port=61208/tcp", warning)
 
     def test_preflight_shows_the_firewall_warning_without_failing(self):
         enrollment = {"node_id": "mac-dev", "coordinator_pubkey": PUBKEY, "tailnet": {"dns_suffix": TAILNET, "collector_port": 61300}}

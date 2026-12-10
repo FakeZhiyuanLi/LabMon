@@ -257,17 +257,22 @@ def host_problems():
     return problems
 
 
-def firewalld_admits(port):
-    """True when the firewalld zone that holds tailscale0 lets ``port``/tcp in (target ACCEPT, or a listed port or
-    range covers it, as Fedora Workstation's 1025-65535 does); False when it does not; None when it cannot be read."""
+def firewalld_zone():
+    """The firewalld zone that holds tailscale0 (an interface in no zone gets the default zone); "" when unreadable."""
     zone = run(["firewall-cmd", "--get-zone-of-interface=tailscale0"])
     name = zone.stdout.strip() if zone.returncode == 0 else ""
-    if not name:  # an interface in no zone gets the default zone
+    if not name:
         default = run(["firewall-cmd", "--get-default-zone"])
         name = default.stdout.strip() if default.returncode == 0 else ""
+    return name
+
+
+def firewalld_admits(port, name):
+    """True when firewalld zone ``name`` lets ``port``/tcp in (target ACCEPT, or a listed port or range covers it, as
+    Fedora Workstation's 1025-65535 does); False when it does not; None when it cannot be read."""
     if not name:
         return None
-    info = run(["firewall-cmd", "--zone=" + name, "--info-zone"])
+    info = run(["firewall-cmd", "--info-zone=" + name])
     if info.returncode != 0:
         return None
     fields = {}
@@ -291,16 +296,18 @@ def firewalld_admits(port):
 
 
 def firewall_warning(port):
-    """A host firewall that is on would block the hub from the collector port: say which one and the command that lets
-    the hub in over Tailscale. None when there is none (or it already trusts tailscale0). It only reads."""
+    """A host firewall that is on would block the hub from the collector port: say which one and the command that opens
+    only that port on the Tailscale interface. None when there is none (or it already lets the port in). It only reads."""
     if is_macos():
         return None
-    blocked = f"blocks the hub from the collector (port {port}/tcp) unless you let the Tailscale interface in"
+    blocked = f"blocks the hub from the collector (port {port}/tcp) unless you open that port on the Tailscale interface"
     if run(["systemctl", "is-active", "--quiet", "firewalld"]).returncode == 0:
-        fix = "sudo firewall-cmd --permanent --zone=trusted --add-interface=tailscale0 && sudo firewall-cmd --reload"
-        admits = firewalld_admits(port)
+        zone = firewalld_zone()
+        admits = firewalld_admits(port, zone)
         if admits:
             return None
+        fix = (f"sudo firewall-cmd --permanent {'--zone=' + zone + ' ' if zone else ''}--add-port={port}/tcp && "
+               "sudo firewall-cmd --reload")
         if admits is None:
             return (f"firewalld is running and this check could not tell whether it lets the hub reach the collector "
                     f"(port {port}/tcp). If the hub cannot reach it, run: {fix}")
@@ -310,10 +317,10 @@ def firewall_warning(port):
     except OSError:
         ufw_on = None
     if ufw_on:
-        return f"ufw is active and {blocked}: sudo ufw allow in on tailscale0"
+        return f"ufw is active and {blocked}: sudo ufw allow in on tailscale0 to any port {port} proto tcp"
     if NIXOS_MARK.exists() and run(["systemctl", "is-active", "--quiet", "firewall"]).returncode == 0:
-        return (f"The NixOS firewall is on and {blocked}: add networking.firewall.trustedInterfaces = [ \"tailscale0\" ]; "
-                "to your configuration, then run sudo nixos-rebuild switch")
+        return (f"The NixOS firewall is on and {blocked}: add networking.firewall.interfaces.tailscale0.allowedTCPPorts = "
+                f"[ {port} ]; to your configuration, then run sudo nixos-rebuild switch")
     return None
 
 

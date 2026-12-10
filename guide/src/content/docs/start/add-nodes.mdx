@@ -167,9 +167,9 @@ the cause, then run `enroll` again with the same bundle.
 | SSH host key matches known_hosts | Do step 1. |
 | Tailscale peer online, nodekey or IPv4 | Is the node up and logged in to the same tailnet? Is its machine name the node id? |
 | collector reachable from hub | On the node, `systemctl --user status labmon-agent` (Linux). Check that your ACLs let the hub reach port 61208, and that no firewall on the node blocks it (next rows). `prepare_node.py check` names an active firewall and its fix. |
-| collector reachable from hub, with firewalld (Fedora, RHEL, Rocky, AlmaLinux) | On the node: `sudo firewall-cmd --permanent --zone=trusted --add-interface=tailscale0 && sudo firewall-cmd --reload` |
-| collector reachable from hub, with ufw (Ubuntu, Debian) | On the node: `sudo ufw allow in on tailscale0` |
-| collector reachable from hub, on NixOS (its firewall is on by default) | Add `networking.firewall.trustedInterfaces = [ "tailscale0" ];` to the node's configuration and run `sudo nixos-rebuild switch`. |
+| collector reachable from hub, with firewalld (Fedora, RHEL, Rocky, AlmaLinux) | On the node: `sudo firewall-cmd --permanent --add-port=61208/tcp && sudo firewall-cmd --reload`. If `firewall-cmd --get-zone-of-interface=tailscale0` names a zone, add `--zone=<that zone>` to the first command. This opens only the collector port. To let the whole tailnet reach every port instead: `sudo firewall-cmd --permanent --zone=trusted --add-interface=tailscale0 && sudo firewall-cmd --reload` |
+| collector reachable from hub, with ufw (Ubuntu, Debian) | On the node: `sudo ufw allow in on tailscale0 to any port 61208 proto tcp`. To let the whole tailnet reach every port instead: `sudo ufw allow in on tailscale0` |
+| collector reachable from hub, on NixOS (its firewall is on by default) | Add `networking.firewall.interfaces.tailscale0.allowedTCPPorts = [ 61208 ];` to the node's configuration and run `sudo nixos-rebuild switch`. To let the whole tailnet reach every port instead, use `networking.firewall.trustedInterfaces = [ "tailscale0" ];` |
 | collector refuses requests without its password | The node ran an older `prepare_node.py`: copy the new bundle over and run `python3 prepare_node.py all` again. |
 | nonce or service reader checksum | The node ran a different bundle. Copy the right one and run `prepare_node.py all` again. |
 | The bundle expired | Run `bundle` again (after 24 hours). |

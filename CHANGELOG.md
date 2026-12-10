@@ -75,8 +75,11 @@ The rest of the problems that testing marked for fixing before release.
   version it found and how to install a newer one. It suggests checking SSH
   keys only when SSH itself failed.
 - **Host firewalls.** `prepare_node.py` warns when firewalld, ufw or the NixOS
-  firewall would block the collector port, with the command that opens it,
-  and a failed reachability check mentions firewalls.
+  firewall would block the collector port, with the command that opens only
+  that port on the Tailscale interface, and a failed reachability check
+  mentions firewalls. For firewalld it reads the zone that holds
+  `tailscale0`, so a zone that already lets the port in (such as Fedora
+  Workstation's) gets no warning.
 - **MagicDNS off is detected.** `labmon setup check` warns that tailnet names,
   including the dashboard and hook URLs, will not resolve.
 - **Without Tailscale, a config that locks everyone out is reported** at
