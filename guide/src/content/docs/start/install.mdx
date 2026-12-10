@@ -112,8 +112,9 @@ these differences:
 - The hub listens on `127.0.0.1` only. You open it on the hub itself, or from
   another computer through an SSH tunnel.
 - Everyone who reaches the dashboard that way can change things; LabMon has
-  no login of its own. Remote MCP and the Agents page's hooks from other
-  machines are off.
+  no login of its own. Agents on other machines can use remote MCP and the
+  Agents page's hooks only through an SSH tunnel to the hub, and there they
+  count as `"local"`, with write access.
 - You add machines over SSH ([Add a machine without Tailscale](/start/add-nodes/#add-an-ssh-node)).
 
 To install it this way:
@@ -129,13 +130,33 @@ ssh -N -L 8187:127.0.0.1:8187 you@hub-machine
 ```
 
 and open `http://localhost:8187/`. Use the same port on both ends of the
-tunnel; the hub refuses other ports. To move to Tailscale later, install it,
-then run `labmon setup check` and set `bind` to `"tailscale"` and
-`tailnet_domain` in the config.
+tunnel; the hub refuses other ports.
 
-`bind` can also be a private LAN address, but then anyone on that network can
-change projects and tasks (settings only on the hub itself). LabMon refuses
-public addresses.
+The installer gives write access to `"local"`: requests from the hub machine
+itself, which is where an SSH tunnel arrives. Without Tailscale the hub
+cannot tell any other caller apart, so a Tailscale login or `"*"` in `access`
+never matches.
+
+To move to Tailscale later, install it and log in, then run
+`labmon setup check`. In the config, set `bind` to `"tailscale"`, set
+`hub_node` to the hub's Tailscale name and `tailnet_domain` to your MagicDNS
+suffix, and replace `"access": {"users": {"local": "write"}}` with your own
+login, for example `"access": {"users": {"you@example.com": "write"}}`.
+If you keep `{"local": "write"}`, nobody can open the dashboard: on Tailscale
+the hub is never reached over `127.0.0.1`, so `"local"` never matches. Then
+restart the hub.
+
+### A LAN address instead of a tunnel
+
+Use `127.0.0.1` and an SSH tunnel if you can. `bind` can also be a private
+LAN address, but the installer's `access` block then locks everyone out:
+without Tailscale, only requests from `127.0.0.1` count as `"local"`, so every
+other caller, the hub's own browser on the LAN address included, gets
+"This device may not view this LabMon". To use a LAN address you must remove
+the `access` block, and then **anyone on that network can read everything and
+change projects and tasks**. The Settings page then refuses changes from
+every caller that is not `127.0.0.1`; edit the config file on the hub
+instead. LabMon refuses public addresses.
 
 ## If the dashboard does not load
 

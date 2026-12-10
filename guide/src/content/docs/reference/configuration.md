@@ -26,7 +26,7 @@ notification targets it holds secrets.
 |---|---|
 | `tailnet_domain` | Your MagicDNS suffix (see the DNS page of the Tailscale admin console). Optional when `bind` is an address (a hub without Tailscale). |
 | `hub_node` | The hub's Tailscale machine name. `http://<hub_node>.<tailnet_domain>:<port>/` becomes an accepted origin. |
-| `bind` | `"tailscale"` (default) binds to this machine's Tailscale IPv4 address only. A specific private address is also accepted: `127.0.0.1` for a hub without Tailscale (reached through an SSH tunnel), or a LAN address. Wildcard (`0.0.0.0`, `::`) and public addresses are refused. |
+| `bind` | `"tailscale"` (default) binds to this machine's Tailscale IPv4 address only. A specific private address is also accepted: `127.0.0.1` for a hub without Tailscale (reached through an SSH tunnel), or a LAN address (only with no `access` block, so anyone on that network can change projects and tasks; see [A LAN address instead of a tunnel](/start/install/#a-lan-address-instead-of-a-tunnel)). Wildcard (`0.0.0.0`, `::`) and public addresses are refused. |
 | `port` | The dashboard port. |
 | `state_dir` | Where the SQLite tracker and enrollment receipts are kept. |
 | `node_user` | The default SSH user on nodes, used as `node_user@<node>.<tailnet_domain>`. The installer sets your login name on the hub. |
@@ -36,7 +36,7 @@ notification targets it holds secrets.
 | `poll_seconds` | The collection interval (default `15`). |
 | `check_hosts` | Optional. Extra hosts that health checks may probe, besides registered nodes (for example `["nas.lan"]`). At most 50. |
 | `history_days` | How long hourly averages are kept for the 7-, 30- and 90-day charts (default `90`). |
-| `access` | Gives Tailscale logins (`user@example.com`, or a plain user name with Headscale) a role (`read`, `propose` or `write`) and turns on remote MCP at `/mcp`. The installer sets your own login to `write`. Without it, anyone who can reach the hub can edit projects and tasks, and only the hub itself can change settings (the header then says "Open to your tailnet"). See [Give other people access](/reference/security/#give-other-people-access). |
+| `access` | Gives Tailscale logins (`user@example.com`, or a plain user name with Headscale) a role (`read`, `propose` or `write`) and turns on remote MCP at `/mcp`. `write` also changes Settings, alerts included. The installer sets your own login to `write` (on a hub without Tailscale, `"local"`: the hub machine itself, on `127.0.0.1`). Logins and `"*"` need Tailscale. Without `access`, anyone who can reach the hub can edit projects and tasks, and only the hub itself can change settings (the header then says "Open to your tailnet", or "Open to your network" on a hub without Tailscale). See [Give other people access](/reference/security/#give-other-people-access). |
 | `alerts` | Optional. Alert rules and notification targets (ntfy, webhook, Telegram). Alerts are on with sensible defaults. See [Alerts and notifications](/operations/running/#alerts-and-notifications). |
 | `lifecycle` | Optional. `{"quiet_days": 30, "sunset_days": 90}`: when projects get a Quiet tag and when things become sunset candidates. See [Last activity and sunsetting](/operations/running/#last-activity-and-sunsetting). |
 | `public_mcp` | Optional, off by default. `{"base_url": "https://hub.<tailnet>.ts.net", "port": 8188}` starts a separate listener for chat apps (OAuth, read and propose only). See [Chat apps](/agents/providers/#chat-apps-chatgpt-claudeai-grok-and-others). |

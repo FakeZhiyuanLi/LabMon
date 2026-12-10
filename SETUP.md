@@ -8,7 +8,8 @@ The owner decides; you do the work and explain it.
 LabMon has two parts:
 
 - **The hub** runs the dashboard and collects readings. It runs on one Linux
-  or macOS machine on the owner's [Tailscale](https://tailscale.com) tailnet.
+  or macOS machine, best on the owner's [Tailscale](https://tailscale.com)
+  tailnet. A hub without Tailscale is supported with limits (step 1).
   This repository becomes the hub: the service runs from this folder, so it
   must stay where it is.
 - **Nodes** are the machines the hub watches: Linux or macOS machines on the
@@ -67,8 +68,9 @@ Read `verdict`:
   `fix`, and ask whether to continue. If the `tailscale` check warns that
   Tailscale is not installed, recommend installing it (LabMon is built for
   it), and offer the alternative: a hub without Tailscale on `127.0.0.1`,
-  opened through an SSH tunnel, with machines added over SSH, no remote MCP
-  and no agent hooks from other machines. Let the owner choose; remember the
+  opened through an SSH tunnel, with machines added over SSH, and remote MCP
+  and agent hooks from other machines only through that tunnel (where every
+  caller has write access). Let the owner choose; remember the
   choice for step 3.
 - `compatible`: continue.
 
@@ -149,9 +151,17 @@ If the owner named other people in step 2, add their Tailscale logins to
 
 - `read`: view only;
 - `propose`: view, and propose layout changes and catalog cards;
-- `write`: also edit projects, tasks and settings.
+- `write`: also edit projects, tasks and notes, and change Settings: turn
+  alerts off, loosen alert rules and how often they repeat, change the poll
+  interval and history retention (lowering it deletes history, after a
+  confirmation), add extra health-check hosts (`check_hosts`) and change the
+  quiet and archive thresholds. Tell the owner to give `write` only to people
+  they would trust to turn alerts off.
 
-`"*": "read"` gives everyone on the tailnet read access. Restart the hub
+`"*": "read"` gives everyone on the tailnet read access. Logins and `"*"`
+need Tailscale: on a hub without Tailscale they never match, so leave
+`access` as the installer wrote it (`"local": "write"`, the hub machine and
+SSH tunnels to it). Restart the hub
 after you change `access` (`systemctl --user restart labmon-hub`, or
 `launchctl kickstart -k gui/$(id -u)/local.labmon.hub` on a Mac).
 
@@ -232,8 +242,15 @@ there too, so the collector survives logout.
 
 ### A machine without Tailscale
 
-After a `compatible` ssh-check, and with the owner's approval of that
-machine:
+After a `compatible` ssh-check, check the machine first. `--check` connects,
+shows the summary and the host-key fingerprint, and changes nothing:
+
+```sh
+python3 scripts/node_enroll.py ssh-add <id> --target user@host --role "<what it does>" --check
+```
+
+Show the owner the `summary` and the host-key fingerprint (rule 5). If they
+approve that machine, run it again with `--yes` instead of `--check`:
 
 ```sh
 python3 scripts/node_enroll.py ssh-add <id> --target user@host --role "<what it does>" --yes
@@ -300,15 +317,25 @@ labmon setup check
 
 - `labmon status` must list every node you added as `online`. For one that is
   not, read its `error` and fix it (or tell the owner) before you report.
-- Open `http://<hub_node>.<tailnet_domain>:8187/healthz` (or
-  `curl -s` it): it must answer `{"ok": true, ...}`.
+- Get the dashboard address from the config:
+
+  ```sh
+  python3 scripts/labmon_config.py where ~/.config/labmon/config.json
+  ```
+
+  It prints `Open http://.../` (for a hub without Tailscale,
+  `http://localhost:<port>/` and the SSH tunnel to use). On the hub,
+  `curl -s` that address with `healthz` added (for example
+  `curl -s http://localhost:8187/healthz`): it must answer
+  `{"ok": true, ...}`.
 - The dashboard's **Settings** page lists LabMon's own self-checks.
 
 ## 10. Report to the owner
 
 Tell the owner, briefly:
 
-- the dashboard address: `http://<hub_node>.<tailnet_domain>:8187/`;
+- the dashboard address that `labmon_config.py where` printed in step 9
+  (for a hub without Tailscale, with the SSH tunnel command);
 - the nodes added, and each one you skipped with the reason;
 - whether alerts are on and the test arrived;
 - anything still open that they must do (for example `enable-linger` on a
@@ -321,11 +348,11 @@ Tell the owner, briefly:
 | Symptom | What to do |
 | --- | --- |
 | `setup check` says Tailscale is not connected | The owner runs `tailscale up` (or opens the app) and logs in. |
-| The installer copied the example config | Fill in the config as in step 3, then start the hub. |
 | `prepare_node.py check`: Tailscale name mismatch | Use the machine's Tailscale name as the node id, or have the owner rename the machine in Tailscale. |
 | `prepare_node.py`: venv or pip fails | Debian and Ubuntu need `sudo apt install python3-venv` (the owner runs it). |
 | `enroll --check`: the SSH host key is unknown | The owner connects once with `ssh <node>`, checks the fingerprint and accepts it. |
 | `enroll --check`: collector unreachable | Glances is not running on the node: check its service there (`systemctl --user status labmon-agent`, or `launchctl print gui/$(id -u)/local.labmon.agent` on a Mac). |
+| `enroll --check`: collector unreachable, but it runs on the node | A host firewall on the node may block the collector port (61208). NixOS and firewalld (Fedora, RHEL, Rocky) have one on by default, and ufw may be on. The owner allows the port on the Tailscale interface (it needs root); the guide's "Add nodes" page has the command for each firewall. |
 | A node shows `offline` | Is the machine on and on the tailnet? Is its collector running? On Linux, is lingering on? |
 | `ssh-check`: no python3 | Python 3.9+ must be installed there first, or the machine cannot be a node. |
 | `bundle`: no SSH public key | Create a key pair on the hub with `ssh-keygen -t ed25519` (step 5). |

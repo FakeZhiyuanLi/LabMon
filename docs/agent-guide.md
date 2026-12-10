@@ -156,10 +156,16 @@ role:
 |---|---|
 | `read` | View the dashboard and use read-only tools. |
 | `propose` | Also propose and discard layouts and catalog cards. |
-| `write` | Also edit projects, tasks and notes (web and MCP). |
+| `write` | Also edit projects, tasks and notes (web and MCP), and change Settings: alerts on or off, alert rules and how often they repeat, the poll interval, history retention (lowering it deletes history, after a confirmation), the extra health-check hosts (`check_hosts`) and the quiet and archive thresholds (see [Settings](operations.md#settings-health-and-setup)). |
+
+Give `write` only to people you would trust to turn alerts off.
 
 `"*"` means any user on your tailnet. `"local"` means requests from the hub
-machine itself. Tagged devices act for no user and get no role.
+machine itself (`127.0.0.1`), and so anything that reaches `127.0.0.1` there:
+an SSH tunnel, another account on that machine, or a reverse proxy and
+everyone behind it. Tagged devices act for no user and get no role.
+Logins and `"*"` need Tailscale; on a hub without Tailscale only `"local"`
+can match.
 
 The hub identifies each caller by asking its own `tailscaled`
 (`tailscale whois`). Clients send no token, and nothing they send can change

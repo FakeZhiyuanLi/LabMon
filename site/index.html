@@ -170,8 +170,8 @@ python3 LabMon/scripts/labmon.py demo
     <h2>Private by default</h2>
     <div class="grid">
       <article class="card">
-        <h3>Tailnet only, hub only</h3>
-        <p>The hub binds to its Tailscale address and refuses wildcard addresses. Node collectors are bound the same way, and each has its own password that only the hub holds.</p>
+        <h3>Tailnet first, hub only</h3>
+        <p>The hub binds to its Tailscale address and refuses wildcard and public addresses. Node collectors are bound the same way, and each has its own password that only the hub holds. Tailscale is recommended; without it, the hub listens on 127.0.0.1 only and you open it through an SSH tunnel.</p>
       </article>
       <article class="card">
         <h3>Identity from Tailscale</h3>
@@ -221,7 +221,7 @@ claude      # or codex, gemini, ...
 cd ~/LabMon
 python3 scripts/labmon.py setup check
 deploy/install-hub.sh</code></pre>
-        <p>The installer reads your tailnet from Tailscale, writes the config with write access for your login only, and starts the hub (systemd on Linux, a LaunchAgent on macOS).</p>
+        <p>The installer reads your tailnet from Tailscale, writes the config with write access for your login only, and starts the hub (systemd on Linux, a LaunchAgent on macOS). No Tailscale? <code>deploy/install-hub.sh --no-tailscale</code> runs the hub on 127.0.0.1 for an SSH tunnel, with some limits (see the <a href="https://docs.labmon.betanine.dev/start/install/#without-tailscale">guide</a>).</p>
       </li>
       <li>
         <h3>Add a node</h3>

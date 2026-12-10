@@ -39,11 +39,28 @@ Add their Tailscale logins to `access` in the
 |---|---|
 | `read` | See every page, and use the read-only agent tools. |
 | `propose` | Also propose layout changes and catalog cards. |
-| `write` | Also edit projects, tasks, notes and the settings on the Settings page. |
+| `write` | Also edit projects, tasks and notes, and change Settings: alerts on or off, alert rules and how often they repeat, the poll interval, history retention (lowering it deletes history, after a confirmation), the extra health-check hosts (`check_hosts`) and the quiet and archive thresholds (see [What you can change in the browser](/reference/configuration/#what-you-can-change-in-the-browser)). |
+
+Give `write` only to people you would trust to turn alerts off. Every
+settings change is in the activity feed with who made it, and the old config
+is kept as a backup.
 
 `"*"` means everyone on your tailnet. `"local"` means requests from the hub
-itself. Tagged devices act for no user and get no role. Access cannot be
-changed on the Settings page.
+machine itself, on `127.0.0.1` (an SSH tunnel to the hub arrives there too).
+Tagged devices act for no user and get no role. Access cannot be changed on
+the Settings page.
+
+Anything that reaches `127.0.0.1` on the hub gets the `"local"` role: another
+account on that machine, anyone who may forward a port to it over SSH, and a
+reverse proxy on the hub (such as `tailscale serve` or nginx) along with every
+user behind it. Do not put a proxy in front of a hub on `127.0.0.1` that gives
+`"local"` write access.
+
+Logins and `"*"` need Tailscale: the hub learns who is calling only from
+`tailscale whois`. On a hub without Tailscale, or on a LAN address, no caller
+but `"local"` is ever identified, so a login or `"*"` never matches, and an
+`access` block locks out everyone who does not come from `127.0.0.1`. See
+[Without Tailscale](/start/install/#without-tailscale).
 
 ## Ports and network access
 
@@ -62,8 +79,10 @@ Telegram or your webhook.
 
 With `"bind": "tailscale"` the hub reads its address from `tailscale ip -4` at
 startup. It refuses to start if it cannot find one, and it never falls back to
-another interface. Wildcard bind addresses are rejected in the config. The
-node collectors are bound the same way.
+another interface. Wildcard and public bind addresses are rejected in the
+config. The node collectors are bound the same way. A hub without Tailscale
+binds to the address in `bind`: `127.0.0.1`, reached through an SSH tunnel, is
+the supported setup.
 
 Traffic is plain HTTP inside the tailnet; WireGuard encrypts it between
 devices. LabMon does not terminate TLS itself. Every connection that leaves
@@ -131,9 +150,10 @@ over HTTP**. Those operations are offered only by `labmon` on the hub, or by
 server enforces this, so a remote agent cannot skip your approval even if it
 is told to.
 
-- The `write` role can still edit projects, tasks and notes directly. Every
-  change is in the activity feed with who made it, and a changed project link
-  is listed in full.
+- The `write` role can still edit projects, tasks and notes directly, and
+  change Settings (see [the roles](#give-other-people-access)). Every change
+  is in the activity feed with who made it, and a changed project link is
+  listed in full.
 - At most 50 proposals can be open at once.
 - The spec is plain data checked against a fixed widget catalog: it cannot
   contain HTML or scripts, links must be http(s), and all text is escaped when

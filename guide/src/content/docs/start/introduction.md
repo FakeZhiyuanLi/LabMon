@@ -41,10 +41,13 @@ open a preview link, and the change goes live only when you approve it.
 
 ## What you need
 
-- A Tailscale tailnet with MagicDNS on.
+- A Tailscale tailnet with MagicDNS on (recommended). LabMon is built for
+  Tailscale. Without it, the hub runs on `127.0.0.1` and you open it through
+  an SSH tunnel, with some limits; see
+  [Without Tailscale](/start/install/#without-tailscale).
 - **For the hub** (the machine that runs the dashboard): one always-on Linux
-  or macOS machine on your tailnet with Python 3.9 or newer. A small Linux box
-  or a Raspberry Pi is enough.
+  or macOS machine, on your tailnet, with Python 3.9 or newer. A small Linux
+  box or a Raspberry Pi is enough.
 - **For each machine you want to watch:** Linux or macOS with Python 3.9 or
   newer and an SSH server. It does not need Tailscale if the hub can reach it
   over SSH.
@@ -64,7 +67,7 @@ itself needs no API key; your agent's usage is billed by its own provider.
 
 The **hub** is one Python process that uses only the standard library and
 keeps its data in one SQLite file. It serves the dashboard on its Tailscale
-address only. Each **node** runs [Glances](https://github.com/nicolargo/glances)
+address only (on `127.0.0.1` only, for a hub without Tailscale). Each **node** runs [Glances](https://github.com/nicolargo/glances)
 and a few small read-only readers. A machine without Tailscale runs nothing
 permanently: the hub reads it over SSH with a key that can do nothing else.
 See [Architecture](/reference/architecture/) for the details.
