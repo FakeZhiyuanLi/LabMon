@@ -65,6 +65,35 @@ class ConfigTests(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ConfigError):
                 parse_config({**base, "access": bad}, Path("/tmp"))
 
+    def test_access_policies_that_cannot_match_without_tailscale_are_reported(self):
+        def problems(bind, users):
+            with tempfile.TemporaryDirectory() as temp:
+                config = make_config(Path(temp), bind=bind, **({"access": {"users": users}} if users else {}))
+            return labmon_config.access_problems(config)
+        # On Tailscale (by name or by a Tailscale address) every entry can match; without a policy nothing is locked.
+        for bind in ("tailscale", "100.101.102.103", "fd7a:115c:a1e0::1"):
+            with self.subTest(bind=bind):
+                self.assertTrue(labmon_config.identifies_callers(bind))
+                self.assertEqual(problems(bind, {"alice@example.com": "write", "*": "read"}), [])
+        self.assertFalse(labmon_config.identifies_callers("192.168.1.10"))
+        self.assertEqual(problems("192.168.1.10", None), [])
+        # The installer's no-Tailscale default works: loopback with "local".
+        self.assertEqual(problems("127.0.0.1", {"local": "write"}), [])
+        # A LAN bind with any policy locks everyone out, "local" included.
+        found = problems("192.168.1.10", {"local": "write"})
+        self.assertEqual(len(found), 1)
+        self.assertIn("nobody can open the dashboard", found[0][0])
+        self.assertIn("127.0.0.1", found[0][1])
+        self.assertIn("#without-tailscale", found[0][1])
+        # Logins and "*" never match off Tailscale; with "local" on loopback the hub machine still gets in.
+        found = problems("127.0.0.1", {"local": "write", "*": "read", "alice@example.com": "write"})
+        self.assertEqual(len(found), 1)
+        self.assertIn('"*", "alice@example.com"', found[0][0])
+        self.assertNotIn("nobody", found[0][0])
+        found = problems("127.0.0.1", {"alice@example.com": "write"})
+        self.assertIn("nobody can open the dashboard", found[0][0])
+        self.assertEqual(len(problems("10.0.0.5", {"*": "read"})), 2)
+
     def test_config_file_round_trip(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "config.json"

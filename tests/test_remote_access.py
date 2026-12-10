@@ -1,15 +1,19 @@
 """Tailscale identity, the access policy, and MCP over HTTP at /mcp."""
+import contextlib
 import http.client
+import io
 import json
 from pathlib import Path
 import subprocess
 import tempfile
 import threading
 import unittest
+from unittest.mock import MagicMock, patch
 
 from support import TAILNET, node, registry
 
 from dashboard_spec import default_spec
+import serve
 from serve import make_server
 from tailnet_identity import LOCAL, TAGGED, AccessPolicy, Identity, TailnetIdentifier, parse_whois, role_at_least
 from tracker_backend import build_node_config
@@ -160,6 +164,44 @@ class RemoteAccessTests(unittest.TestCase):
             self.assertEqual(self.request("GET", "/index.html")[0], 403)
             self.assertEqual(self.rpc(1, "ping")[0], 403)
         self.assertEqual(self.request("GET", "/healthz")[0], 200)
+
+    def test_off_tailscale_the_refusal_says_why_and_still_refuses(self):
+        self.start({ALICE: "write", "*": "read"})
+        self.caller = Identity("")
+        status, body, _ = self.request("GET", "/api/overview")
+        self.assertEqual(status, 403)
+        self.assertNotIn("not on Tailscale", body["error"]["message"])  # on Tailscale the plain refusal is right
+        self.server.identifies_callers = False
+        for path in ("/api/overview", "/index.html"):
+            status, body, _ = self.request("GET", path)
+            self.assertEqual(status, 403, path)
+            self.assertIn("not on Tailscale", body["error"]["message"])
+            self.assertIn('only "local" applies', body["error"]["message"])
+            self.assertIn("#without-tailscale", body["error"]["message"])
+        # A caller with a role that is too low gets the plain answer.
+        self.start({LOCAL: "read"})
+        self.server.identifies_callers = False
+        self.caller = Identity(LOCAL, "This machine", "localhost")
+        status, body, _ = self.request("POST", "/api/projects", {"name": "Nope"}, {"Origin": f"http://127.0.0.1:{self.port}"})
+        self.assertEqual((status, body["error"]["message"]), (403, "local may not change this LabMon (role: read)."))
+
+    def test_the_hub_warns_at_startup_when_its_policy_cannot_match(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            config = base / "config.json"
+            config.write_text(json.dumps({"hub_node": "hub", "node_user": "labmon", "bind": "192.168.1.10",
+                                          "state_dir": str(base / "state"), "access": {"users": {"local": "write"}}}))
+            (base / "nodes.json").write_text(json.dumps(registry()))
+            server = MagicMock()
+            server.serve_forever.side_effect = KeyboardInterrupt
+            server.__enter__.return_value = server
+            err, out = io.StringIO(), io.StringIO()
+            with patch.object(serve, "make_server", return_value=server), patch.object(serve, "tailscale_binary", return_value=None), \
+                 contextlib.redirect_stderr(err), contextlib.redirect_stdout(out):
+                self.assertEqual(serve.main(["--config", str(config)]), 0)
+        self.assertIn("labmon: warning: bind is 192.168.1.10", err.getvalue())
+        self.assertIn("#without-tailscale", err.getvalue())
+        self.assertIs(server.identifies_callers, False)
 
     def test_origin_is_checked_when_sent_and_protocol_versions_are_enforced(self):
         self.start({ALICE: "write"})
