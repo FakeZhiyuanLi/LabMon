@@ -284,7 +284,7 @@ class SshAddTests(unittest.TestCase):
     def test_check_only_reads_the_machine_and_writes_nothing(self):
         with tempfile.TemporaryDirectory() as temp:
             config = types.SimpleNamespace(registry=Path(temp) / "nodes.json", ssh_key=Path(temp) / "key", hub_node="hub", state_dir=Path(temp))
-            actions = []
+            actions, ssh_argvs = [], []
 
             def runner(argv, **kw):
                 if argv[:2] == ["ssh-keygen", "-F"]:
@@ -293,6 +293,7 @@ class SshAddTests(unittest.TestCase):
                     return types.SimpleNamespace(returncode=0, stdout="256 SHA256:abc nas (ED25519)\n")
                 if argv[0] == "ssh-keygen":
                     raise AssertionError("--check must not create the hub key")
+                ssh_argvs.append(argv)
                 payload = json.loads(__import__("base64").b64decode(payload_of(kw["input"])))
                 actions.append(payload["action"])
                 self.assertEqual(payload["files"], {})  # nothing to install
@@ -313,6 +314,11 @@ class SshAddTests(unittest.TestCase):
                                       registry_ops=ops, check_only=True)
             self.assertEqual(sorted(p.name for p in Path(temp).iterdir()), [])
         self.assertEqual(actions, ["check"])
+        # OpenSSH 8.5+ would otherwise add the node's other host keys to known_hosts: --check changes nothing.
+        self.assertEqual(len(ssh_argvs), 1)
+        self.assertIn("UpdateHostKeys=no", ssh_argvs[0])
+        self.assertEqual(ssh_argvs[0][ssh_argvs[0].index("UpdateHostKeys=no") - 1], "-o")
+        self.assertIn("StrictHostKeyChecking=yes", ssh_argvs[0])
         self.assertTrue(result["ok"] and result["checked"])
         self.assertEqual(result["hostKey"], "SHA256:abc")
         text = "\n".join(result["summary"])

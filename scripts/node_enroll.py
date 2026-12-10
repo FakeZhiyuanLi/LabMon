@@ -24,7 +24,7 @@ Nodes that are already enrolled:
 Nodes without Tailscale (any Linux machine you can SSH to):
 
   ssh-add <id> --target user@host --role TEXT [--port N] [--name TEXT] [--yes]
-  ssh-add <id> --target user@host --role TEXT --check
+  ssh-add <id> --target user@host --role TEXT [--port N] --check
                           read the machine and print what ssh-add would do, changing nothing (for agents: show it
                           to the owner, then run the same command with --yes only after they approve)
   ssh-remove --target user@host [--port N]   take the hub's key and readers off a node

@@ -187,8 +187,12 @@ SSH_FAILED = 255  # ssh's own exit status when it could not connect or log in; a
 
 
 def operator_ssh(target, port, script, runner=subprocess.run, timeout=120):
-    """Run a Python script on the node with the operator's own SSH access; the host must match known_hosts."""
-    argv = ["ssh", "-T", "-p", str(port), "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=10", target, "python3", "-"]
+    """Run a Python script on the node with the operator's own SSH access; the host must match known_hosts.
+
+    ``UpdateHostKeys=no``: OpenSSH 8.5 and newer may otherwise add the node's other host keys to the operator's
+    known_hosts, and ``--check`` promises to change nothing. The hub pins the key read before connecting either way."""
+    argv = ["ssh", "-T", "-p", str(port), "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "UpdateHostKeys=no",
+            "-o", "ConnectTimeout=10", target, "python3", "-"]
     try:
         result = runner(argv, input=script.encode(), capture_output=True, timeout=timeout, check=False)
     except subprocess.TimeoutExpired as error:

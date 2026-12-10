@@ -102,7 +102,8 @@ TOOLS = [
     _tool("dashboard_rollback", "Roll back the dashboard", "Re-apply an older version as a new version. History is kept.",
           ops.dashboard_rollback, {"version": {"type": "integer", "minimum": 0}}, ["version"], REPLACE),
     _tool("dashboard_reset", "Reset the dashboard", "Return to the built-in default layout as a new version.", ops.dashboard_reset, annotations=REPLACE),
-    _tool("nodes_status", "Status of every node", "From the hub's last poll: reachable or not, CPU, memory, disk, load, "
+    _tool("nodes_status", "Status of every node", "From the hub's last poll: reachable or not, CPU, memory, main disk use "
+          "(diskPercent), every watched file system's use (disks: mount and percent), load, "
           "uptime, temperature, CPU clock, thermal throttling, logged-in sessions (where the node shares them), failed "
           "services and container counts. Start here when asked how the homelab is doing.", ops.nodes_status),
     _tool("node_detail", "One node in detail", "Every metric, service and container (environment) the hub knows for one node.",

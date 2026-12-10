@@ -362,8 +362,9 @@ def ssh_check(target, port=22, runner=subprocess.run):
     if not re.fullmatch(r"[A-Za-z0-9._-]{1,64}@[A-Za-z0-9.-]{1,253}", target or ""):
         return {"verdict": "incompatible", "role": "ssh-node", "target": target, "checks": [
             {"id": "target", "level": "blocker", "message": "Give the target as user@host (no SSH aliases)."}]}
-    argv = ["ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=8", "-p", str(port), target,
-            "python3 -"]
+    # UpdateHostKeys=no: a check leaves your known_hosts as it is (OpenSSH 8.5+ may otherwise add the machine's other keys).
+    argv = ["ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "UpdateHostKeys=no", "-o", "ConnectTimeout=8",
+            "-p", str(port), target, "python3 -"]
     try:
         result = runner(argv, input=PROBE, capture_output=True, text=True, timeout=30, check=False)
     except (OSError, subprocess.TimeoutExpired) as error:
@@ -389,8 +390,10 @@ def ssh_check(target, port=22, runner=subprocess.run):
              "fix": "Your key there may run a fixed command (for example after enrolling that machine as a Tailscale node, "
                     "your key only prints LabMon's manifest). Use an account or key with a normal shell."}]}
     report = evaluate_remote(info)
+    add = f"python3 scripts/node_enroll.py ssh-add <id> --target {target} --role \"...\"" + (f" --port {port}" if port != 22 else "")
     return {"verdict": report.verdict(), "role": "ssh-node", "target": target, "machine": info, "checks": report.checks,
-            "next": f"python3 scripts/node_enroll.py ssh-add <id> --target {target} --role \"...\"" if report.verdict() != "incompatible" else
+            "next": f"{add} --check. Show the owner its summary and host-key fingerprint; only if they approve, run it again "
+                    "with --yes instead of --check." if report.verdict() != "incompatible" else
                     "Stop. Tell the owner what is blocking."}
 
 

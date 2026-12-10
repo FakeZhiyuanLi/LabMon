@@ -136,7 +136,25 @@ class SshCheckTests(unittest.TestCase):
                 "init": "openrc", "containers": ["docker"], "free": 10 ** 10}
         result = labmon_setup.ssh_check("pi@pi.lan", runner=self.runner(0, json.dumps(info) + "\n"))
         self.assertEqual(result["verdict"], "compatible")
-        self.assertIn("ssh-add", result["next"])
+        self.assertIn("ssh-add <id> --target pi@pi.lan", result["next"])
+
+    def test_next_is_the_check_first_then_yes(self):
+        # SETUP.md: ssh-add --check, show the owner the summary, then the same command with --yes.
+        info = {"system": "Linux", "release": "6.1", "machine": "aarch64", "python": "3.11.2", "proc": True, "busybox": False,
+                "init": "systemd", "containers": [], "free": 10 ** 10}
+        seen = []
+
+        def runner(argv, **kw):
+            seen.append(argv)
+            return subprocess.CompletedProcess(argv, 0, json.dumps(info), "")
+        result = labmon_setup.ssh_check("pi@pi.lan", runner=runner)
+        self.assertIn('ssh-add <id> --target pi@pi.lan --role "..." --check', result["next"])
+        self.assertIn("summary", result["next"])
+        self.assertIn("--yes instead of --check", result["next"])
+        self.assertNotIn("--port", result["next"])
+        self.assertIn("UpdateHostKeys=no", seen[0])  # the check leaves known_hosts alone
+        result = labmon_setup.ssh_check("pi@pi.lan", port=2222, runner=runner)
+        self.assertIn('--role "..." --port 2222 --check', result["next"])
 
     def test_problems_are_explained(self):
         cases = [(255, "Host key verification failed.", "host-key"), (255, "Permission denied (publickey).", "ssh"),
