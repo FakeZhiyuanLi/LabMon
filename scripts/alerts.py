@@ -994,10 +994,16 @@ class Notifier:
         for index, target in enumerate(self.targets):
             quiet = target.get("quiet_hours")
             if quiet and in_quiet_hours(quiet, now):  # a retry does not ring the phone in quiet hours either
+                held, what = self.held[index], f"alerts held for {target['type']} during its quiet hours"
                 for key, (event, _, due) in list(self.retrying[index].items()):
                     if due <= now:
                         del self.retrying[index][key]
-                        _merge(self.held[index], event, f"alerts held for {target['type']} during its quiet hours")
+                        # The retry is older than anything held for its alert: it goes under it, so a held resolve
+                        # still drops a firing message the target never got.
+                        newer = held.pop(key, None)
+                        _merge(held, event, what)
+                        if newer is not None:
+                            _merge(held, newer, what)
             items = self._for_target(index, self._route(index, batch, now), now)
             if muted:  # muted after it was held or queued for a retry: not sent while the mute lasts
                 items = [item for item in items if not (item[0]["status"] == "firing" and muted(item[0]["key"]))]

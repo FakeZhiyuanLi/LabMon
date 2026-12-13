@@ -458,6 +458,36 @@ class WithdrawTests(StoreCase):
         notifier.deliver([], now=local(0, 0) + 86400)
         self.assertEqual(sent, ["disk full"])
 
+    def test_a_retry_held_in_quiet_hours_does_not_replace_a_newer_held_resolve(self):
+        # The firing message fails a minute before 22:00; the resolve arrives at 22:00 and is held; the retry falls
+        # due at 22:00:10. The retry is older than the held resolve, so it goes under it: the target was never told,
+        # and nothing is sent in the morning.
+        sent, fail = [], [True]
+
+        def sender(target, event):
+            if fail[0]:
+                raise OSError("down")
+            sent.append(event["text"])
+        notifier = Notifier([{"type": "webhook", "url": self.URL, "quiet_hours": (1320, 420)}], sender=sender, batch_seconds=0)
+        down = {"status": "firing", "severity": "problem", "text": "alpha is not reporting", "key": "node:alpha:down", "at": "t"}
+        notifier.deliver([down], now=local(21, 59) + 40)
+        self.assertEqual(len(notifier.retrying[0]), 1)
+        fail[0] = False
+        notifier.deliver([{**down, "status": "resolved", "text": "alpha is reporting again"}], now=local(22, 0))
+        notifier.deliver([], now=local(22, 0) + 15)
+        self.assertEqual(notifier.retrying[0], {})
+        notifier.deliver([], now=local(7, 1) + 86400)
+        self.assertEqual(sent, [])
+        self.assertIsNone(notifier.next_retry(local(7, 1) + 86400))
+        # A held firing message for the alert is still replaced by its newer resolve; one never sent says so.
+        fail[0] = True
+        notifier.deliver([{**down, "key": "node:beta:down", "text": "beta is not reporting"}], now=local(21, 59) + 40 + 2 * 86400)
+        fail[0] = False
+        notifier.deliver([{**down, "key": "node:beta:down", "text": "beta is not reporting (still)"}], now=local(22, 0) + 2 * 86400)
+        notifier.deliver([], now=local(22, 0) + 15 + 2 * 86400)
+        notifier.deliver([], now=local(7, 1) + 3 * 86400)
+        self.assertEqual(sent, ["beta is not reporting"])
+
     def test_the_notifier_rechecks_the_clock_while_it_waits(self):
         # A wait does not count time the hub was suspended: long waits are cut into slices.
         notifier = Notifier([{"type": "webhook", "url": self.URL}], sender=lambda t, e: None, batch_seconds=0)
