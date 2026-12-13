@@ -1,7 +1,11 @@
 # Agent hooks
 
 Two hooks for Claude Code and Codex. Both use only the Python standard library and talk to the hub's
-tailnet MCP endpoint (`/mcp`), so the machine needs a login the hub's access policy names.
+tailnet MCP endpoint (`/mcp`), so the machine needs a login the hub's access policy names. A machine that
+Tailscale cannot identify (a tagged server, or any machine when the hub has no Tailscale) can use an
+access token instead: make one on the hub with `labmon token add NAME --role write` and put it in
+`LABMON_TOKEN` in the hook's environment, for example
+`LABMON_TOKEN=$(cat ~/.config/labmon/token) python3 ~/.local/share/labmon-agent/labmon_context.py --url ...`.
 
 **Install them with one command**, on the machine where the agent runs:
 

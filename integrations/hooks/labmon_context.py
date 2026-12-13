@@ -49,7 +49,8 @@ def ask_hub(url, arguments):
                        "params": {"name": "project_context", "arguments": arguments}}).encode()
     request = urllib.request.Request(url, data=body, method="POST", headers={
         "Content-Type": "application/json", "Accept": "application/json, text/event-stream",
-        "MCP-Protocol-Version": "2025-06-18"})
+        "MCP-Protocol-Version": "2025-06-18",
+        **({"Authorization": "Bearer " + os.environ["LABMON_TOKEN"].strip()} if os.environ.get("LABMON_TOKEN") else {})})
     with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
         text = response.read(2_000_000).decode("utf-8", "replace")
     if text.lstrip().startswith("event:") or text.lstrip().startswith("data:"):

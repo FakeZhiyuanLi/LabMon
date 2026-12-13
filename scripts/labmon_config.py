@@ -19,10 +19,10 @@ from urllib.parse import urlsplit
 
 try:
     from alerts import AlertConfig, AlertConfigError, parse_alerts
-    from tailnet_identity import ANYONE, LOCAL, ROLES, TAGGED, AccessPolicy
+    from tailnet_identity import ANYONE, LOCAL, ROLES, TAG_PREFIX, TAGGED, TOKEN_PREFIX, AccessPolicy
 except ImportError:  # pragma: no cover - imported as scripts.labmon_config
     from scripts.alerts import AlertConfig, AlertConfigError, parse_alerts
-    from scripts.tailnet_identity import ANYONE, LOCAL, ROLES, TAGGED, AccessPolicy
+    from scripts.tailnet_identity import ANYONE, LOCAL, ROLES, TAG_PREFIX, TAGGED, TOKEN_PREFIX, AccessPolicy
 
 DEFAULT_CONFIG = Path("~/.config/labmon/config.json")
 CONFIG_ENV = "LABMON_CONFIG"
@@ -37,8 +37,10 @@ TAILSCALE_CANDIDATES = ("tailscale", "/usr/local/bin/tailscale", "/opt/homebrew/
 KNOWN_KEYS = {
     "tailnet_domain", "hub_node", "bind", "port", "state_dir", "node_user",
     "registry", "collector_port", "poll_seconds", "access", "check_hosts", "public_mcp",
-    "history_days", "alerts", "ssh_key", "lifecycle", "collector_passwords",
+    "history_days", "alerts", "ssh_key", "lifecycle", "collector_passwords", "public_origins",
 }
+ACCESS_KEYS = {"users", "tokens", "tailscale_serve"}
+MAX_PUBLIC_ORIGINS = 10
 MAX_CHECK_HOSTS = 50
 # Tailscale's own address ranges: a hub bound to one of them still knows its callers through tailscale whois.
 TAILSCALE_NETWORKS = (ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48"))
@@ -46,6 +48,8 @@ WITHOUT_TAILSCALE_DOCS = "https://docs.labmon.betanine.dev/start/install/#withou
 # A login exactly as `tailscale whois` reports it: user@example.com on Tailscale and with Headscale's OIDC
 # users, a bare name such as alice for Headscale's own users.
 LOGIN = re.compile(r"^[^\s\"'<>\\]{1,254}$")
+# A Tailscale ACL tag as whois reports it in Node.Tags.
+TAG = re.compile(r"^tag:[A-Za-z][A-Za-z0-9-]{0,62}$")
 
 
 class ConfigError(ValueError):
@@ -80,6 +84,8 @@ class LabMonConfig:
     collector_passwords: Path = Path("~/.config/labmon/collector-passwords.json").expanduser()
     # Days without activity before something is called quiet, and before it is worth archiving.
     lifecycle: tuple = (("quiet_days", 30), ("sunset_days", 90))
+    # Origins people open the dashboard at through a reverse proxy, tailscale serve or a tunnel (see _public_origins).
+    public_origins: tuple = ()
 
     @property
     def lifecycle_rules(self) -> dict:
@@ -91,6 +97,20 @@ class LabMonConfig:
         if self.tailnet_domain:
             return f"{self.hub_node}.{self.tailnet_domain}"
         return "localhost" if ipaddress.ip_address(self.bind).is_loopback else self.bind
+
+    @property
+    def hub_ssh_target(self) -> str:
+        """What to give ssh to reach the hub from another computer. A loopback hub without a tailnet name is known
+        only as "localhost", which on the user's own computer is that computer, so name this machine instead."""
+        if self.tailnet_domain or self.bind == BIND_TAILSCALE or not ipaddress.ip_address(self.bind).is_loopback:
+            return self.hub_hostname
+        import getpass
+        import socket
+        try:
+            user = getpass.getuser()
+        except Exception:  # no login name in the environment or the password database
+            user = "you"
+        return f"{user}@{socket.gethostname()}"
 
     def node_hostname(self, hostname: str) -> str:
         return f"{hostname}.{self.tailnet_domain}" if self.tailnet_domain else hostname
@@ -132,27 +152,65 @@ def _bind(value) -> str:
     return value
 
 
-def _access(value) -> AccessPolicy:
-    """{"users": {"<tailscale login>" | "*" | "local": "read" | "propose" | "write"}}"""
+def _access(value, base: Path, bind: str) -> AccessPolicy:
+    """{"users": {"<tailscale login>" | "*" | "local" | "tag:<name>": "read" | "propose" | "write"},
+    "tokens": "access-tokens.json", "tailscale_serve": false}; only users is required."""
     if value is None:
         return AccessPolicy()
-    if not isinstance(value, dict) or set(value) != {"users"} or not isinstance(value["users"], dict) or not value["users"]:
-        raise ConfigError('access must be {"users": {"<tailscale login>": "read" | "propose" | "write"}}')
+    if (not isinstance(value, dict) or "users" not in value or set(value) - ACCESS_KEYS
+            or not isinstance(value["users"], dict) or not value["users"]):
+        raise ConfigError('access must be {"users": {"<tailscale login>": "read" | "propose" | "write"}}, '
+                          'optionally with "tokens" and "tailscale_serve"')
     pairs = []
     for login, role in value["users"].items():
-        if login == TAGGED or (login not in (ANYONE, LOCAL) and not LOGIN.fullmatch(login)):
+        if login.startswith(TAG_PREFIX):
+            if not TAG.fullmatch(login):
+                raise ConfigError(f"access.users: {login!r} is not a Tailscale tag such as tag:server")
+        elif login == TAGGED or login.startswith(TOKEN_PREFIX) or (login not in (ANYONE, LOCAL) and not LOGIN.fullmatch(login)):
             raise ConfigError(f'access.users: {login!r} is not a Tailscale login (user@example.com, or a Headscale '
-                              'user name), "*" or "local"')
+                              'user name), a tag (tag:server), "*" or "local"; access tokens are made with labmon token add')
         if role not in ROLES:
             raise ConfigError(f"access.users[{login!r}] must be one of " + ", ".join(ROLES))
         pairs.append((login, role))
-    return AccessPolicy(tuple(sorted(pairs)))
+    serve = value.get("tailscale_serve", False)
+    if type(serve) is not bool:
+        raise ConfigError("access.tailscale_serve must be true or false")
+    if serve and (bind == BIND_TAILSCALE or not ipaddress.ip_address(bind).is_loopback):
+        # Only a loopback connection can have come through tailscale serve on this machine; anyone else could send the header.
+        raise ConfigError('access.tailscale_serve needs "bind": "127.0.0.1", with tailscale serve forwarding to it')
+    tokens = _path(value.get("tokens", "access-tokens.json"), "access.tokens", base)
+    return AccessPolicy(tuple(sorted(pairs)), tokens_file=str(tokens), tailscale_serve=serve)
 
 
-def identifies_callers(bind: str) -> bool:
+def _public_origins(value) -> tuple:
+    """["https://hub.example-tailnet.ts.net", "https://example.com/labmon"]: where people open the dashboard through a
+    reverse proxy, tailscale serve or a tunnel. The Host and Origin checks accept them; a path is a prefix for links."""
+    if value is None:
+        return ()
+    if not isinstance(value, list) or len(value) > MAX_PUBLIC_ORIGINS:
+        raise ConfigError(f"public_origins must be a list of at most {MAX_PUBLIC_ORIGINS} addresses such as https://labmon.example.com")
+    origins = []
+    for url in value:
+        try:
+            parsed = urlsplit(url) if isinstance(url, str) else None
+            port = parsed.port if parsed else None
+        except ValueError:
+            parsed = None
+        path = parsed.path.rstrip("/") if parsed else ""
+        if (not parsed or parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username or parsed.password
+                or parsed.query or parsed.fragment or (path and not re.fullmatch(r"(/[A-Za-z0-9._~-]+)+", path))):
+            raise ConfigError(f"public_origins: {url!r} must be an address such as https://labmon.example.com, "
+                              "optionally with a path prefix such as /labmon")
+        host = f"[{parsed.hostname}]" if ":" in parsed.hostname else parsed.hostname
+        origins.append(f"{parsed.scheme}://{host}{f':{port}' if port else ''}{path}")
+    return tuple(dict.fromkeys(origins))
+
+
+def identifies_callers(bind: str, tailscale_serve: bool = False) -> bool:
     """Whether a hub with this bind can tell who is calling. Only Tailscale can: on "tailscale" or a Tailscale address
-    the hub asks tailscale whois. On any other address only the hub machine itself (loopback) is known, as "local"."""
-    if bind == BIND_TAILSCALE:
+    the hub asks tailscale whois, and behind tailscale serve (access.tailscale_serve) it reads the login serve passes
+    on. On any other address only the hub machine itself (loopback) is known, as "local"."""
+    if bind == BIND_TAILSCALE or tailscale_serve:
         return True
     try:
         address = ipaddress.ip_address(bind)
@@ -164,20 +222,33 @@ def identifies_callers(bind: str) -> bool:
 def access_problems(config: "LabMonConfig") -> list:
     """(problem, fix) pairs for an access policy that cannot work with this bind. The hub still starts and stays
     closed: nobody it cannot identify gets in. The hub prints these at startup and setup check lists them."""
-    if not config.access.enabled or identifies_callers(config.bind):
+    if config.access.tailscale_serve:
+        problems = []
+        if any(login == LOCAL for login, _ in config.access.users):
+            problems.append(("access.users names \"local\", but access.tailscale_serve is on, so \"local\" never matches: "
+                             "every loopback request must come through tailscale serve with a login (or carry an access token).",
+                             "Remove \"local\", or use an access token (labmon token add) for agents and scripts on the hub."))
+        if not config.public_origins:
+            problems.append(("access.tailscale_serve is on but public_origins is empty, so the hub refuses the address "
+                             "tailscale serve uses, and the links it gives agents point at a port only 127.0.0.1 can reach.",
+                             "Add the serve address to public_origins, for example [\"https://"
+                             + (config.hub_hostname if config.tailnet_domain else "hub.example-tailnet.ts.net")
+                             + "\"] (no port for HTTPS on 443)."))
+        return problems
+    if not config.access.enabled or identifies_callers(config.bind, config.access.tailscale_serve):
         return []
     logins = [login for login, _ in config.access.users if login != LOCAL]
     has_local = any(login == LOCAL for login, _ in config.access.users)
     loopback = ipaddress.ip_address(config.bind).is_loopback
     problems = []
-    if not loopback:
+    if not loopback and not _has_tokens(config.access.tokens_file):  # with tokens it is an agents-only hub, on purpose
         problems.append((
             f"bind is {config.bind}, not Tailscale or 127.0.0.1, and there is an access policy, so nobody can open "
             "the dashboard: without Tailscale LabMon cannot tell who is calling, and \"local\" matches only "
-            "connections to 127.0.0.1.",
-            "Set \"bind\" to \"127.0.0.1\" and open the dashboard through an SSH tunnel (recommended), or remove "
-            "\"access\" so that anyone on that network can view and change LabMon. See \"Without Tailscale\": "
-            + WITHOUT_TAILSCALE_DOCS))
+            "connections to 127.0.0.1. Only agents and scripts with an access token (labmon token add) get in.",
+            "Set \"bind\" to \"127.0.0.1\" and open the dashboard through an SSH tunnel (recommended), remove "
+            "\"access\" so that anyone on that network can view and change LabMon, or keep it for agents only and "
+            "make them access tokens. See \"Without Tailscale\": " + WITHOUT_TAILSCALE_DOCS))
     if logins:
         names = ", ".join(f'"{login}"' for login in logins)
         problems.append((
@@ -187,6 +258,15 @@ def access_problems(config: "LabMonConfig") -> list:
             "\"127.0.0.1\"). Use {\"local\": \"write\"}, or set \"bind\" to \"tailscale\" to use logins. "
             "See \"Without Tailscale\": " + WITHOUT_TAILSCALE_DOCS))
     return problems
+
+
+def _has_tokens(path) -> bool:
+    """Whether the access-token file holds at least one entry; a missing or broken file has none."""
+    try:
+        tokens = json.loads(Path(path).read_text(encoding="utf-8")).get("tokens") if path else None
+    except (OSError, ValueError, AttributeError):
+        return False
+    return isinstance(tokens, dict) and bool(tokens)
 
 
 def _check_hosts(value) -> tuple:
@@ -284,7 +364,7 @@ def parse_config(document, base: Path) -> LabMonConfig:
         registry=_path(document.get("registry", "nodes.json"), "registry", base),
         collector_port=_port(document.get("collector_port", 61208), "collector_port"),
         poll_seconds=poll,
-        access=_access(document.get("access")),
+        access=_access(document.get("access"), base, bind),
         check_hosts=_check_hosts(document.get("check_hosts")),
         public_mcp=_public_mcp(document.get("public_mcp"), document.get("port", 8187)),
         history_days=days,
@@ -292,6 +372,7 @@ def parse_config(document, base: Path) -> LabMonConfig:
         ssh_key=_path(document.get("ssh_key", "ssh/labmon_ed25519"), "ssh_key", base),
         collector_passwords=_path(document.get("collector_passwords", "collector-passwords.json"), "collector_passwords", base),
         lifecycle=_lifecycle(document.get("lifecycle")),
+        public_origins=_public_origins(document.get("public_origins")),
     )
 
 

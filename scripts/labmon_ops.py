@@ -24,7 +24,8 @@ from catalog_store import KINDS, TRUST_NOTE, CatalogError, CatalogStore, summary
 from dashboard_spec import SpecError, describe as describe_catalog, validate
 from health_checks import check_hosts as allowed_check_hosts
 from dashboard_store import DashboardError, DashboardStore
-from labmon_config import ConfigError, config_path, load_config, tailscale_binary
+import access_tokens
+from labmon_config import ConfigError, config_path, identifies_callers, load_config, tailscale_binary
 from node_registry import RegistryError
 from oauth_store import OAuthError, OAuthStore
 from project_context import build_context, find_project
@@ -69,6 +70,8 @@ class Context:
         return [p["id"] for p in self.store.projects()]
 
     def base_url(self):
+        if self.config.public_origins:  # people open the dashboard through a proxy, tailscale serve or a tunnel
+            return self.config.public_origins[0]
         if self.config.bind == "tailscale":
             host = self.config.hub_hostname
         else:
@@ -503,6 +506,8 @@ def backup(ctx, output=None):
             source.backup(dest)  # safe while the hub is writing
         files = {"tracker.sqlite3": copy, "config.json": config_path(ctx.config_file), "nodes.json": ctx.config.registry,
                  "collector-passwords.json": ctx.config.collector_passwords}
+        if ctx.config.access.tokens_file:  # hashes only, but restoring them keeps every agent's token working
+            files["access-tokens.json"] = ctx.config.access.tokens_file
         old_umask = os.umask(0o077)
         try:
             with tarfile.open(target, "w:gz") as archive:
@@ -521,16 +526,72 @@ def backup(ctx, output=None):
             "note": "Contains your config and collector passwords, which are secrets. Keep it private."}
 
 
+def _token_file(ctx):
+    if not ctx.config.access.enabled:
+        raise OpError("This hub has no access policy (access.users), so it checks no tokens: anyone who can reach it is "
+                      "let in. Add an access policy to the config first.")
+    return ctx.config.access.tokens_file
+
+
+def token_add(ctx, name, role):
+    """Make an access token for an agent or script; only its hash is kept. Never an MCP tool."""
+    try:
+        token = access_tokens.add_token(_token_file(ctx), name, role)
+    except access_tokens.TokenError as error:
+        raise OpError(str(error)) from error
+    return {"name": name, "role": role, "token": token,
+            "note": "Shown only now: LabMon keeps just its hash. Send it as the header \"Authorization: Bearer <token>\" to "
+                    "/mcp or the API (labmon mcp-config shows agent settings). It works at once; revoke it with "
+                    f"labmon token revoke {name}."}
+
+
+def token_list(ctx):
+    try:
+        return {"tokens": access_tokens.list_tokens(_token_file(ctx)), "file": _token_file(ctx)}
+    except access_tokens.TokenError as error:
+        raise OpError(str(error)) from error
+
+
+def token_revoke(ctx, name):
+    try:
+        removed = access_tokens.revoke_token(_token_file(ctx), name)
+    except access_tokens.TokenError as error:
+        raise OpError(str(error)) from error
+    if not removed:
+        raise OpError(f"no token named {name}")
+    return {"revoked": name, "note": "Refused from the next request on; no restart needed."}
+
+
 def mcp_config(ctx):
     """Ready-to-paste MCP settings for common agents, for this hub."""
-    host = ctx.config.hub_hostname
-    return {"over_ssh": {
-                "claude_code": f"claude mcp add labmon -- ssh {host} labmon mcp",
+    config = ctx.config
+    host = config.hub_ssh_target
+    over_ssh = {"claude_code": f"claude mcp add labmon -- ssh {host} labmon mcp",
                 "codex": f"codex mcp add labmon -- ssh {host} labmon mcp",
-                "json": {"mcpServers": {"labmon": {"command": "ssh", "args": [host, "labmon", "mcp"]}}}},
-            "over_tailnet": ({"url": ctx.base_url() + "/mcp", "claude_code": f"claude mcp add --transport http labmon {ctx.base_url()}/mcp",
-                              "note": "Needs an access policy that names your Tailscale login."}
-                             if ctx.config.access.enabled else {"note": "Off: add an access policy to the config to serve /mcp."}),
+                "json": {"mcpServers": {"labmon": {"command": "ssh", "args": [host, "labmon", "mcp"]}}}}
+    if host != config.hub_hostname:  # a loopback hub without Tailscale: name this machine, not "localhost"
+        over_ssh["note"] = (f"Run these on your own computer; {host} is this hub (use a name or address that reaches it "
+                            "from there). On the hub itself the command is just: labmon mcp")
+    url = ctx.base_url() + "/mcp"
+    if not config.access.enabled:
+        over_http = {"note": "Off: add an access policy (access.users) to the config to serve /mcp."}
+    else:
+        if identifies_callers(config.bind, config.access.tailscale_serve):
+            note = ("Uses your Tailscale login, which the access policy must name. A tagged device needs a \"tag:<name>\" "
+                    "entry, or an access token (with_token).")
+        elif ipaddress.ip_address(config.bind).is_loopback:
+            note = (f"Through an SSH tunnel to the hub (ssh -N -L {config.port}:127.0.0.1:{config.port} {host}); the "
+                    "\"local\" entry of the access policy gives its role, or an access token gives its own (with_token).")
+        else:
+            note = "This hub is not on Tailscale, so it cannot tell who is calling: use an access token (with_token)."
+        over_http = {"url": url, "claude_code": f"claude mcp add --transport http labmon {url}", "note": note,
+                     "with_token": {
+                         "make_one": "labmon token add NAME --role read|propose|write (on the hub; prints the token once)",
+                         "claude_code": f'claude mcp add --transport http labmon {url} --header "Authorization: Bearer $LABMON_TOKEN"',
+                         "codex": f"codex mcp add labmon --url {url} --bearer-token-env-var LABMON_TOKEN",
+                         "json": {"mcpServers": {"labmon": {"type": "http", "url": url,
+                                                            "headers": {"Authorization": "Bearer ${LABMON_TOKEN}"}}}}}}
+    return {"over_ssh": over_ssh, "over_http": over_http,
             "try_these": ["What is the state of my homelab right now? Anything I should look at?",
                           "Why is <node> slow? Check its CPU, memory and history for the last 6 hours.",
                           "Add a 7-day disk chart for <node> to the home page and give me the preview link.",

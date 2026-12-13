@@ -58,7 +58,8 @@ is visible on the tailnet is never adopted automatically.
 | `scripts/mcp_server.py` | The operations as MCP tools, over stdio and HTTP |
 | `scripts/public_mcp.py`, `scripts/oauth_store.py` | The public endpoint for chat apps: OAuth 2.1 with owner approval |
 | `scripts/health_checks.py` | Health checks, limited to allowed hosts |
-| `scripts/tailnet_identity.py` | Identifies callers with `tailscale whois`; access roles |
+| `scripts/tailnet_identity.py` | Identifies callers with `tailscale whois`; access roles and tag entries |
+| `scripts/access_tokens.py` | Access tokens for agents and scripts Tailscale cannot identify (hashes only) |
 | `scripts/node_registry.py` | Registry validation, Tailscale comparison and retire |
 | `agent/glances-requirements.txt`, `scripts/check_pins.py` | The collector's pinned packages, and a check of them against PyPI's advisories |
 | `scripts/node_enroll.py` | Bundle, deliver, enroll, and SSH nodes |

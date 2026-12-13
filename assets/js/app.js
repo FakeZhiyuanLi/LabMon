@@ -218,11 +218,14 @@ function renderViewer(viewer) {
     // No access policy: say so, since anyone who can reach the hub can change projects and tasks.
     const scope = viewer.scope === "network" ? "your network" : "your tailnet";
     html = `<span class="viewer-text"><b>Open to ${scope}</b><small>no access policy</small></span>`;
-    el.title = "This hub has no access policy, so any device that can reach it can edit projects and tasks (settings only on the hub itself). Add \"access\" to the hub config.";
+    el.title = "This hub has no access policy, so any device that can reach it can edit projects and tasks (settings only from the hub machine). Add \"access\" to the hub config.";
   } else if (viewer?.identified) {
-    const name = viewer.name || viewer.login || "Unknown";
+    const tags = viewer.tags || [];
+    const name = (tags.length && viewer.node) || viewer.name || viewer.login || "Unknown";
     html = `<span class="avatar" aria-hidden="true">${esc(initials(name))}</span><span class="viewer-text"><b>${esc(name)}</b><small>${esc(viewer.role || "no access")}</small></span>`;
-    el.title = `Signed in through Tailscale as ${viewer.login || "an unknown device"}${viewer.node ? " on " + viewer.node : ""}`;
+    el.title = tags.length
+      ? `Tagged device ${viewer.node || ""} (${tags.join(", ")}): its role comes from its tags`
+      : `Signed in through Tailscale as ${viewer.login || "an unknown device"}${viewer.node ? " on " + viewer.node : ""}`;
   }
   el.hidden = !html;
   if (el.dataset.html !== html) {

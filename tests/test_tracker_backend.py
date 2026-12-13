@@ -328,7 +328,7 @@ class HTTPTests(unittest.TestCase):
 
     def test_static_allowlist_and_json_health(self):
         self.assertEqual(self.request("GET", "/index.html")[0], 200)
-        self.assertEqual(self.request("GET", "/")[2]["Location"], "/index.html")
+        self.assertEqual(self.request("GET", "/")[2]["Location"], "index.html")  # relative: works under a path prefix
         self.assertTrue(json.loads(self.request("GET", "/healthz")[1])["ok"])
         for path in ("/.env", "/README.md", "/scripts/tracker_backend.py", "/%2e%2e/README.md", "/api/history?node=evil&range=1h"):
             self.assertIn(self.request("GET", path)[0], (400, 404))
