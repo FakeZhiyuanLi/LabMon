@@ -82,11 +82,13 @@ labmon token add ci-server --role write
 ```
 
 The client sends it as `Authorization: Bearer <token>`, to `/mcp` and the
-API. The hub checks a token before anything else, gives it the role it was
+API. Only a value that starts with `lmt_` counts as a token; any other bearer
+value (a proxy's own OAuth or OIDC token) is ignored. The hub checks a token before anything else, gives it the role it was
 made with, and refuses a wrong or revoked one outright, without falling back
 to the caller's Tailscale identity. It keeps only a SHA-256 hash of each
 token, in `access-tokens.json` next to the config (mode 0600), and never logs
-one. A refused token gets `401` with `WWW-Authenticate: Bearer
+one. A token file that other users can change, or that another user owns,
+accepts no token until its mode or owner is fixed (Settings > Health says so). A refused token gets `401` with `WWW-Authenticate: Bearer
 error="invalid_token"`; if the token file is broken, no token works until it
 is fixed, and the refusal and Settings > Health say so. Tokens count only on a hub with an access policy. `labmon token list`
 and `labmon token revoke NAME` manage them; see
@@ -111,7 +113,18 @@ can send `Tailscale-User-Login` themselves and claim any login in the policy,
 who can forward a port to it over SSH (`ssh -L`). Without the option such a
 caller gets only the `"local"` role, so turning it on can raise their access.
 Turn it on only when nobody else has a shell or SSH port forwarding on the hub.
+Every other reverse proxy on the hub (nginx, Caddy) must also remove the
+`Tailscale-User-*` headers from what it forwards: proxies pass a client's own
+headers on by default, so anyone who can reach that proxy could claim any login.
+The hub warns when `public_origins` lists an address other than a `*.ts.net`
+HTTPS address while the option is on.
 :::
+
+A proxy or `tailscale serve` on the hub that forwards to the hub's Tailscale
+address (not `127.0.0.1`) would make `tailscale whois` name the hub's owner for
+every caller. The hub does not identify such requests, nor requests that carry
+`tailscale serve` or Funnel headers while `tailscale_serve` is off, so they are
+refused rather than given the owner's role.
 
 Anything that reaches `127.0.0.1` on the hub gets the `"local"` role: another
 account on that machine, anyone who may forward a port to it over SSH, and a

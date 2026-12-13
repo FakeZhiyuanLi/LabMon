@@ -13,9 +13,9 @@ description: How the hub, the nodes and the dashboard fit together, and where ea
  │ health checks, alert rules         │
  │ SQLite: history, projects, layouts │
  └──┬──────────────┬───────────────┬──┘
-    │ Glances API  │ SSH, forced   │ ntfy,
-    ▼ :61208       ▼ command       ▼ webhook,
- Tailscale node  SSH node        Telegram
+    │ Glances API  │ SSH, forced   │ ntfy, webhook,
+    ▼ :61208       ▼ command       ▼ Telegram, email
+ Tailscale node  SSH node
  Glances +       readers run
  readers         per poll
 ```
@@ -27,7 +27,7 @@ description: How the hub, the nodes and the dashboard fit together, and where ea
   one SQLite file.
 - Each **Tailscale node** runs a pinned Glances bound to its Tailscale address,
   plus LabMon's read-only readers for services, facts (clocks, throttling,
-  logins), containers and processes.
+  logins, GPUs), containers, processes and storage health (pools, RAID, SMART).
 - An **SSH node** runs nothing permanently. The hub calls the same readers
   over SSH with a key whose only allowed command prints one reading.
 - The **front end** is plain ES modules with no build step. It renders the
@@ -55,6 +55,7 @@ is visible on the tailnet is never adopted automatically.
 | `scripts/dashboard_store.py` | Dashboard versions, proposals, apply and rollback |
 | `scripts/labmon.py`, `bin/labmon` | The CLI for people and agents |
 | `scripts/labmon_ops.py` | The operations shared by the CLI and the MCP server |
+| `scripts/labmon_hooks.py` | `labmon hooks install`: adds the agent hooks to Claude Code and Codex |
 | `scripts/mcp_server.py` | The operations as MCP tools, over stdio and HTTP |
 | `scripts/public_mcp.py`, `scripts/oauth_store.py` | The public endpoint for chat apps: OAuth 2.1 with owner approval |
 | `scripts/health_checks.py` | Health checks, limited to allowed hosts |

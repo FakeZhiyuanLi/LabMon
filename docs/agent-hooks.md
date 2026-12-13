@@ -54,16 +54,22 @@ Options:
 | `--dry-run` | Print the changes and the new hook lists (not the rest of the file, which can hold keys), and change nothing |
 | `--no-context` | Install only the agent state hook |
 | `--python CMD` | How the agent starts Python. Default `python3`, on Windows `py -3`; without it, an existing LabMon entry keeps its own |
+| `--token-file FILE` | Send the access token in FILE with every hook (`LABMON_TOKEN=$(cat FILE)`), for a hub that cannot identify this machine |
 | `--dir DIR` | Where the scripts go. Default `~/.local/share/labmon-agent` |
 
 `$LABMON_MCP_URL` can replace `--url`.
 
 A machine that Tailscale cannot identify (a tagged server, or any machine
 when the hub has no Tailscale) needs an access token: make one on the hub
-with `labmon token add NAME --role write`, and set `LABMON_TOKEN` in the
-agent's environment or before each hook command, for example
-`LABMON_TOKEN=$(cat ~/.config/labmon/token) python3 ...`. Running the command
-again keeps that prefix, and new entries get the same `LABMON_TOKEN`.
+with `labmon token add NAME --role write`, save it in a file only you can
+read (`chmod 600`), and pass `--token-file FILE`: every LabMon hook then
+starts with `LABMON_TOKEN=$(cat FILE)`, so the token itself is not written
+into the settings file. You can also set `LABMON_TOKEN` in the agent's
+environment yourself. Running the command again keeps a `LABMON_TOKEN` prefix,
+and new entries get the same one, as long as `--url` names the same hub; with
+the address of another hub the old token is removed (it belongs to the old
+hub), and the command says so. `--dry-run` hides a literal token in what it
+prints. `--token-file` is not available on Windows.
 
 Then:
 

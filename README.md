@@ -336,7 +336,8 @@ python3 scripts/node_enroll.py ssh-add nas --target admin@nas.lan --role "Storag
 With `--check` it only reads the node and prints what it would do; nothing
 changes. Without it, it uses your own SSH access once to:
 
-- copy three read-only readers to `~/.local/share/labmon-agent` on the node;
+- copy LabMon's read-only readers to `~/.local/share/labmon-agent` on the node
+  (or the folder given with `--agent-dir`);
 - suggest a service list in `~/.config/labmon-agent/services.json` (Docker
   containers included), with an `environments` block when Incus, Podman,
   Proxmox VE or libvirt is there, so the node's containers and VMs show up
@@ -534,7 +535,7 @@ What it does not change:
 
 ```
  browser or agent on the tailnet
-        │  HTTP (or MCP at /mcp), Tailscale IP only, role from tailscale whois
+        │  HTTP (or MCP at /mcp), Tailscale IP only, role from tailscale whois or an access token
         ▼
  ┌──────────────────────────── hub ────────────────────────────┐
  │ scripts/serve.py      static UI + JSON API + /mcp           │
@@ -552,7 +553,7 @@ What it does not change:
  │ Glances (venv, Tailscale IP only) │   │ agent/read_node.py prints    │
  │   └─ readers, run as AMPs:        │   │ one reading; nothing listens │
  │      read_services, _environments,│   └──────────────────────────────┘
- │      _facts, _processes           │
+ │      _facts, _processes, _storage │
  └───────────────────────────────────┘
 ```
 
@@ -570,6 +571,7 @@ What it does not change:
 | `scripts/dashboard_store.py` | Dashboard versions, proposals, apply and rollback (SQLite) |
 | `scripts/labmon.py`, `bin/labmon` | The agent-facing CLI |
 | `scripts/labmon_ops.py` | The operations shared by the CLI and the MCP server |
+| `scripts/labmon_hooks.py` | `labmon hooks install`: adds the agent hooks to Claude Code and Codex |
 | `scripts/mcp_server.py` | The operations as MCP tools: over stdio (`labmon mcp`) and over HTTP (`/mcp`) |
 | `scripts/public_mcp.py`, `scripts/oauth_store.py` | The public endpoint for chat apps: OAuth 2.1 with owner approval |
 | `scripts/health_checks.py` | HTTP health checks for `http-check` widgets, limited to allowed hosts |
@@ -579,6 +581,7 @@ What it does not change:
 | `integrations/instructions.md` | The same workflow for any agent's instructions file |
 | `docs/providers.md` | Connecting Codex, Gemini CLI, Cursor, VS Code and other agents |
 | `assets/js/dashboard.js`, `assets/js/widgets.js` | Render the navigation and pages from the spec |
+| `assets/js/nodefilter.js` | Node filters by text, status, tag and role |
 | `scripts/node_registry.py` | Registry validation, Tailscale comparison and retire |
 | `scripts/node_enroll.py`, `scripts/node_ssh.py` | Bundle, deliver and enroll; adding and removing SSH nodes |
 | `agent/glances-requirements.txt`, `scripts/check_pins.py` | The collector's pinned packages, and a check of them against PyPI's advisories |

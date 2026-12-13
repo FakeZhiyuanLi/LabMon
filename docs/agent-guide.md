@@ -234,7 +234,7 @@ project's state without being told to, and leave it updated for the next one:
    over HTTP.
 
 To make step 1 automatic, install the session-start hook for Claude Code or
-Codex (`labmon hooks install`; see [Install the agent hooks](agent-hooks.md)).
+Codex (`python3 scripts/labmon.py hooks install` in a LabMon checkout on the agent's machine; see [Install the agent hooks](agent-hooks.md)).
 It looks up the session's folder and Git remote and adds the project's
 context to the session before the first prompt. It prints nothing when no
 project matches or the hub is unreachable. Step 2 comes from the

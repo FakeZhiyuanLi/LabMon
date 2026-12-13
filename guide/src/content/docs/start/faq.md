@@ -65,7 +65,7 @@ Little. On Linux the hub and the node collector are each limited to 256 MB of
 memory by their service units. The hub reads at most 32 nodes at once, so its
 memory does not grow when many nodes hang. The database takes about 2 MB per
 node for the last 24 hours and about 4 MB per node after 90 days; the hub
-writes 40 to 55 MB a day per node at the default 15-second poll. See
+writes about 37 to 55 MB a day per node at the default 15-second poll (less per node in larger labs). See
 [Polling and disk use](/operations/running/#polling-and-disk-use) for a table
 by node count. **Settings → Health** shows the database size and free disk.
 
@@ -84,7 +84,7 @@ the internet. LabMon uses the internet only to:
 ### Is it safe to put on the internet?
 
 Do not. The dashboard binds only to the hub's Tailscale address, and Tailscale
-is its only login. It refuses wildcard and public addresses, and it refuses
+is its main login (agents and scripts it cannot identify use access tokens). It refuses wildcard and public addresses, and it refuses
 requests through a proxy or another name unless you list that address in
 `public_origins` (meant for `tailscale serve` and proxies inside your
 network). Reach it through your tailnet (or an SSH tunnel) instead. The

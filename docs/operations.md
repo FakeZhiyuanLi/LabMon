@@ -33,7 +33,9 @@ memory limit and 3 °C below the temperature limit. So a disk that hovers at
 must be at or above the limit on every poll of the wait; one reading below
 the limit cancels the wait. The
 resolved message says what changed, for example "Disk on nas is back below
-90%" or "nas is reporting again".
+90%" or "nas is reporting again". The alert list (and `labmon alerts`,
+`alerts_list`) keeps what was wrong for a resolved alert, with the resolve
+text beside it (`resolvedText`).
 
 How throttling is detected: throttle events on Intel, the speed limit on
 macOS, and on CPUs without a counter (AMD) a CPU that is hot, busy and well
@@ -169,7 +171,9 @@ set its own. During quiet hours a target's messages are **held, not
 dropped**. When the quiet hours end, it gets what is still true, as one
 message if there are four or more: an alert that fired and cleared during
 the quiet hours is not sent at all, and one that fired before and cleared
-during them is sent as resolved. Held messages are kept in memory only, so
+during them is sent as resolved. A message that failed and falls due for
+another try during quiet hours is held too. A "waiting for you" message about
+an agent you answered meanwhile is dropped. Held messages are kept in memory only, so
 a hub restart drops them. To be woken for real problems only, add a second
 target with `"min_severity": "problem"` and `"quiet_hours": null`:
 
@@ -253,7 +257,9 @@ the alert list (marked **Muted**) and in the activity feed; only their
 messages are held back. If an alert that fired while muted still holds when
 the mute ends, it is sent then; if it cleared meanwhile, nothing is sent.
 An alert that was sent before the mute and clears during it sends no
-resolve message either. `labmon alerts silence`, `silences` and
+resolve message either. A message about a muted alert that was held for
+quiet hours or waiting for another try is not sent while the mute lasts, and
+is dropped if the alert clears during the mute. `labmon alerts silence`, `silences` and
 `unsilence` are other names for these commands.
 The alert list shows the mutes in effect with an **Unmute** button, and the
 activity feed records who muted what. Muting needs the `write` role; without
@@ -400,6 +406,9 @@ restart the hub:
   policy its users get the `"local"` role; without a policy they can change
   settings too. Do not give `"local"` more than you would give everyone who
   can reach the proxy.
+- An `Authorization: Bearer` header is LabMon's only when its value starts
+  with `lmt_` (an access token). A proxy that passes its own OAuth or OIDC
+  token upstream is ignored, and the caller is identified as above.
 
 **tailscale serve (HTTPS on your tailnet).** `tailscale serve` passes on the
 caller's Tailscale login in the `Tailscale-User-Login` header. LabMon trusts
@@ -427,9 +436,22 @@ machine, or anyone who can forward a port to it over SSH (`ssh -L`). Turn
 this on only when nobody else has a shell or SSH port forwarding on the hub.
 Keep the serve address in `public_origins`: without it the hub refuses
 requests for that address and gives agents a URL on `127.0.0.1`, and
-`labmon setup check` and the hub's log warn about it. Do not point `tailscale serve`
-at the hub's Tailscale address instead of `127.0.0.1`: the hub would then see
-every caller as the hub machine itself.
+`labmon setup check` and the hub's log warn about it.
+
+Do not point `tailscale serve` (or a proxy on the hub) at the hub's Tailscale
+address instead of `127.0.0.1`: `tailscale whois` would then name the hub's
+owner for every caller. The hub refuses to identify such requests (they are
+denied), and it also refuses requests that carry `tailscale serve` or Funnel
+headers while `tailscale_serve` is off; `labmon setup check` warns when
+`public_origins` is set on a hub bound to its Tailscale address.
+
+With `tailscale_serve` on, every other proxy on the hub (nginx, Caddy) must
+remove the `Tailscale-User-Login`, `Tailscale-User-Name` and
+`Tailscale-User-Profile-Pic` headers from the requests it forwards. Proxies
+pass a client's own headers on by default, so otherwise anyone who can reach
+that proxy could claim any login. `labmon setup check` warns when
+`public_origins` lists an address that is not a `*.ts.net` HTTPS address
+while `tailscale_serve` is on.
 
 ## Last activity and sunsetting
 
@@ -503,7 +525,9 @@ git pull
 Restart the hub to load the new code (see [Restart the hub](#restart-the-hub)).
 Running `deploy/install-hub.sh` again is safe: it keeps your config. The
 database upgrades itself on start: new tables are added, and nothing is
-removed. Read `CHANGELOG.md` for changes that need a step from you.
+removed. Read `CHANGELOG.md` for changes that need a step from you: each
+release lists them under **Upgrading** (for the next release, see the
+"Unreleased" section), with the commands to run.
 
 To run the tests first (optional):
 

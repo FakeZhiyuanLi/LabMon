@@ -99,6 +99,11 @@ limit. Nothing over a limit is dropped without a word.
 | Active service catalog cards | 100 |
 | Pages of a layout's own, and widgets per page | 20 and 30 |
 | Rows in a list widget (`limit`), node ids in a `nodes` option, links in a `links` widget | 50, 50 and 20 |
+| Alert mutes in effect at once, and the length of one | 100, and 720 hours |
+| Access tokens, and a token's name | 100; 1 to 63 lowercase letters, digits, `.`, `_` or `-`, starting with a letter or digit |
+| Notification targets (`alerts.notify`) | 5 |
+| Addresses in `public_origins` | 10 |
+| Tags on one node in the registry | 16, each 1 to 32 lowercase letters, digits, `.`, `_` or `-` |
 
 The hub runs the layout's checks and the catalog's together every poll
 interval, on their own timer, 16 at a time, each with a 4-second timeout. It
