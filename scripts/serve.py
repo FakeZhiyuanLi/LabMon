@@ -17,6 +17,7 @@ from io import BytesIO
 import ipaddress
 import json
 from pathlib import Path
+import signal
 import sqlite3
 import sys
 import threading
@@ -319,6 +320,15 @@ def make_server(bind, port, state_dir, asset_root=ROOT, fetcher=None, start_coll
     return server
 
 
+def stop_on_sigterm(server):
+    """systemd and launchd stop the hub with SIGTERM: stop serving, so main() writes what the hub keeps in memory
+    before it exits. Return the previous handler (None when not on the main thread, where signals cannot be set)."""
+    if threading.current_thread() is not threading.main_thread():
+        return None
+    # shutdown() waits for serve_forever() to return, so it must not run in the signal handler on the main thread.
+    return signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=server.shutdown, daemon=True).start())
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", help="LabMon config file (default: $LABMON_CONFIG or ~/.config/labmon/config.json)")
@@ -362,6 +372,7 @@ def main(argv=None):
         print(f"Public MCP for chat apps on 127.0.0.1:{config.public_mcp.port} as {config.public_mcp.base_url}/mcp "
               "(read and propose only; expose it with tailscale funnel)", flush=True)
     with server:
+        previous = stop_on_sigterm(server)
         access = f"access policy for {len(config.access.users)} logins, MCP at /mcp" if config.access.enabled else "no access policy, remote MCP off"
         nodes = f"{len(node_config)} node{'' if len(node_config) == 1 else 's'}"
         print(f"LabMon listening on http://{bind}:{config.port}/ ({nodes}; {access})", flush=True)
@@ -373,6 +384,8 @@ def main(argv=None):
             server.app.collector.stop()
             if public:
                 public.shutdown()
+            if previous is not None:
+                signal.signal(signal.SIGTERM, previous)
     return 0
 
 

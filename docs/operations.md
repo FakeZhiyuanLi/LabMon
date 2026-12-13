@@ -177,8 +177,9 @@ spare SD cards, the rest is written less often: a node's latest snapshot and
 each check's latest result when they change and otherwise once a minute (a
 snapshot sooner with a long `poll_seconds`, so that `labmon nodes` does not
 call it stale), and the hourly up/total counts (for uptime) every 10 minutes
-and when an hour ends. A normal stop or restart writes them first; a crash
-loses at most those 10 minutes of counts.
+and when an hour ends. A normal stop or restart (SIGTERM from systemd or
+launchd, or Ctrl-C) writes them first; a crash or `kill -9` loses at most
+those 10 minutes of counts.
 
 What to expect, measured on a synthetic run (`poll_seconds` 15, each node
 reporting 10 services, 10 health checks, 25 simulated hours, SQLite with 4 KB

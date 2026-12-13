@@ -1105,6 +1105,7 @@ class ClusterCollector:
         self.pool = None  # the node readers, created on first use (MAX_NODE_READS threads at most)
         self.due = {}  # node id -> time.monotonic() when its next read is due
         self.reading = set()  # node ids being read, or waiting for a reader
+        self.read_started = {}  # node id -> time.monotonic() when its running read began
         self.pending = []  # (node, metrics, at) read since the last store
         self.pending_since = None  # time.monotonic() when the first of them was ready
         self.store_error = None  # the error type of the last failed store, until one succeeds
@@ -1186,6 +1187,8 @@ class ClusterCollector:
     def _read(self, config):
         """Read one node and keep its point for the next store; its next read is due one interval after this one began."""
         started = time.monotonic()
+        with self.lock:
+            self.read_started[config["id"]] = started
         try:
             point = self._collect(config)
         except Exception:  # _collect records failures itself; this only guards the scheduler
@@ -1193,6 +1196,7 @@ class ClusterCollector:
         seconds = time.monotonic() - started
         with self.lock:
             self.reading.discard(config["id"])
+            self.read_started.pop(config["id"], None)
             if config["id"] in self.samples:
                 self.due[config["id"]] = started + self.poll_seconds
                 if point is not None:
@@ -1233,10 +1237,19 @@ class ClusterCollector:
         return self.poll_seconds
 
     def late_nodes(self):
-        """Nodes whose read is more than one interval overdue: a hung reader, or more slow nodes than readers."""
+        """Nodes whose read is more than one interval overdue: a hung reader, or more slow nodes than readers.
+
+        A read that is running is late only if it began late or has run more than an interval past its deadline,
+        so a node whose reads take longer than the interval is not counted here (Settings names it separately)."""
         now = time.monotonic()
         with self.lock:
-            return sorted(ident for ident, due in self.due.items() if now - due > self.poll_seconds)
+            late = []
+            for ident, due in self.due.items():
+                began = self.read_started.get(ident)
+                overdue = now - due if began is None else max(began - due, now - began - NODE_DEADLINE_SECONDS)
+                if overdue > self.poll_seconds:
+                    late.append(ident)
+            return sorted(late)
 
     def store_pending(self):
         """Store the points read since the last store, in one transaction, with the snapshots that are due.

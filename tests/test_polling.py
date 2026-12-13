@@ -1,17 +1,24 @@
 """The poll loop: each node on its own schedule, one bounded reader pool, checks on their own timer, fewer writes."""
+import json
 import math
+import os
+from pathlib import Path
+import signal
 import socket
+import sqlite3
+import subprocess
+import sys
 import tempfile
 import threading
 import time
 import unittest
 from unittest.mock import patch
 
-from support import TAILNET, node, registry
+from support import ROOT, TAILNET, node, registry
 
 import tracker_backend
 from lifecycle import COUNT_WRITE_SECONDS, Lifecycle
-from tracker_backend import (LATEST_WRITE_SECONDS, MAX_NODE_READS, MAX_PENDING_POLLS, ClusterCollector, CollectorSilent, TrackerApp,
+from tracker_backend import (LATEST_WRITE_SECONDS, MAX_NODE_READS, NODE_DEADLINE_SECONDS, MAX_PENDING_POLLS, ClusterCollector, CollectorSilent, TrackerApp,
                              TrackerStore, build_node_config, fetch_glances, iso)
 from test_tracker_backend import NODES, sample
 
@@ -139,12 +146,74 @@ class StopTests(unittest.TestCase):
             self.assertIn(iso(now + 1), [p["at"] for p in again.history("alpha", "1h")["points"]])
 
 
+DRIVER = """
+import sys, time
+sys.path.insert(0, sys.argv[1])
+import serve
+make_server = serve.make_server
+
+def counted(*args, **kwargs):  # a check result whose hourly count the hub keeps in memory until it stops
+    server = make_server(*args, **kwargs)
+    server.app.store.record_checks({"http://probe.test/": {"status": "up", "httpStatus": 200, "error": None}}, time.time())
+    return server
+
+serve.make_server, serve.tailscale_binary = counted, lambda: None
+raise SystemExit(serve.main(["--config", sys.argv[2]]))
+"""
+
+
+class SigtermTests(unittest.TestCase):
+    def test_sigterm_from_systemd_or_launchd_writes_the_counts_kept_in_memory(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            with socket.socket() as probe:
+                probe.bind(("127.0.0.1", 0))
+                port = probe.getsockname()[1]
+            (base / "nodes.json").write_text(json.dumps(registry()))
+            (base / "config.json").write_text(json.dumps({"tailnet_domain": TAILNET, "hub_node": "hub", "bind": "127.0.0.1", "port": port,
+                                                          "state_dir": str(base / "state"), "node_user": "labmon",
+                                                          "registry": str(base / "nodes.json")}))
+            hub = subprocess.Popen([sys.executable, "-c", DRIVER, str(ROOT / "scripts"), str(base / "config.json")],
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env={**os.environ, "PYTHONUNBUFFERED": "1"})
+            try:
+                line = hub.stdout.readline()
+                while line and not line.startswith("LabMon listening"):
+                    line = hub.stdout.readline()
+                self.assertTrue(line, hub.stderr.read() if hub.poll() is not None else "no listening line")
+                database = base / "state" / "tracker.sqlite3"
+                with sqlite3.connect(database) as db:
+                    self.assertEqual(db.execute("SELECT COUNT(*) FROM check_hourly").fetchone()[0], 0)  # still in memory
+                hub.send_signal(signal.SIGTERM)
+                self.assertEqual(hub.wait(30), 0)
+            finally:
+                if hub.poll() is None:
+                    hub.kill()
+                    hub.wait()
+                hub.stdout.close()
+                hub.stderr.close()
+            with sqlite3.connect(database) as db:
+                self.assertEqual(db.execute("SELECT url, up, total FROM check_hourly").fetchall(), [("http://probe.test/", 1, 1)])
+
+
 class LateNodeTests(unittest.TestCase):
     def test_nodes_more_than_an_interval_overdue_are_named(self):
         with tempfile.TemporaryDirectory() as temp:
             collector = ClusterCollector(TrackerStore(temp, node_ids={"alpha", "beta"}), lambda url: sample(), poll_seconds=15, node_config=NODES)
             now = time.monotonic()
             collector.due = {"alpha": now - 16, "beta": now - 5}
+            self.assertEqual(collector.late_nodes(), ["alpha"])
+
+    def test_a_read_that_began_on_time_is_late_only_past_its_deadline(self):
+        with tempfile.TemporaryDirectory() as temp:
+            collector = ClusterCollector(TrackerStore(temp, node_ids={"alpha", "beta"}), lambda url: sample(), poll_seconds=5, node_config=NODES)
+            now = time.monotonic()
+            # alpha's read of a dead node began on time and runs to the deadline, longer than the interval: not late.
+            collector.due = {"alpha": now - NODE_DEADLINE_SECONDS, "beta": now - 7}
+            collector.read_started = {"alpha": now - NODE_DEADLINE_SECONDS + 0.1, "beta": now - 1}
+            self.assertEqual(collector.late_nodes(), ["beta"])  # beta's read began 6 s late
+            # A read still running an interval past its deadline is a hung reader.
+            collector.due = {"alpha": now - NODE_DEADLINE_SECONDS - 6}
+            collector.read_started = {"alpha": now - NODE_DEADLINE_SECONDS - 6}
             self.assertEqual(collector.late_nodes(), ["alpha"])
 
 
