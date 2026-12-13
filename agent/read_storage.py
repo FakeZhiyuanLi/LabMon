@@ -27,7 +27,8 @@ refused gives no line or "unknown", never an error. All commands together
 get a few seconds (``BUDGET_SECONDS``, or less on an SSH node when the other
 readers took long); a drive not checked in time shows as unknown, and a
 command stuck on a hung drive or pool is left behind, not waited for. Such a
-command is remembered (a pid file in $XDG_RUNTIME_DIR, else the temp folder),
+command is remembered (a pid file in a private folder in ~/.cache, else in the
+temp folder; not in $XDG_RUNTIME_DIR, which goes when an SSH session ends),
 and is not started again while the stuck one is still there: a suspended pool
 leaves one stuck ``zpool``, not one per refresh, so the collector does not run
 out of processes. Python 3.9+ standard library only.
@@ -84,21 +85,39 @@ def bounded_run(argv, timeout=None, check=False, **kwargs):
     return subprocess.CompletedProcess(argv, process.returncode, stdout, stderr)
 
 
-def stuck_dir():
-    """Where stuck commands are remembered: a private folder of this user's, or None when there is none to trust."""
-    base = os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir()
-    getuid = getattr(os, "getuid", None)
-    if getuid is None:
-        return None
-    folder = Path(base) / f"labmon-storage-{getuid()}"
+def _cache_home():
     try:
+        return Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    except (KeyError, RuntimeError):  # no home
+        return None
+
+
+def _private_folder(folder, uid, parents=False):
+    """``folder``, made if needed, when it is this user's own and private; else None."""
+    try:
+        if parents:
+            folder.parent.mkdir(parents=True, exist_ok=True)
         folder.mkdir(mode=0o700, exist_ok=True)
         info = os.lstat(folder)
     except OSError:
         return None
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid != getuid() or info.st_mode & 0o077:
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != uid or info.st_mode & 0o077:
         return None  # someone else's, or a link: do not read or write pid files there
     return folder
+
+
+def stuck_dir():
+    """Where stuck commands are remembered: a private folder of this user's that outlives an SSH session (so not
+    $XDG_RUNTIME_DIR, removed when the last session ends without linger), or None when there is none to trust."""
+    getuid = getattr(os, "getuid", None)
+    if getuid is None:
+        return None
+    uid, cache = getuid(), _cache_home()
+    if cache is not None and cache.is_absolute():
+        folder = _private_folder(cache / "labmon-storage", uid, parents=True)
+        if folder is not None or (cache / "labmon-storage").exists():
+            return folder  # a folder there that is not private is refused, not passed over
+    return _private_folder(Path(tempfile.gettempdir()) / f"labmon-storage-{uid}", uid)
 
 
 def _alive(pid, name):

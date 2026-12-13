@@ -375,11 +375,28 @@ errors: No known data errors
             self.assertEqual(sorted(p.name for p in folder.iterdir()), ["smartctl-sda.pid"])
 
     def test_the_stuck_folder_must_be_private(self):
-        with tempfile.TemporaryDirectory() as temp, patch.dict("os.environ", {"XDG_RUNTIME_DIR": temp}):
+        with tempfile.TemporaryDirectory() as temp, patch.dict("os.environ", {"XDG_CACHE_HOME": temp}), \
+                patch("read_storage.tempfile.gettempdir", return_value=temp + "/missing"):
             folder = read_storage.stuck_dir()
-            self.assertEqual(folder, Path(temp) / f"labmon-storage-{os.getuid()}")
+            self.assertEqual(folder, Path(temp) / "labmon-storage")
+            self.assertEqual(os.stat(folder).st_mode & 0o777, 0o700)
             os.chmod(folder, 0o777)
             self.assertIsNone(read_storage.stuck_dir())
+
+    def test_the_stuck_folder_outlives_the_ssh_session(self):
+        # Without linger, /run/user/<uid> ($XDG_RUNTIME_DIR) goes when an SSH session ends, between two reads: the
+        # pid files must not be kept there.
+        with tempfile.TemporaryDirectory() as runtime, tempfile.TemporaryDirectory() as cache, \
+                patch.dict("os.environ", {"XDG_RUNTIME_DIR": runtime, "XDG_CACHE_HOME": cache}):
+            self.assertEqual(read_storage.stuck_dir(), Path(cache) / "labmon-storage")
+        # No usable home cache (a service user without a home): a private folder in the temp folder.
+        with tempfile.TemporaryDirectory() as temp:
+            write(Path(temp) / "file", "")
+            with patch.dict("os.environ", {"XDG_CACHE_HOME": str(Path(temp) / "file")}), \
+                    patch("read_storage.tempfile.gettempdir", return_value=temp):
+                folder = read_storage.stuck_dir()
+            self.assertEqual(folder, Path(temp) / f"labmon-storage-{os.getuid()}")
+            self.assertEqual(os.stat(folder).st_mode & 0o777, 0o700)
 
     def test_storage_on_an_ssh_node_gets_what_is_left_of_the_deadline(self):
         seen = []
