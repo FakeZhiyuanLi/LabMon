@@ -59,7 +59,7 @@ class HooksInstallTests(unittest.TestCase):
     def test_a_token_set_before_the_command_is_kept_and_given_to_new_entries(self):
         # Integration seam: the access group's LABMON_TOKEN, in the form its docs show, with labmon hooks install.
         token = "LABMON_TOKEN=$(cat ~/.config/labmon/token)"
-        old = f"{token} /usr/bin/python3 /old/labmon_agent_state.py --tool codex --url http://old:8187/mcp"
+        old = f"{token} /usr/bin/python3 /old/labmon_agent_state.py --tool codex --url {URL}"
         self.codex.parent.mkdir()
         self.codex.write_text(json.dumps({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": old}]}]}}))
         self.assertEqual(self.run_cli("--codex", "--url", URL, "--no-context")[0], 0)
@@ -69,6 +69,53 @@ class HooksInstallTests(unittest.TestCase):
         self.assertEqual(self.run_cli("--codex", "--url", URL, "--no-context", "--python", "python3.12")[0], 0)
         self.assertEqual(self.commands(self.codex, "Stop"), [f"{token} python3.12 {state}"])
         self.assertEqual(self.commands(self.codex, "PostToolUse"), [f"{token} python3.12 {state}"])
+
+    def test_a_token_for_another_hub_is_dropped_and_never_sent_to_the_new_one(self):
+        old = "LABMON_TOKEN=lmt_SECRETvalue123 A=1 /usr/bin/python3 /old/labmon_agent_state.py --tool codex --url http://hubA:8187/mcp"
+        self.codex.parent.mkdir()
+        self.codex.write_text(json.dumps({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": old}]}]}}))
+        code, out, _ = self.run_cli("--codex", "--url", "http://hubB.example.com:8187/mcp", "--no-context", "--dry-run")
+        self.assertEqual(code, 0)
+        self.assertNotIn("lmt_SECRETvalue123", out)  # a dry run never prints a literal token
+        self.assertIn("removed LABMON_TOKEN", out)
+        self.assertEqual(self.run_cli("--codex", "--url", "http://hubB.example.com:8187/mcp", "--no-context")[0], 0)
+        for event in ("Stop", "PostToolUse"):
+            for line in self.commands(self.codex, event):
+                self.assertNotIn("LABMON_TOKEN", line, event)
+        self.assertTrue(self.commands(self.codex, "Stop")[0].startswith("A=1 /usr/bin/python3 "))
+
+    def test_a_dry_run_hides_a_literal_token_for_the_same_hub(self):
+        old = f"LABMON_TOKEN=lmt_SECRETvalue123 python3 /old/labmon_agent_state.py --tool claude --url {URL}"
+        self.claude.parent.mkdir()
+        self.claude.write_text(json.dumps({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": old}]}]}}))
+        code, out, _ = self.run_cli("--claude", "--url", URL, "--dry-run")
+        self.assertEqual(code, 0)
+        self.assertNotIn("lmt_SECRETvalue123", out)
+        self.assertIn("LABMON_TOKEN=lmt_<hidden>", out)
+
+    def test_a_token_file_gives_every_entry_the_token_and_the_next_steps_say_so(self):
+        code, out, _ = self.run_cli("--claude", "--url", "http://192.168.1.5:8187/mcp")
+        self.assertEqual(code, 0)
+        self.assertIn("--token-file", out)  # a first install says how to add a token for a hub without Tailscale
+        token_file = self.home / "token"
+        code, _, err = self.run_cli("--claude", "--url", "http://192.168.1.5:8187/mcp", "--token-file", str(token_file))
+        self.assertEqual(code, 2)
+        self.assertIn("labmon token add", err)
+        token_file.write_text("not a token\n")
+        self.assertEqual(self.run_cli("--claude", "--url", "http://192.168.1.5:8187/mcp", "--token-file", str(token_file))[0], 2)
+        token_file.write_text("lmt_" + "a" * 43 + "\n")
+        code, out, _ = self.run_cli("--claude", "--url", "http://192.168.1.5:8187/mcp", "--token-file", str(token_file))
+        self.assertEqual(code, 0)
+        prefix = f"LABMON_TOKEN=$(cat {token_file})"
+        for event in ("SessionStart", "Stop", "PreToolUse"):
+            for line in self.commands(self.claude, event):
+                self.assertTrue(line.startswith(prefix + " python3 "), line)
+        self.assertNotIn("lmt_aaa", self.claude.read_text())  # the file is read when the hook runs
+        self.assertIn("send an access token", out)
+        self.assertIn(f"| {prefix} python3 ", out)  # the test command sends it too
+        before = self.claude.read_text()
+        self.assertEqual(self.run_cli("--claude", "--url", "http://192.168.1.5:8187/mcp", "--token-file", str(token_file))[0], 0)
+        self.assertEqual(self.claude.read_text(), before)
 
     def test_other_hooks_stay_and_an_older_labmon_entry_is_updated_where_it_is(self):
         old = "LABMON_HOST_NAMES=laptop /usr/bin/python3 /old/labmon_agent_state.py --tool codex --url http://old:8187/mcp"

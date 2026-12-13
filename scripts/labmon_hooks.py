@@ -2,6 +2,7 @@
 
     labmon hooks install --claude --url http://hub.<tailnet>:8187/mcp
     labmon hooks install --codex  --url http://hub.<tailnet>:8187/mcp --dry-run
+    labmon hooks install --claude --url http://192.168.1.5:8187/mcp --token-file ~/.config/labmon/token
 
 Run it on the machine where the agent runs, which need not be the hub. It copies the two hook
 scripts (integrations/hooks) to ~/.local/share/labmon-agent/ and merges LabMon's entries into
@@ -9,7 +10,10 @@ scripts (integrations/hooks) to ~/.local/share/labmon-agent/ and merges LabMon's
 settings stay as they are; a LabMon entry that is already there is updated where it is (keeping its
 Python and any VAR=value before it, unless --python is given); the file is copied to
 <file>.labmon-backup-<time> before it changes. Running it again with the same options changes nothing.
---dry-run prints the changed hook lists and changes nothing. Standard library only.
+--token-file makes every LabMon hook send the access token in that file (LABMON_TOKEN=$(cat FILE)), for a
+hub that cannot identify this machine through Tailscale. A LABMON_TOKEN already set on a LabMon hook is kept
+only while --url names the same hub. --dry-run prints the changed hook lists (with any literal token hidden)
+and changes nothing. Standard library only.
 """
 from __future__ import annotations
 
@@ -39,6 +43,9 @@ NAMES = {"claude": "Claude Code", "codex": "Codex"}
 ENV_VALUE = r"""(?:\$\([^()]*\)|"[^"]*"|'[^']*'|\S*)"""
 ENV_PREFIX = re.compile(rf"^((?:[A-Za-z_][A-Za-z0-9_]*={ENV_VALUE}\s+)+)")
 TOKEN_ASSIGNMENT = re.compile(rf"(?:^|\s)(LABMON_TOKEN={ENV_VALUE})\s")
+TOKEN_STRIP = re.compile(rf"(?:^|(?<=\s))LABMON_TOKEN={ENV_VALUE}\s+")
+URL_ARGUMENT = re.compile(r"""--url\s+(?:'([^']*)'|"([^"]*)"|(\S+))""")
+LITERAL_TOKEN = re.compile(r"lmt_[A-Za-z0-9_-]+")
 
 
 class HooksError(Exception):
@@ -59,6 +66,45 @@ def hub_url(value):
     if parts.scheme not in ("http", "https") or not parts.hostname or re.search(r"[\s\"'`$\\]", value.strip()):
         raise HooksError(f"--url must look like http://<hub>:8187/mcp, not {value!r}")
     return urlunsplit((parts.scheme, parts.netloc, parts.path if parts.path not in ("", "/") else "/mcp", parts.query, ""))
+
+
+def command_url(command):
+    """The --url a hook command passes, or None."""
+    found = URL_ARGUMENT.search(command)
+    return next((g for g in found.groups() if g is not None), None) if found else None
+
+
+def same_hub(one, other):
+    """Whether two hub addresses name the same hub (scheme, host and port)."""
+    if not one or not other:
+        return False
+    try:
+        a, b = urlsplit(one), urlsplit(other)
+        return (a.scheme, (a.hostname or "").lower(), a.port) == (b.scheme, (b.hostname or "").lower(), b.port)
+    except ValueError:
+        return False
+
+
+def token_prefix(value):
+    """LABMON_TOKEN=$(cat FILE) for --token-file, after checking that FILE holds an access token."""
+    if os.name == "nt":
+        raise HooksError("--token-file is not supported on Windows; set LABMON_TOKEN in the agent's environment instead")
+    path = Path(os.path.abspath(Path(value).expanduser()))
+    if re.search(r"[()`$\\\n\"]", str(path)):
+        raise HooksError(f"--token-file: {path} has characters a hook command cannot quote; move the file")
+    try:
+        text = path.read_text(encoding="utf-8").strip()
+    except OSError as error:
+        raise HooksError(f"--token-file: {path} cannot be read ({error.strerror or error}). Make a token on the hub with "
+                         "`labmon token add NAME --role write` and save it in that file (chmod 600).") from error
+    if not LITERAL_TOKEN.fullmatch(text):
+        raise HooksError(f"--token-file: {path} does not hold a LabMon access token (lmt_...) and nothing else")
+    return f"LABMON_TOKEN=$(cat {shlex.quote(str(path))})"
+
+
+def hide_tokens(text):
+    """Literal access tokens replaced, for output that gets pasted into chats and issues."""
+    return LITERAL_TOKEN.sub("lmt_<hidden>", text)
 
 
 def quote(text):
@@ -94,27 +140,33 @@ def interpreter(existing, script):
     return "" if kept.count(chr(34)) % 2 or kept.count(chr(39)) % 2 else kept  # half of a quoted command: not ours to keep
 
 
-def merge(settings, wanted, keep_python=True):
+def merge(settings, wanted, keep_python=True, token=None):
     """Add or update LabMon's hooks in a settings object, in place. Returns what changed, one line each.
 
     A LabMon hook is one whose command names the script. The first one on an event is updated where it
     stands (keeping any VAR=value set before it and, with ``keep_python``, the interpreter it uses);
     others on that event for the same script are removed; if there is none, a new entry is added at the
     end (with ``keep_python``, started like the LabMon entries already there, and with their LABMON_TOKEN in any
-    case). Nothing else is touched."""
+    case). ``token`` (LABMON_TOKEN=...) replaces any LABMON_TOKEN on every entry. Without it, a LABMON_TOKEN is
+    kept, and given to new entries, only from entries that already send to the same hub: a token made for one hub
+    is never sent to another. Nothing else is touched."""
     hooks = settings.setdefault("hooks", {})
     if not isinstance(hooks, dict):
         raise HooksError('"hooks" in the settings is not an object; nothing was changed')
     changes = []
+    url = command_url(wanted[0][4]) if wanted else None
     # A new entry sends the access token (LABMON_TOKEN=..., see labmon token add) the way the LabMon entries already
-    # there do, or the hub would refuse it.
+    # there for this hub do, or the hub would refuse it.
     names = {w[2] for w in wanted}
     prefixes = [(ENV_PREFIX.match(h["command"]) or [""])[0]
                 for groups in hooks.values() if isinstance(groups, list)
                 for group in groups if isinstance(group, dict) and isinstance(group.get("hooks"), list)
                 for h in group["hooks"] if isinstance(h, dict) and isinstance(h.get("command"), str)
-                and any(name in h["command"] for name in names)]
-    token = next((m.group(1) + " " for m in map(TOKEN_ASSIGNMENT.search, prefixes) if m), "")
+                and any(name in h["command"] for name in names) and same_hub(command_url(h["command"]), url)]
+    if token:
+        token = token + " "
+    else:
+        token = next((m.group(1) + " " for m in map(TOKEN_ASSIGNMENT.search, prefixes) if m), "")
     if keep_python:  # a new entry starts Python the way the LabMon entries already there do
         scripts = {w[2] for w in wanted}
         found = [interpreter(h["command"][len((ENV_PREFIX.match(h["command"]) or [""])[0]):], name)
@@ -142,6 +194,13 @@ def merge(settings, wanted, keep_python=True):
                 prefix = ENV_PREFIX.match(hook["command"])
                 env = prefix.group(1) if prefix else ""
                 kept = interpreter(hook["command"][len(env):], script) if keep_python else ""
+                if token and token not in env:
+                    env = token + TOKEN_STRIP.sub("", env, count=1)
+                elif TOKEN_ASSIGNMENT.search(env) and not same_hub(command_url(hook["command"]), url):
+                    env = TOKEN_STRIP.sub("", env, count=1)
+                    old = urlsplit(command_url(hook["command"]) or "")
+                    changes.append(f"{event}: removed LABMON_TOKEN from {script}: it was set for "
+                                   f"{old.netloc or 'another hub'}, not this hub")
                 new = f"{env}{kept or python} {rest}"
                 if hook["command"] != new:
                     hook["command"] = new
@@ -153,6 +212,15 @@ def merge(settings, wanted, keep_python=True):
             hooks[event].append(group)
             changes.append(f"{event}: added {script}")
     return changes
+
+
+def labmon_commands(settings):
+    """The commands of LabMon's hooks in a settings object."""
+    hooks = settings.get("hooks") if isinstance(settings.get("hooks"), dict) else {}
+    return [h["command"] for groups in hooks.values() if isinstance(groups, list)
+            for group in groups if isinstance(group, dict) and isinstance(group.get("hooks"), list)
+            for h in group["hooks"] if isinstance(h, dict) and isinstance(h.get("command"), str)
+            and (STATE in h["command"] or CONTEXT in h["command"])]
 
 
 def read_settings(path):
@@ -226,6 +294,7 @@ def install(args, out=print, now=None):
     url = hub_url(args.url or os.environ.get("LABMON_MCP_URL", ""))
     folder = Path(os.path.abspath(Path(args.dir).expanduser()))
     python = args.python or ("py -3" if os.name == "nt" else "python3")
+    token = token_prefix(args.token_file) if getattr(args, "token_file", None) else None
     now = now or dt.datetime.now()
     agents = [a for a in ("claude", "codex") if getattr(args, a)]
     plans = []
@@ -235,7 +304,8 @@ def install(args, out=print, now=None):
             path = path.resolve()
         settings = read_settings(path)
         before = json.loads(json.dumps(settings.get("hooks", {})))
-        changes = merge(settings, entries(agent, folder, url, python, context=not args.no_context), keep_python=not args.python)
+        changes = merge(settings, entries(agent, folder, url, python, context=not args.no_context), keep_python=not args.python,
+                        token=token)
         changed = {e: v for e, v in settings["hooks"].items() if not isinstance(before, dict) or before.get(e) != v}
         plans.append((agent, path, settings, changes if changed else [], changed))
     copied = copy_scripts(folder, args.dry_run)
@@ -249,8 +319,8 @@ def install(args, out=print, now=None):
             out(f"{NAMES[agent]}: would change {path}:")
             for change in changes:
                 out(f"  {change}")
-            out("The changed hook lists (the rest of the file stays as it is):")
-            out(json.dumps({"hooks": changed}, indent=2))
+            out("The changed hook lists (the rest of the file stays as it is; access tokens are hidden):")
+            out(hide_tokens(json.dumps({"hooks": changed}, indent=2)))
             continue
         backup = write_settings(path, settings, now)
         out(f"{NAMES[agent]}: updated {path}" + (f" (the old file is {backup.name})" if backup else ""))
@@ -268,10 +338,23 @@ def install(args, out=print, now=None):
             out(f"- Codex runs hooks only when {home / 'config.toml'} has:\n    [features]\n    hooks = true")
         out("- Codex asks you to trust each new or changed hook the first time it would run it. Start Codex and "
             "approve the LabMon hooks; until you do, they do not run.")
-    out("- The hub's access policy must give this machine's Tailscale login the write role (the Agents page) "
-        "and at least read (the project context).")
+    sent = sorted({m.group(1) for _, _, settings, _, _ in plans for m in map(TOKEN_ASSIGNMENT.search, labmon_commands(settings)) if m})
+    if any("removed LABMON_TOKEN" in change for _, _, _, changes, _ in plans for change in changes):
+        out("- A LABMON_TOKEN set for another hub was removed: that token belongs to the old hub. If this hub needs "
+            "a token too, make one on it and run this again with --token-file FILE.")
+    if sent:
+        out("- These hooks send an access token (LABMON_TOKEN). It needs the write role on this hub (the Agents page): "
+            "make it there with `labmon token add NAME --role write`.")
+    else:
+        out("- The hub's access policy must give this machine's Tailscale login the write role (the Agents page) "
+            "and at least read (the project context). If the hub cannot identify this machine through Tailscale "
+            "(a hub without Tailscale, or a tagged machine), make a token on the hub with "
+            "`labmon token add NAME --role write`, save it in a file only you can read, and run this again with "
+            "--token-file FILE.")
     sample = '{"hook_event_name": "UserPromptSubmit", "session_id": "test"}'
     run = command(python, folder / STATE, "--tool", agents[0], "--url", url, "--foreground")
+    if len(sent) == 1 and os.name != "nt":
+        run = hide_tokens(sent[0]) + " " + run
     shell = "in PowerShell" if os.name == "nt" else "in a terminal"
     out(f"- To try it {shell} (a test session shows on the Agents page and prints nothing when it works):\n"
         f"    {chr(39) + sample + chr(39) if os.name == 'nt' else 'echo ' + shlex.quote(sample)} | {run}")
@@ -289,6 +372,9 @@ def build_parser():
     add.add_argument("--no-context", action="store_true", help="only the Agents page hook, not the session-start context hook")
     add.add_argument("--dir", default=str(Path.home() / ".local" / "share" / "labmon-agent"),
                      help="where the hook scripts go (default ~/.local/share/labmon-agent)")
+    add.add_argument("--token-file", metavar="FILE",
+                     help="send the access token in FILE (labmon token add on the hub) with every hook, for a hub that "
+                     "cannot identify this machine through Tailscale")
     add.add_argument("--python", help='how the agent starts Python (default "python3", on Windows "py -3"; '
                      'without it, a LabMon hook that is already there keeps its own)')
     return parser
