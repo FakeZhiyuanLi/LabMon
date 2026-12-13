@@ -26,12 +26,12 @@ import threading
 import time
 
 try:
-    from access_tokens import TokenError, read_tokens
+    from access_tokens import TokenError, read_tokens, unsafe_file
     from alerts import BOOLEAN_RULES, DEFAULT_RULES, RULE_LIMITS, describe_targets
     from labmon_config import BIND_TAILSCALE, MAX_CHECK_HOSTS, ConfigError, identifies_callers, parse_config
     from labmon_version import version
 except ImportError:  # pragma: no cover - imported as scripts.hub_settings
-    from scripts.access_tokens import TokenError, read_tokens
+    from scripts.access_tokens import TokenError, read_tokens, unsafe_file
     from scripts.alerts import BOOLEAN_RULES, DEFAULT_RULES, RULE_LIMITS, describe_targets
     from scripts.labmon_config import BIND_TAILSCALE, MAX_CHECK_HOSTS, ConfigError, identifies_callers, parse_config
     from scripts.labmon_version import version
@@ -356,9 +356,12 @@ class SettingsService:
                 read_tokens(tokens_path)
             except (OSError, TokenError) as error:
                 add("problem", "The access token file has an error; no token works until it is fixed", str(error))
+            unsafe = unsafe_file(tokens_path)
             token_mode = tokens_path.stat().st_mode & 0o777 if tokens_path.exists() else None
-            if token_mode is not None and token_mode & 0o077:
-                add("warn", "The access token file is readable by others", f"mode {oct(token_mode)[2:]}: chmod 600 {tokens_path}")
+            if unsafe:
+                add("problem", "The access token file can be changed by other users; no token works until it is fixed", unsafe)
+            elif token_mode is not None and token_mode & 0o077:
+                add("warn", "The access token file is readable by others", f"mode {oct(token_mode)[2:]} (it holds only hashes): chmod 600 {tokens_path}")
         mode = self.path.stat().st_mode & 0o777 if self.path.exists() else None
         if mode is not None and mode & 0o077:
             add("warn", "The config file is readable by others", f"mode {oct(mode)[2:]}; it may hold notification secrets: chmod 600 {self.path}")

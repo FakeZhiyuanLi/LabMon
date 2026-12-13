@@ -74,6 +74,19 @@ class TokenStoreTests(unittest.TestCase):
             read_tokens(self.path)
 
 
+    def test_a_token_file_others_can_write_accepts_no_token(self):
+        tokens = AccessTokens(self.path)
+        token = add_token(self.path, "ci", "write")
+        self.assertEqual(tokens.check(token), ("ci", "write"))
+        os.chmod(self.path, 0o620)  # group-writable: someone else could add a token of their own
+        self.assertIsNone(tokens.check(token))
+        self.assertIn("can be changed by other users", tokens.error)
+        os.chmod(self.path, 0o644)  # readable only: it holds hashes, so that is fine
+        self.assertEqual(tokens.check(token), ("ci", "write"))
+        self.assertIsNone(tokens.error)
+        with patch("os.getuid", return_value=os.getuid() + 1):
+            self.assertIn("belongs to another user", access_tokens.unsafe_file(self.path))
+
     def test_tokens_made_at_the_same_time_are_all_kept(self):
         names = [f"agent-{n}" for n in range(12)]
         threads = [threading.Thread(target=add_token, args=(self.path, name, "read")) for name in names]
@@ -141,6 +154,21 @@ class TagAndConfigTests(unittest.TestCase):
             self.assertEqual(len(found), 1)
             self.assertIn("public_origins is empty", found[0][0])
             self.assertIn(f"https://hub.{TAILNET}", found[0][1])
+            # Another proxy on the hub passes a client's own Tailscale-User-Login on unless told not to.
+            document["public_origins"] = [f"https://hub.{TAILNET}", "https://labmon.lan"]
+            found = access_problems(parse_config(document, Path(temp)))
+            self.assertEqual(len(found), 1)
+            self.assertIn("https://labmon.lan", found[0][0])
+            self.assertIn("Tailscale-User-Login", found[0][1])
+
+    def test_public_origins_on_a_hub_bound_to_tailscale_are_reported(self):
+        with tempfile.TemporaryDirectory() as temp:
+            document = {**BASE, "state_dir": temp, "public_origins": [f"https://hub.{TAILNET}"], "access": {"users": {ALICE: "write"}}}
+            found = access_problems(parse_config(document, Path(temp)))
+            self.assertEqual(len(found), 1)
+            self.assertIn("127.0.0.1", found[0][1])
+            document.pop("public_origins")
+            self.assertEqual(access_problems(parse_config(document, Path(temp))), [])
 
     def test_a_lan_hub_with_tokens_is_an_agents_only_hub_and_not_reported(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -236,7 +264,7 @@ class AccessHTTPTests(unittest.TestCase):
         self.assertEqual((status, viewer["viewer"]["login"], viewer["viewer"]["role"]), (200, "token:wall", "read"))
         # A wrong token never falls back to the whois identity, even one with write.
         self.caller = Identity(ALICE)
-        for headers in (self.bearer("lmt_wrong"), self.bearer(writer + "x"), {"Authorization": "Bearer"}):
+        for headers in (self.bearer("lmt_wrong"), self.bearer(writer + "x")):
             status, body, response = self.rpc("ping", headers=headers)
             self.assertEqual((status, body["error"]["code"]), (401, "invalid_token"), headers)
             self.assertEqual(response.getheader("WWW-Authenticate"), 'Bearer error="invalid_token"')
@@ -363,11 +391,49 @@ class AccessHTTPTests(unittest.TestCase):
         self.caller = Identity(BOB)
         self.assertEqual(self.request("GET", "/api/overview", headers=login)[1]["viewer"]["login"], BOB)
 
-    def test_the_login_header_is_ignored_when_tailscale_serve_is_off(self):
+    def test_serve_and_funnel_headers_are_not_trusted_and_not_identified_when_tailscale_serve_is_off(self):
+        # tailscale serve in front of a hub that does not read its header: every caller would get "local"
+        # (or whois of the hub's own address). The login is never trusted, and the caller is not identified.
         self.start({ALICE: "write", "local": "read"})
         self.caller = Identity(LOCAL, "This machine", "localhost")
-        status, overview, _ = self.request("GET", "/api/overview", headers={"Tailscale-User-Login": ALICE})
-        self.assertEqual((status, overview["viewer"]["login"], overview["viewer"]["role"]), (200, LOCAL, "read"))
+        self.assertEqual(self.request("GET", "/api/overview")[1]["viewer"]["role"], "read")
+        for headers in ({"Tailscale-User-Login": ALICE}, {"Tailscale-Funnel-Request": "?1"}):
+            status, body, _ = self.request("GET", "/api/overview", headers=headers)
+            self.assertEqual(status, 403, headers)
+            self.assertIn("access.tailscale_serve", body["error"]["message"])
+
+    def test_a_proxy_on_the_hubs_own_tailscale_address_gets_no_identity(self):
+        # bind "tailscale" with `tailscale serve http://<hub-tailscale-ip>:8187`: tailscaled connects from the hub's
+        # own address, and whois of that address names the owner. Such requests must not get the owner's role.
+        self.start({ALICE: "write", "*": "read"}, public_origins=("https://hub.example-tailnet.ts.net",))
+        own = patch.object(serve.OverviewHandler, "_from_own_address", lambda handler: True)
+        own.start()
+        self.addCleanup(own.stop)
+        self.loopback = False
+        public = {"Host": "hub.example-tailnet.ts.net", "Origin": "https://hub.example-tailnet.ts.net"}
+        status, body, _ = self.request("POST", "/api/alerts/mutes", {"match": "*", "hours": 700}, public)
+        self.assertEqual(status, 403)
+        self.assertIn("127.0.0.1", body["error"]["message"])
+        self.assertEqual(self.request("POST", "/api/projects", {"name": "Nope"}, {**public, "Tailscale-Funnel-Request": "?1"})[0], 403)
+        self.assertEqual(self.request("GET", "/api/overview", headers={"Host": "hub.example-tailnet.ts.net"})[0], 403)
+        # The hub machine opening its own name and port directly is still identified as usual.
+        status, overview, _ = self.request("GET", "/api/overview")
+        self.assertEqual((status, overview["viewer"]["role"]), (200, "write"))
+        # Another machine through the same public origin is identified by whois as before.
+        own.stop()
+        self.assertEqual(self.request("GET", "/api/overview", headers={"Host": "hub.example-tailnet.ts.net"})[1]["viewer"]["role"], "write")
+        own.start()
+
+    def test_a_proxys_own_bearer_token_is_ignored_and_the_caller_identified_as_before(self):
+        self.start({"local": "write"})
+        self.caller = Identity(LOCAL, "This machine", "localhost")
+        foreign = {"Authorization": "Bearer eyJhbGciOiJSUzI1NiJ9.x.y"}
+        status, overview, _ = self.request("GET", "/api/overview", headers=foreign)
+        self.assertEqual((status, overview["viewer"]["login"], overview["viewer"]["role"]), (200, LOCAL, "write"))
+        self.assertEqual(self.rpc("ping", headers=foreign)[0], 200)
+        # Without a LabMon token a write still needs the dashboard's Origin.
+        self.assertEqual(self.request("POST", "/api/projects", {"name": "Nope"}, foreign)[0], 403)
+        self.assertEqual(self.request("POST", "/api/projects", {"name": "Via proxy"}, {**foreign, **self.origin})[0], 201)
 
     # ---- public origins --------------------------------------------------------------
 
@@ -475,6 +541,9 @@ class AgentSetupOffTailscaleTests(unittest.TestCase):
         (base / "access-tokens.json").write_text("{broken")
         titles = [c["title"] for c in SettingsService(app, path).view()["health"]["checks"]]
         self.assertTrue(any("access token file has an error" in t for t in titles), titles)
+        os.chmod(base / "access-tokens.json", 0o666)
+        titles = [c["title"] for c in SettingsService(app, path).view()["health"]["checks"]]
+        self.assertTrue(any("can be changed by other users" in t for t in titles), titles)
 
 
 class HookTokenTests(unittest.TestCase):

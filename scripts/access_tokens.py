@@ -54,6 +54,22 @@ def _valid_entry(entry) -> bool:
             and re.fullmatch(r"[0-9a-f]{64}", entry["sha256"]) is not None)
 
 
+def unsafe_file(path, file_stat=None):
+    """Why the hub must not trust this token file, or None. The file holds only hashes, so reading it gains nothing;
+    but anyone who can write it (or owns it) can add a token of their own, so such a file accepts no token."""
+    try:
+        file_stat = file_stat or os.stat(path)
+    except FileNotFoundError:
+        return None
+    mode = file_stat.st_mode & 0o777
+    if mode & 0o022:
+        return f"{Path(path).name} can be changed by other users (mode {mode:o}): chmod 600 {path}"
+    getuid = getattr(os, "getuid", None)
+    if getuid and file_stat.st_uid != getuid():
+        return f"{Path(path).name} belongs to another user (uid {file_stat.st_uid}): chown it to the hub's user"
+    return None
+
+
 def read_tokens(path) -> dict:
     """{name: {"role", "sha256", "created"}}; an absent file has no tokens."""
     try:
@@ -140,15 +156,19 @@ class AccessTokens:
     def _refresh(self):
         try:
             stat = self.path.stat()
-            stamp = (stat.st_mtime_ns, stat.st_size, stat.st_ino)
+            stamp = (stat.st_mtime_ns, stat.st_size, stat.st_ino, stat.st_mode, stat.st_uid)
         except FileNotFoundError:
-            stamp = None
+            stat = stamp = None
         except OSError as error:
             self._stamp, self._tokens, self.error = "unreadable", {}, f"{self.path.name} cannot be read: {error}"
             return
         if stamp == self._stamp:
             return
         self._stamp = stamp
+        unsafe = unsafe_file(self.path, stat) if stat else None
+        if unsafe:  # fail closed: another user could have added a token of their own
+            self._tokens, self.error = {}, unsafe
+            return
         try:
             self._tokens, self.error = (read_tokens(self.path) if stamp else {}), None
         except (OSError, TokenError) as error:  # fail closed: no token works until the file is fixed

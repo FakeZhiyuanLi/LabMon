@@ -26,7 +26,7 @@ import sys
 import threading
 from urllib.parse import parse_qs, urlsplit
 
-from access_tokens import AccessTokens
+from access_tokens import PREFIX as TOKEN_PREFIX, AccessTokens
 from collector_auth import CollectorPasswords
 from labmon_config import (BIND_TAILSCALE, WITHOUT_TAILSCALE_DOCS, ConfigError, access_problems, config_path, identifies_callers,
                            load_config, resolve_bind, tailscale_binary)
@@ -45,6 +45,11 @@ MAX_BODY = 262144  # a full dashboard spec from the layout editor can be larger 
 GZIP_MIN_BYTES = 1024  # smaller replies are not worth compressing
 SERVE_LOGIN_HEADER = "Tailscale-User-Login"  # set by tailscale serve, which drops any copy the client sent
 SERVE_NAME_HEADER = "Tailscale-User-Name"
+FUNNEL_HEADER = "Tailscale-Funnel-Request"  # set by tailscale serve on Funnel (public internet) traffic
+PROXIED_ON_HUB = ("This request came through a proxy or tailscale serve on the hub machine that forwards to the hub's "
+                  "Tailscale address, so tailscale whois would name the hub's own owner for every caller. LabMon does "
+                  "not identify such requests. Bind the hub to 127.0.0.1 and set access.tailscale_serve (see \"Behind a "
+                  "reverse proxy\" in the docs), or use an access token.")
 HOST_DENIED = ("This address is not the hub's own name or address. If you open LabMon through a reverse proxy, "
                "tailscale serve or a tunnel, add that address to public_origins in the hub config.")
 STORAGE_ERROR = {"error": {"code": "storage_unavailable", "message": "Tracker storage is temporarily unavailable"}, "message": "Tracker storage is temporarily unavailable"}
@@ -146,22 +151,25 @@ class OverviewHandler(SimpleHTTPRequestHandler):
             explicit_port = parsed_host.port
         except ValueError:
             raise APIError(403, "origin_denied", "Invalid request origin")
-        for scheme, hostname, port in self.server.public_origins:  # a proxy, tailscale serve or a tunnel in front
-            if parsed_host.hostname == hostname and (explicit_port or (443 if scheme == "https" else 80)) == port:
-                return parsed_host, port
         host_port = explicit_port or 80
         address = self.server.server_address[0]
         allowed_hosts = {address, *self.server.allowed_hostnames}
         if ipaddress.ip_address(address).is_loopback:
             allowed_hosts |= {"127.0.0.1", "localhost"}
-        if parsed_host.hostname not in allowed_hosts or host_port != self.server.server_address[1]:
-            raise APIError(403, "origin_denied", HOST_DENIED)
-        return parsed_host, host_port
+        if parsed_host.hostname in allowed_hosts and host_port == self.server.server_address[1]:
+            return parsed_host, host_port
+        for scheme, hostname, port in self.server.public_origins:  # a proxy, tailscale serve or a tunnel in front
+            if parsed_host.hostname == hostname and (explicit_port or (443 if scheme == "https" else 80)) == port:
+                self._public_host = True
+                return parsed_host, port
+        raise APIError(403, "origin_denied", HOST_DENIED)
 
     # ---- identity and roles --------------------------------------------------
 
     def parse_request(self):
         self._auth = None  # who is calling is worked out again for every request
+        self._public_host = False  # set by _guard_host when the Host is one of public_origins
+        self._auth_note = None  # why a caller was not identified, for the refusal
         return super().parse_request()
 
     def _authenticate(self):
@@ -189,16 +197,35 @@ class OverviewHandler(SimpleHTTPRequestHandler):
             else:
                 # Tagged devices and Funnel traffic come through serve without a login: they are not "local".
                 self._auth = (UNKNOWN, None, None)
+        elif self._proxied_on_hub():
+            # Fail closed: whois of the hub's own address names the hub's owner, whoever is behind the proxy.
+            self._auth_note = PROXIED_ON_HUB
+            self._auth = (UNKNOWN, None, None)
         else:
             identity = self.server.identify(self.client_address[0])
             self._auth = (identity, access.role_for(identity), None)
         return self._auth
 
+    def _proxied_on_hub(self):
+        """Whether this request came through tailscale serve or a proxy that LabMon does not read identities from:
+        Funnel or serve headers while access.tailscale_serve is off, or a connection from the hub's own non-loopback
+        address for one of public_origins (a proxy on the hub that forwards to its Tailscale address)."""
+        if not self.server.access.tailscale_serve and (self.headers.get(FUNNEL_HEADER) is not None
+                                                       or self.headers.get(SERVE_LOGIN_HEADER) is not None):
+            return True
+        return self._public_host and self._from_own_address()
+
+    def _from_own_address(self):
+        address = self.client_address[0]
+        return address == self.server.server_address[0] and not ipaddress.ip_address(address).is_loopback
+
     def _bearer(self):
-        """The access token in an ``Authorization: Bearer`` header, or None. Other schemes (such as a proxy's Basic
-        login) are not LabMon's and are ignored."""
+        """The LabMon access token in an ``Authorization: Bearer lmt_...`` header, or None. Other schemes (such as a
+        proxy's Basic login) and other bearer values (a proxy's own OAuth or OIDC token) are not LabMon's and are
+        ignored, so the caller is identified as before."""
         scheme, _, token = (self.headers.get("Authorization") or "").strip().partition(" ")
-        return token.strip() if scheme.lower() == "bearer" else None
+        token = token.strip()
+        return token if scheme.lower() == "bearer" and token.startswith(TOKEN_PREFIX) else None
 
     def _caller(self):
         """Who is calling (see _authenticate); UNKNOWN on a hub without an access policy."""
@@ -226,6 +253,8 @@ class OverviewHandler(SimpleHTTPRequestHandler):
             example = identity.tags[0] if identity.tags else "tag:server"
             message += (" Tagged devices act for no user, so \"*\" does not cover them. To let this one in, give its tag a "
                         f"role in access.users, for example \"{example}\": \"read\", or use an access token (labmon token add).")
+        elif not role and getattr(self, "_auth_note", None):
+            message += " " + self._auth_note
         elif not role and self.server.access.tailscale_serve and self._from_hub_machine():
             message += (" access.tailscale_serve is on, so a request to 127.0.0.1 needs the login that tailscale serve "
                         "adds (tagged devices and Funnel get none) or an access token; \"local\" does not apply.")

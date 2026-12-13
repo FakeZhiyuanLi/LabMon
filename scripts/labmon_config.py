@@ -234,7 +234,28 @@ def access_problems(config: "LabMonConfig") -> list:
                              "Add the serve address to public_origins, for example [\"https://"
                              + (config.hub_hostname if config.tailnet_domain else "hub.example-tailnet.ts.net")
                              + "\"] (no port for HTTPS on 443)."))
+        others = [origin for origin in config.public_origins if not _is_tailscale_serve_origin(origin)]
+        if others:
+            problems.append(("access.tailscale_serve is on and public_origins also lists " + ", ".join(others)
+                             + ". The hub trusts Tailscale-User-Login on every connection from 127.0.0.1, and a reverse "
+                             "proxy such as nginx or Caddy passes a client's own copy of that header on unless told "
+                             "not to, so anyone who can reach that proxy could claim any login, write included.",
+                             "Make every proxy on the hub other than tailscale serve remove the Tailscale-User-Login, "
+                             "Tailscale-User-Name and Tailscale-User-Profile-Pic headers (nginx: proxy_set_header "
+                             "Tailscale-User-Login \"\"; Caddy: header_up -Tailscale-User-Login; the same for the other "
+                             "two), or remove those addresses from public_origins."))
         return problems
+    if (config.access.enabled and config.public_origins and identifies_callers(config.bind)
+            and not (config.bind != BIND_TAILSCALE and ipaddress.ip_address(config.bind).is_loopback)):
+        warning = [("public_origins is set and the hub listens on its Tailscale address. A proxy or tailscale serve on the "
+                    "hub machine that forwards to that address makes every caller look like the hub machine itself, "
+                    "so LabMon refuses to identify such requests and they are denied.",
+                    "To use tailscale serve, set \"bind\": \"127.0.0.1\", \"access.tailscale_serve\": true and "
+                    "\"tailscale serve --bg --https=443 http://127.0.0.1:PORT\". A proxy on another machine is not affected.")]
+    else:
+        warning = []
+    if not config.access.enabled or identifies_callers(config.bind, config.access.tailscale_serve):
+        return warning
     if not config.access.enabled or identifies_callers(config.bind, config.access.tailscale_serve):
         return []
     logins = [login for login, _ in config.access.users if login != LOCAL]
@@ -258,6 +279,12 @@ def access_problems(config: "LabMonConfig") -> list:
             "\"127.0.0.1\"). Use {\"local\": \"write\"}, or set \"bind\" to \"tailscale\" to use logins. "
             "See \"Without Tailscale\": " + WITHOUT_TAILSCALE_DOCS))
     return problems
+
+
+def _is_tailscale_serve_origin(origin) -> bool:
+    """An https origin on a tailnet name (*.ts.net), which only tailscale serve can answer."""
+    parts = urlsplit(origin)
+    return parts.scheme == "https" and (parts.hostname or "").endswith(".ts.net")
 
 
 def _has_tokens(path) -> bool:
