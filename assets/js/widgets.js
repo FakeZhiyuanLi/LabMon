@@ -133,7 +133,7 @@ function metricChart(data, w, ctx) {
   return (
     `<section class="panel metric-widget${open ? " tile-open" : ""}"${open}><div class="tile-head"><span>${esc(w.title || `${node.name || node.id} · ${metric.text}`)}</span>` +
     `<strong class="num">${esc(shown)}</strong></div><small>${esc(RANGE_TEXT[range] || range)}</small>` +
-    sparkline(points, w.metric, { height: 64, max: metric.percent ? 100 : metric.max ?? null, node, hourly: isHourlyRange(range) }) +
+    sparkline(points, w.metric, { height: 64, max: metric.percent ? 100 : metric.max ?? null, node, hourly: isHourlyRange(range), range }) +
     `</section>`
   );
 }

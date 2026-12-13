@@ -48,7 +48,7 @@ const trendOf = (history, node, key, max) => {
   if (!points.length) return `<div class="spark-empty">Loading 24 hours…</div>`;
   const summary = sparkSummary(points, key);
   const open = metricAttrs(METRIC_OF_KEY[key], node.id, { range: "24h", label: `${node.name || node.id}: open the larger chart` });
-  return `<div class="bd-open"${open}>` + sparkline(points, key, { height: 28, max, node }) + (summary ? `<p class="bd-summary">24 h · ${esc(summary)}</p>` : "") + `</div>`;
+  return `<div class="bd-open"${open}>` + sparkline(points, key, { height: 28, max, node, range: "24h" }) + (summary ? `<p class="bd-summary">24 h · ${esc(summary)}</p>` : "") + `</div>`;
 };
 
 // A node named in a summary figure, as a button that opens its chart for that resource.

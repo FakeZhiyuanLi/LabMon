@@ -5,7 +5,7 @@ import { ago, esc, pct, rate, temp, num, isNum } from "./format.js";
 import { icon } from "./icons.js";
 import { searchEntities, resultsHTML } from "./jump.js";
 import { attentionItems } from "./health.js";
-import { $, $$, sparkReadout } from "./ui.js";
+import { $, $$, sparkReadout, sparkIndexAt } from "./ui.js";
 import { BUILTIN_PAGES, resolveRoute, pageOf, pageTitle, navHTML, renderPage, historyNeeds, previewBanner, landingId } from "./dashboard.js";
 import { renderNodes, selectedNodeId } from "./nodes.js";
 import { renderProjectList, renderProjectDetail, renderProjectPanel, defaultProjectFilters } from "./projects.js";
@@ -1359,13 +1359,16 @@ document.addEventListener("pointermove", (event) => {
   const count = wrap.dataset.values.split(",").length;
   const box = wrap.getBoundingClientRect();
   const fraction = Math.min(1, Math.max(0, (event.clientX - box.left) / box.width));
-  const i = Math.round(fraction * (count - 1));
+  // Points sit by their time (ui.js sparkLayout), so the nearest one is found by position.
+  const xs = (wrap.dataset.x || "").split(",").map(Number);
+  const placed = xs.length === count && xs.every(Number.isFinite);
+  const i = placed ? sparkIndexAt(xs, fraction) : Math.round(fraction * (count - 1));
   const html = sparkReadout(wrap.dataset, i);
   if (!html) return;
   const cursor = wrap.querySelector(".spark-cursor");
   const dot = wrap.querySelector(".spark-dot");
   const tip = wrap.querySelector(".spark-tip");
-  const x = (i / (count - 1)) * box.width;
+  const x = (placed ? xs[i] : i / (count - 1)) * box.width;
   const value = Number(wrap.dataset.values.split(",")[i]);
   const top = Number(wrap.dataset.top) || 1;
   const height = Number(wrap.dataset.height) || 44;

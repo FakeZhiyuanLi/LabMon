@@ -58,7 +58,7 @@ function tile(title, value, sub, chart, open = null) {
 
 function metrics(node, points, range) {
   const m = node.metrics || {};
-  const chart = { node, hourly: isHourlyRange(range) }; // for the hover readout
+  const chart = { node, hourly: isHourlyRange(range), range }; // for the hover readout, and to span the whole range
   const toggle =
     `<div class="segmented" role="group" aria-label="History range">` +
     RANGES.map(([id, text]) => `<button type="button" data-range="${id}" aria-pressed="${id === range}">${text}</button>`).join("") +

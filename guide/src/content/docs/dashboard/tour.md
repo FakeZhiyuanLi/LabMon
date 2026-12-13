@@ -61,6 +61,11 @@ the value at that moment. On a phone, drag along the chart. The readout shows:
 
 ![A node's CPU chart in the side panel, with range buttons from 1 hour to 90 days; the pointer rests on the chart and the readout shows CPU 61.9%, about 5 of 8 cores busy, the temperature and clock speed, and the time](../../../assets/screens/chart.jpg)
 
+A chart spans its whole range up to now, and each point sits at the time it
+was read. Where the hub has no readings (the node was asleep, down or
+unreachable) the line stops and starts again after the gap, so an outage
+shows as an empty stretch instead of a line drawn across it.
+
 On the 7-, 30- and 90-day ranges each point is an hourly average, and the
 readout says which hour. Each 24-hour chart in a breakdown has a line under
 it with the average, the peak and when it was, and the low. A refresh waits
