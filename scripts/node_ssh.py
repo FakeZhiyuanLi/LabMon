@@ -37,7 +37,8 @@ except ImportError:  # pragma: no cover - imported as scripts.node_ssh
     from scripts.tracker_backend import sanitize_glances
 
 ROOT = Path(__file__).resolve().parents[1]
-READERS = ("read_node.py", "read_services.py", "read_environments.py", "read_facts.py", "macos_sensors.py", "read_processes.py")
+READERS = ("read_node.py", "read_services.py", "read_environments.py", "read_facts.py", "macos_sensors.py", "read_processes.py",
+           "read_storage.py")
 KEY_PREFERENCE = ("ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521", "ssh-rsa")
 
 # Runs on the node with the operator's own SSH access, after BOOTSTRAP. Linux or macOS, Python 3.9+, standard library.

@@ -52,6 +52,9 @@ RULE_TEXT = {
     "undervoltage": ("A Raspberry Pi reports under-voltage", None),
     "agent_waiting_minutes": ("A coding agent has waited for you for", "minutes"),
     "agent_finished": ("A coding agent finishes its turn", None),
+    "gpu_temperature_c": ("A GPU is this hot (for 5 minutes)", "°C"),
+    "pool_degraded": ("A ZFS pool or RAID array is degraded", None),
+    "smart_failed": ("A drive fails its SMART health check", None),
 }
 # The fields a restart would be needed to apply (they are never written from the browser).
 # Where a rule that is off by default starts when it is turned on in the browser.

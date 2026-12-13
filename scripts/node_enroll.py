@@ -140,6 +140,7 @@ def payload_files() -> dict:
         "read_facts.py": (AGENT_DIR / "read_facts.py").read_bytes(),
         "macos_sensors.py": (AGENT_DIR / "macos_sensors.py").read_bytes(),
         "read_processes.py": (AGENT_DIR / "read_processes.py").read_bytes(),
+        "read_storage.py": (AGENT_DIR / "read_storage.py").read_bytes(),
         "glances-requirements.txt": GLANCES_REQUIREMENTS.read_bytes(),
     }
 

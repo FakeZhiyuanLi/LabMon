@@ -42,10 +42,12 @@ export function meter(value, { warn = 80, danger = 90 } = {}) {
 export const SPARK_FORMATS = {
   cpuPercent: "pct", memoryPercent: "pct", diskPercent: "pct", cpuFreqPercent: "pct",
   networkRxBytesPerSec: "rate", networkTxBytesPerSec: "rate", temperatureC: "temp", throttleEvents: "count", throttledSeconds: "count",
+  gpuPercent: "pct", gpuMemoryPercent: "pct", gpuTemperatureC: "temp",
 };
 export const SPARK_LABELS = {
   cpuPercent: "CPU", memoryPercent: "Memory", diskPercent: "Disk", cpuFreqPercent: "CPU clock", networkRxBytesPerSec: "In",
   networkTxBytesPerSec: "Out", temperatureC: "Temperature", throttleEvents: "Throttle events", throttledSeconds: "Throttled",
+  gpuPercent: "GPU", gpuMemoryPercent: "GPU memory", gpuTemperatureC: "GPU temperature",
 };
 export const SPARK_TEXT = {
   pct: (v) => pct(v, 1), rate: (v) => rate(v), temp: (v) => temp(v, 1), count: (v) => num(v), num: (v) => num(v, 2),
@@ -59,6 +61,7 @@ const SPARK_ALSO = {
   networkRxBytesPerSec: [["networkTxBytesPerSec", "Out", "rate"]],
   networkTxBytesPerSec: [["networkRxBytesPerSec", "In", "rate"]],
   throttleEvents: [["throttledSeconds", "Throttled", "secs"], ["temperatureC", "Temperature", "temp"]],
+  gpuPercent: [["gpuTemperatureC", "Temperature", "temp"], ["gpuMemoryPercent", "Memory", "pct"]],
 };
 // Amounts worked out from a percentage and the node's current size: [label, size key, format, suffix].
 const SPARK_AMOUNT = {

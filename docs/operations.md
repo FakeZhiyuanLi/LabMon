@@ -22,10 +22,24 @@ Alerts are on by default. After every poll the hub checks these rules:
 | `ssh_logins` | off | someone is logged in (one alert per session; needs `"sessions": true` on the node) |
 | `failed_logins` | off | at least this many failed SSH logins in 24 hours (needs `"failed_logins": true` on the node) |
 | `undervoltage` | on | a Raspberry Pi reports under-voltage right now (its power supply or cable is too weak) |
+| `gpu_temperature_c` | 90 | a GPU is at least this hot (for 5 minutes) |
+| `pool_degraded` | on | a ZFS pool or Linux RAID array is degraded or failed (for 1 minute; one alert per pool) |
+| `smart_failed` | on | a drive fails its SMART health check (needs `"storage": {"smart": true}` on the node) |
 
 How throttling is detected: throttle events on Intel, the speed limit on
 macOS, and on CPUs without a counter (AMD) a CPU that is hot, busy and well
 below its top clock.
+
+The GPU, pool and SMART rules only apply to nodes that report GPUs or
+storage health, which needs the readers from this version (`read_facts.py`
+and `read_storage.py`; see
+[Upgrade the readers and Glances on a node](#upgrade-the-readers-and-glances-on-a-node)).
+The node's page then has a **GPU** tile and a **GPUs** panel, and a
+**Storage health** panel with each pool, RAID array and drive (SMART result
+and temperature). A pool or drive whose reading is out of date shows as
+unknown and its alert is held, not resolved. The
+[agent README](../agent/README.md#storage-health) says which tools each
+reading needs.
 
 A systemd service that keeps crashing and being restarted (it waits in
 `auto-restart` between tries) counts as failed, with its restart count, and

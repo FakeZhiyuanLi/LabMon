@@ -1,7 +1,7 @@
 // Nodes: pick a machine, see how it's doing and what runs on it.
 
 import { esc, pct, bytes, rate, ago, uptime, num, isNum, dateTime, temp } from "./format.js";
-import { nodeLevel, NODE_TEXT, serviceLevel, serviceText, nodeIssues, serviceCounts, temperatureLevel, nodeDisks, fullDisks } from "./health.js";
+import { nodeLevel, NODE_TEXT, serviceLevel, serviceText, nodeIssues, serviceCounts, temperatureLevel, nodeDisks, fullDisks, poolLevel, smartLevel, POOL_TEXT } from "./health.js";
 import { prefs, NODE_COLUMNS } from "./prefs.js";
 import { renderProcesses } from "./processes.js";
 import { metricAttrs } from "./metric.js";
@@ -70,6 +70,7 @@ function metrics(node, points, range) {
     tile("Disk", pct(m.diskPercent, 1), `${bytes(m.diskUsedBytes)} of ${bytes(m.diskTotalBytes)}${m.diskMount ? " on " + m.diskMount : ""}${otherDisks(node)}`, sparkline(points, "diskPercent", { max: 100, ...chart }), ["disk", node.id]) +
     tile("Network in", rate(m.networkRxBytesPerSec), `Out ${rate(m.networkTxBytesPerSec)}`, sparkline(points, "networkRxBytesPerSec", chart), ["network", node.id]) +
     thermalTiles(m, points, chart) +
+    gpuTile(node, points, chart) +
     `</div></section>`
   );
 }
@@ -91,6 +92,46 @@ function thermalTiles(m, points, chart = {}) {
     html += tile("CPU clock", pct(m.cpuFreqPercent), `${clock} (no throttle counter on this CPU)`, sparkline(points, "cpuFreqPercent", { max: 100, ...chart }), chart.node && ["clock", chart.node.id]);
   }
   return html;
+}
+
+// GPUs: the busiest one's load over time; the GPUs panel lists each one.
+function gpuTile(node, points, chart) {
+  const gpus = node.gpus || [];
+  if (!gpus.length) return "";
+  const m = node.metrics || {};
+  const sub = [gpus.length === 1 ? gpus[0].name : `${gpus.length} GPUs, busiest`, isNum(m.gpuTemperatureC) ? temp(m.gpuTemperatureC) : ""].filter(Boolean).join(" · ");
+  return tile("GPU", pct(m.gpuPercent, 1), sub, sparkline(points, "gpuPercent", { max: 100, ...chart }));
+}
+
+function gpuPanel(node) {
+  const gpus = node.gpus || [];
+  if (!gpus.length) return "";
+  const memory = (g) => (isNum(g.memoryUsedBytes) ? (isNum(g.memoryTotalBytes) ? `${bytes(g.memoryUsedBytes)} of ${bytes(g.memoryTotalBytes)}` : `${bytes(g.memoryUsedBytes)} memory`) : "");
+  const rows = gpus
+    .map((g) => {
+      const level = isNum(g.temperatureC) ? temperatureLevel(g.temperatureC) : "neutral";
+      const facts = [isNum(g.temperatureC) ? temp(g.temperatureC) : "", memory(g), isNum(g.powerWatts) ? `${num(g.powerWatts, 0)} W` : ""].filter(Boolean).join(" · ");
+      return `<li class="svc-row level-${level}">${dot(level)}<span class="svc-name">${esc(g.name)}<small>${esc(facts)}</small></span><span class="svc-state">${esc(isNum(g.percent) ? pct(g.percent) + " busy" : "")}</span></li>`;
+    })
+    .join("");
+  return `<section class="panel">${sectionHead("GPUs", { count: gpus.length })}<ul class="svc-rows">${rows}</ul></section>`;
+}
+
+// Pool and RAID health, drive temperatures and SMART, from the node's storage reader.
+function storagePanel(node) {
+  const s = node.storage;
+  if (!s || (!(s.pools || []).length && !(s.drives || []).length)) return "";
+  const pools = (s.pools || []).map((p) => {
+    const level = poolLevel(p, s.stale);
+    return `<li class="svc-row level-${level}">${dot(level)}<span class="svc-name">${esc(p.name)}<small>${esc([p.kind === "md" ? "RAID array" : "ZFS pool", p.detail].filter(Boolean).join(" · "))}</small></span><span class="svc-state${level === "problem" ? " text-problem" : ""}">${esc(s.stale ? "Unknown" : POOL_TEXT[p.health] || "Unknown")}</span></li>`;
+  });
+  const drives = (s.drives || []).map((d) => {
+    const level = smartLevel(d, s.stale);
+    const state = [d.smart ? `SMART ${s.stale ? "unknown" : d.smart}` : "", isNum(d.temperatureC) ? temp(d.temperatureC) : ""].filter(Boolean).join(" · ");
+    return `<li class="svc-row level-${level}">${dot(level)}<span class="svc-name">${esc(d.device)}${d.model ? `<small>${esc(d.model)}</small>` : ""}</span><span class="svc-state${level === "problem" ? " text-problem" : ""}">${esc(state)}</span></li>`;
+  });
+  const sub = s.stale ? "out of date" : s.checkedAt ? "checked " + ago(s.checkedAt) : "";
+  return `<section class="panel">${sectionHead("Storage health", { sub })}<ul class="svc-rows">${pools.join("")}${drives.join("")}</ul></section>`;
 }
 
 // Who is logged in, recent logins and failed logins: shown only when the node opts in.
@@ -386,7 +427,7 @@ export function renderNodes(data, { nodeId, range, points, processes }) {
     `<p class="lede">${node.transport === "ssh" ? '<span class="tag" title="Read over SSH, not Tailscale">SSH</span>' : ""}${esc(node.role || "")}</p><p class="meta">${metaLine(node)}</p></div></header>` +
     banner +
     metrics(node, points, range) +
-    sideBySide(services(node), environments(node) + sessionsPanel(node) + projectsHere(node, data.projects || [])) +
+    sideBySide(services(node), environments(node) + storagePanel(node) + gpuPanel(node) + sessionsPanel(node) + projectsHere(node, data.projects || [])) +
     (processes ? renderProcesses(processes, (node.metrics || {}).cpuCores) : "") +
     diagnostics(node) +
     `</div></div>`

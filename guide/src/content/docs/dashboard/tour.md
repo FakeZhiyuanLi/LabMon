@@ -122,6 +122,12 @@ Hover over any chart to read its value at that time.
   at 90% (by default).
 - **Throttling** is counted on Intel CPUs, read from the speed limit on macOS,
   and inferred from heat, load and clocks on other CPUs (for example AMD).
+- **GPU** appears on nodes with an NVIDIA, AMD or Apple Silicon GPU: its load
+  over time, and a **GPUs** panel with each GPU's memory, temperature and
+  power.
+- **Storage health** appears on nodes with ZFS pools, RAID arrays or drive
+  sensors: each pool's health, and each drive's temperature and (if turned
+  on) SMART result.
 - History is kept for a day at every poll and for 90 days as hourly averages.
   Charts of 7 days and longer use the hourly averages.
 

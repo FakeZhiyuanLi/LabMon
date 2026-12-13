@@ -70,7 +70,8 @@ HOUR = 3600
 RANGE_SECONDS = {"1h": 3600, "6h": 6 * 3600, "24h": 86400, "7d": 7 * 86400, "30d": 30 * 86400, "90d": 90 * 86400}
 MAX_CHART_POINTS = 720
 HISTORY_KEYS = ("cpuPercent", "memoryPercent", "diskPercent", "networkRxBytesPerSec", "networkTxBytesPerSec",
-                "temperatureC", "cpuFreqPercent", "throttleEvents", "throttledSeconds")
+                "temperatureC", "cpuFreqPercent", "throttleEvents", "throttledSeconds", "gpuPercent", "gpuMemoryPercent",
+                "gpuTemperatureC")
 SUMMED_KEYS = {"throttleEvents", "throttledSeconds"}  # hourly rollups add these up instead of averaging
 PROJECT_STATUSES = {"planned", "active", "review", "blocked", "paused", "done", "archived"}
 NOTE_KINDS = ("note", "handoff")
@@ -85,8 +86,13 @@ METRIC_KEYS = (
     "componentPowerWatts", "powerWatts", "cpuCores",
     "cpuFreqMhz", "cpuMaxFreqMhz", "cpuFreqPercent", "cpuSpeedLimitPercent", "throttleCount", "throttleMs",
     "throttleEvents", "throttledSeconds", "undervoltageNow", "undervoltageSinceBoot", "throttledNow", "throttledSinceBoot",
+    "gpuPercent", "gpuMemoryPercent", "gpuTemperatureC", "gpuPowerWatts",
 )
 FACTS_AMP = "Facts"
+STORAGE_AMP = "Storage"
+MAX_GPUS = 8
+POOL_HEALTH = {"ok", "degraded", "failed", "unknown"}
+SMART_RESULTS = {"passed", "failed", "unknown"}
 
 
 def build_node_config(document, tailnet_domain, collector_port):
@@ -939,13 +945,14 @@ def pi_flags(bits):
 
 
 def parse_facts(raw, now):
-    """The "Facts" AMP: throttle counters, CPU clocks and (opt-in) sessions and logins."""
+    """The "Facts" AMP: throttle counters, CPU clocks, GPUs and (opt-in) sessions and logins."""
     rows, checked, stale = amp_entries(raw, FACTS_AMP, now)
-    facts = {"metrics": {}, "sessions": None, "logins": None, "failedLogins24h": None, "factsCheckedAt": checked, "factsStale": stale}
+    facts = {"metrics": {}, "sessions": None, "logins": None, "failedLogins24h": None, "gpus": None, "factsCheckedAt": checked,
+             "factsStale": stale}
     if stale:
         return facts
     metrics = facts["metrics"]
-    sessions, logins = [], []
+    sessions, logins, gpus = [], [], []
     for row in rows:
         kind = row[0]
         if kind == "throttle" and len(row) >= 3:
@@ -968,12 +975,47 @@ def parse_facts(raw, now):
             logins.append({"user": clean_text(row[1], 64), "from": clean_text(row[2], 120), "when": clean_text(row[3], 60)})
         elif kind == "failed" and len(row) == 2:
             facts["failedLogins24h"] = _int(row[1])
+        elif kind == "gpu" and len(row) == 8 and len(gpus) < MAX_GPUS:
+            gpus.append({"id": clean_text(row[1], 20), "name": clean_text(row[2], 80), "percent": number(row[3], maximum=100),
+                         "memoryUsedBytes": number(row[4]), "memoryTotalBytes": number(row[5]) or None,
+                         "temperatureC": number(row[6], minimum=-20, maximum=150), "powerWatts": number(row[7], maximum=3000)})
     # Lists appear only when the node reports them, so "none logged in" differs from "not shared".
     if any(row[0] == "session" for row in rows) or any(row[0] == "sessions" for row in rows):
         facts["sessions"] = sessions[:50]
     if logins:
         facts["logins"] = logins[:10]
+    if gpus:
+        facts["gpus"] = gpus
+        metrics.update(gpu_metrics(gpus))
     return facts
+
+
+def gpu_metrics(gpus):
+    """The node's GPU figures for history and alerts: the busiest and hottest GPU, and memory and power over all."""
+    def values(key):
+        return [gpu[key] for gpu in gpus if gpu[key] is not None]
+    sized = [gpu for gpu in gpus if gpu["memoryUsedBytes"] is not None and gpu["memoryTotalBytes"]]
+    return {"gpuPercent": max(values("percent"), default=None), "gpuTemperatureC": max(values("temperatureC"), default=None),
+            "gpuPowerWatts": round(sum(values("powerWatts")), 1) if values("powerWatts") else None,
+            "gpuMemoryPercent": round(min(100, sum(g["memoryUsedBytes"] for g in sized) * 100 / sum(g["memoryTotalBytes"] for g in sized)), 1)
+            if sized else None}
+
+
+def parse_storage(raw, now):
+    """The "Storage" AMP: pool and RAID health, drive temperatures and SMART; None when the node has no storage reader."""
+    rows, checked, stale = amp_entries(raw, STORAGE_AMP, now)
+    if checked is None:
+        return None
+    pools, drives = [], []
+    for row in rows:
+        if row[0] == "pool" and len(row) == 5 and row[1] in {"zfs", "md"} and len(pools) < 32:
+            pools.append({"kind": row[1], "name": clean_text(row[2], 80), "health": row[3] if row[3] in POOL_HEALTH else "unknown",
+                          "detail": clean_text(row[4], 120)})
+        elif row[0] == "drive" and len(row) == 5 and len(drives) < 32:
+            drives.append({"device": clean_text(row[1], 20), "model": clean_text(row[2], 60),
+                           "smart": row[3] if row[3] in SMART_RESULTS else None,
+                           "temperatureC": number(row[4], minimum=-20, maximum=150)})
+    return {"checkedAt": checked, "stale": stale, "pools": pools, "drives": drives}
 
 
 def sanitize_glances(raw, now):
@@ -1009,7 +1051,7 @@ def sanitize_glances(raw, now):
     environments, capacity = parse_environments(env_rows, env_checked, env_stale)
     facts = parse_facts(raw, now)
     metrics.update(facts.pop("metrics"))
-    return {**facts, "metrics": metrics, "disks": disks, "services": services, "servicesCheckedAt": checked, "servicesStale": stale,
+    return {**facts, "metrics": metrics, "disks": disks, "storage": parse_storage(raw, now), "services": services, "servicesCheckedAt": checked, "servicesStale": stale,
             "environments": environments, "environmentsFailed": [] if env_stale else failed_sources(env_rows),
             "environmentsCheckedAt": env_checked, "environmentsStale": env_stale, "capacity": capacity, "sampleIntervalSeconds": interval, "partial": bool(raw.get("_missingSources")), "missingSources": [name for name in raw.get("_missingSources", []) if name in PLUGIN_NAMES], "sourceMode": raw.get("_sourceMode", "all")}
 

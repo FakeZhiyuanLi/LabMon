@@ -421,6 +421,9 @@ def install_service_reader(bundle=BUNDLE):
     processes = bundle / "payload/read_processes.py"
     if processes.exists():
         write_private(AGENT_DIR / "read_processes.py", processes.read_text(), mode=0o700)
+    storage = bundle / "payload/read_storage.py"
+    if storage.exists():
+        write_private(AGENT_DIR / "read_storage.py", storage.read_text(), mode=0o700)
     sensors = bundle / "payload/macos_sensors.py"
     if sensors.exists():  # bundles made before macOS temperatures existed do not have it
         write_private(AGENT_DIR / "macos_sensors.py", sensors.read_text(), mode=0o600)
@@ -481,7 +484,12 @@ def glances_conf(locked=False, hosts=()):
         "enable=true\n"
         f"refresh={SERVICES_REFRESH_SECONDS}\n"
         "one_line=false\n"
-        f"command={sys.executable} {AGENT_DIR / 'read_processes.py'}\n"
+        f"command={sys.executable} {AGENT_DIR / 'read_processes.py'}\n\n"
+        "[amp_storage]\n"
+        "enable=true\n"
+        f"refresh={SERVICES_REFRESH_SECONDS}\n"
+        "one_line=false\n"
+        f"command={sys.executable} {AGENT_DIR / 'read_storage.py'} --config {SERVICES_CONFIG}\n"
     )
 
 

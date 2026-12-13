@@ -15,7 +15,8 @@ Config (all optional; alerts are on with these defaults and no targets)::
       "rules": {"node_offline_minutes": 5, "disk_percent": 90, "memory_percent": null,
                 "service_failed": true, "check_down_minutes": 2, "tls_expiry_days": 14,
                 "key_expiry_days": 14, "temperature_c": 90, "throttling": true,
-                "ssh_logins": false, "failed_logins": null, "undervoltage": true},
+                "ssh_logins": false, "failed_logins": null, "undervoltage": true,
+                "gpu_temperature_c": 90, "pool_degraded": true, "smart_failed": true},
       "repeat_hours": 0,
       "notify": [{"type": "ntfy", "url": "https://ntfy.sh/your-topic"},
                  {"type": "webhook", "url": "https://example.com/hook"},
@@ -54,13 +55,17 @@ DEFAULT_RULES = {
     "undervoltage": True,
     "agent_waiting_minutes": 3,
     "agent_finished": False,
+    "gpu_temperature_c": 90,
+    "pool_degraded": True,
+    "smart_failed": True,
 }
 RULE_LIMITS = {
     "node_offline_minutes": (1, 1440), "disk_percent": (1, 100), "memory_percent": (1, 100),
     "check_down_minutes": (1, 1440), "tls_expiry_days": (1, 365), "key_expiry_days": (1, 365),
     "temperature_c": (30, 130), "failed_logins": (1, 100000), "agent_waiting_minutes": (1, 1440),
+    "gpu_temperature_c": (30, 130),
 }
-BOOLEAN_RULES = {"service_failed", "throttling", "ssh_logins", "undervoltage", "agent_finished"}
+BOOLEAN_RULES = {"service_failed", "throttling", "ssh_logins", "undervoltage", "agent_finished", "pool_degraded", "smart_failed"}
 # Agent alerts tell you an agent needs you or finished. They are sent, but not logged as activity, and
 # their end (you answered, or sent the next prompt) is not announced.
 AGENT_PREFIX = "agent:"
@@ -262,6 +267,21 @@ def conditions(rules, nodes, checks, devices, now, agents=(), projects=None):
                   and isinstance(cpu, (int, float)) and cpu >= 50 and metrics.get("throttleCount") is None):
                 add(f"node:{node['id']}:throttle", "warn",
                     f"{name} is likely thermal throttling ({round(temperature)} °C, CPU clock at {round(freq)}% under load)", THROTTLE_HOLD_SECONDS)
+        gpu = metrics.get("gpuTemperatureC")
+        if rules.get("gpu_temperature_c") and isinstance(gpu, (int, float)) and gpu >= rules["gpu_temperature_c"]:
+            add(f"node:{node['id']}:gpu-hot", "warn", f"GPU of {name} is at {round(gpu)} °C", HOT_HOLD_SECONDS)
+        storage = node.get("storage") or {}
+        for pool in (storage.get("pools") or []) if rules.get("pool_degraded") else ():
+            if pool.get("health") in {"degraded", "failed"}:
+                kind = "RAID array" if pool.get("kind") == "md" else "ZFS pool"
+                detail = f" ({pool['detail']})" if pool.get("detail") else ""
+                add(f"node:{node['id']}:pool:{pool.get('name')}", "problem",
+                    f"{kind} {pool.get('name')} on {name} is {pool['health']}{detail}", SERVICE_HOLD_SECONDS)
+        for drive in (storage.get("drives") or []) if rules.get("smart_failed") else ():
+            if drive.get("smart") == "failed":
+                model = f" ({drive['model']})" if drive.get("model") else ""
+                add(f"node:{node['id']}:smart:{drive.get('device')}", "problem",
+                    f"Drive {drive.get('device')}{model} on {name} failed its SMART health check", 0)
         if rules.get("undervoltage") and metrics.get("undervoltageNow") is True:
             add(f"node:{node['id']}:undervoltage", "problem", f"{name} reports under-voltage: check its power supply and cable",
                 SERVICE_HOLD_SECONDS)
@@ -313,6 +333,8 @@ def unknown(nodes):
             prefixes.append(f"node:{ident}:")
             keep |= {f"node:{ident}:down", f"node:{ident}:hostkey"}
             continue
+        if (node.get("storage") or {}).get("stale"):
+            prefixes += [f"node:{ident}:pool:", f"node:{ident}:smart:"]
         if node.get("servicesStale"):
             prefixes.append(f"node:{ident}:service:")
         else:
