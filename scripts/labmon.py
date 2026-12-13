@@ -68,6 +68,10 @@ Agents over MCP:
   mcp                               serve the same operations over stdio (MCP)
   mcp-config                        ready-to-paste settings for Claude Code, Codex and others
 
+Agent hooks (run on the machine where Claude Code or Codex runs; no hub config needed):
+  hooks install --claude|--codex --url URL [--dry-run]
+                                    add LabMon's hooks to the agent's settings (backed up first)
+
 Chat apps on the public endpoint (see public_mcp in the config):
   connect list                      pending requests and connected apps
   connect approve CODE              allow an app's access request
@@ -239,6 +243,9 @@ def main(argv=None):
     if argv[:1] == ["setup"]:  # runs before LabMon is installed: checks this machine and the tailnet
         import labmon_setup
         return labmon_setup.main(argv[1:])
+    if argv[:1] == ["hooks"]:  # runs on an agent's machine, which need not be the hub
+        import labmon_hooks
+        return labmon_hooks.main(argv[1:])
     args = build_parser().parse_args(argv)
     if args.command == "mcp":
         from mcp_server import serve

@@ -249,8 +249,10 @@ def project_context(ctx, project="", path="", remote="", home="", host="", notes
 
 # ---- coding agents -------------------------------------------------------------
 
-def agent_report(ctx, event, tool, host, session, cwd="", remote="", home="", repo_root="", detail="", stats=None):
-    """One state change from an agent's hooks; the session is matched to a project by its folder and remote."""
+def agent_report(ctx, event, tool, host, session, cwd="", remote="", home="", repo_root="", detail="", stats=None, at=None, seq=None):
+    """One state change from an agent's hooks; the session is matched to a project by its folder and remote.
+
+    ``at`` and ``seq`` order the reports of one session, so one that arrives late or twice changes nothing."""
     match = None
     if cwd or remote:
         match, _, _ = find_project(ctx.store.projects(), path=cwd or None, remote=remote or None, home=home or None,
@@ -258,7 +260,7 @@ def agent_report(ctx, event, tool, host, session, cwd="", remote="", home="", re
     try:
         row = AgentStore(ctx.store).report(event, tool=tool, host=host, session=session, cwd=cwd or "",
                                            project_id=match["id"] if match else None, detail=detail or "", author=ctx.author,
-                                           stats=stats)
+                                           stats=stats, at=at, seq=seq)
     except AgentError as error:
         raise OpError(str(error)) from error
     return {"session": row}

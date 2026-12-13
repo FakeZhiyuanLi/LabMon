@@ -222,8 +222,8 @@ export function renderAgents(data, { wall = false, now = new Date(), refreshSeco
       `<p>Choose a longer window above to see older sessions.</p></div>`;
   }
   if (!sessions.length) {
-    return head + `<div class="empty"><p class="empty-title">No agents have reported yet</p><p>Install the agent hook for Claude Code or Codex ` +
-      `(integrations/hooks/README.md in LabMon), then start a session. It shows up here within a second.</p></div>`;
+    return head + `<div class="empty"><p class="empty-title">No agents have reported yet</p><p>Install the agent hooks for Claude Code or Codex ` +
+      `(<code>labmon hooks install</code> on the agent's machine; see docs/agent-hooks.md in LabMon), then start a session. It shows up here within a second.</p></div>`;
   }
   const body = GROUPS.map(([key, title, states]) => {
     // The most recent change first within each group.
