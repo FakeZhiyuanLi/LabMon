@@ -21,7 +21,7 @@ open a preview link, and the change goes live only when you approve it.
   detail and 90 days of hourly averages.
 - **Processes and services.** The busiest processes on each machine, the
   services you choose (systemd, launchd, Docker, pm2 and others), and its
-  containers and VMs (Incus, Podman, Docker).
+  containers and VMs (Incus, Podman, Docker, Proxmox VE, libvirt).
 - **Alerts.** LabMon tells you when a machine stops reporting, a disk fills
   up, a service fails, a health check goes down, or a certificate or Tailscale
   key is about to expire. It sends alerts through ntfy, a webhook or Telegram,

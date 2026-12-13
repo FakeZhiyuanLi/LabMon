@@ -79,7 +79,7 @@ says so.
 On first install the list is filled with what is running now, without the
 ones every machine runs: systemd services (system and user), launchd jobs and
 Homebrew services (macOS), OpenRC and runit services (Alpine, Void and other
-systems without systemd), Docker containers and pm2 apps. To see that suggestion again, for example after you add a service:
+systems without systemd), pm2 apps, and one entry for all Docker containers. To see that suggestion again, for example after you add a service:
 
 ```sh
 python3 ~/.local/share/labmon-agent/read_services.py --suggest
@@ -94,6 +94,10 @@ reported:
     {"type": "systemd", "unit": "ssh.service", "label": "SSH"},
     {"type": "systemd", "unit": "labmon-agent.service", "scope": "user", "label": "LabMon agent"},
     {"type": "docker", "container": "web", "label": "Website"},
+    {"type": "docker", "container": "*", "label": "Docker"},
+    {"type": "docker", "compose_project": "media"},
+    {"type": "timer", "unit": "restic-backup.timer", "max_hours": 26, "label": "Backup"},
+    {"type": "file", "path": "/mnt/backup/last-success", "max_hours": 26, "label": "Offsite copy"},
     {"type": "pm2", "app": "api", "label": "API"},
     {"type": "launchd", "job": "com.example.backup", "scope": "user", "label": "Backup (macOS)"},
     {"type": "brew", "formula": "postgresql@16", "label": "Postgres (Homebrew)"},
@@ -108,9 +112,62 @@ reported:
 
 The reader is read-only. It runs `systemctl show`, `launchctl print`,
 `brew services list`, `rc-service NAME status`, `sv status NAME`,
-`service NAME status`, `docker inspect` and `pm2 jlist`, and never starts or
-stops anything. `"scope": "user"` works for systemd and launchd. `sv status`
-usually needs root; without it runit services show as unavailable.
+`service NAME status`, `docker ps`, `docker inspect` and `pm2 jlist`, and
+never starts or stops anything. `"scope": "user"` works for systemd, timers
+and launchd. `sv status` usually needs root; without it runit services show
+as unavailable.
+
+**Docker containers.** `"container": "web"` watches one container.
+`"container": "*"` watches every container on the node, stopped ones
+included, so a container you add later is watched without editing the file.
+`"compose_project": "media"` watches the containers of one Compose project
+(the `com.docker.compose.project` label), and shows as failed when the
+project has no containers. Each container is a row named as Docker names
+it; a container that is also listed by name appears once, under its label.
+The `label` of a `*` or Compose entry names the row shown when Docker cannot
+be read.
+
+A container that exits shows as:
+
+- **not running** ("exited 0") when it finished cleanly;
+- **not running** ("stopped") when its restart policy is `always`,
+  `unless-stopped` or `on-failure` and it ended with 137 or 143, which is
+  what `docker stop` leaves. Docker would have restarted it otherwise;
+- **failed** ("out of memory") when the kernel killed it for memory;
+- **failed** ("gave up after N restarts") when its `on-failure:N` policy
+  ran out of restarts;
+- **failed** ("exited N") for any other non-zero exit. Without a restart
+  policy, LabMon cannot tell `docker stop` from a crash, so 137 and 143
+  count as failed there.
+
+With `"*"`, an old container left behind after a test run (`docker run`
+without `--rm`) that exited with an error shows as failed too. Remove it
+(`docker rm NAME`), or list the containers you care about by name or by
+Compose project instead. `--suggest` (and setup) names such containers when
+it adds `"*"`. Where `docker` is Podman (`podman-docker`), it does not add
+`"*"`: the environments list shows those containers (source `podman`).
+
+**Backups.** A `timer` entry watches a job that a systemd timer starts (a
+backup, for example). It reads the timer's last run and how the job ended:
+
+- **failed** when the last run failed, or when the last run is older than
+  `max_hours` (optional), or the timer never ran and is older than that;
+- **failed** ("stale: running for Nh") when a run has gone on for longer
+  than `max_hours`, for example a backup that hangs on a lock or a stalled
+  network;
+- **not running** when the timer is stopped, or waits for its first run;
+- **running** otherwise, with when it last ran.
+
+A `file` entry checks a file that the backup writes or touches when it
+finishes (or a folder it writes into): it is failed once the file is older
+than `max_hours` (required) or missing. Use it for backups that no timer
+on this node runs, such as a NAS task or a cron job:
+`restic backup ... && touch /mnt/backup/last-success`. The collector's user
+must be able to read the file. The path must be absolute and use only
+letters, digits, `.`, `_`, `-` and `/` (no spaces), up to 256 characters;
+without a `label`, a path longer than 120 characters is shown by its last
+part. The check gives up after 5 seconds ("timed out"), so a backup disk on
+a network mount that stops answering does not stop the node's report.
 
 ## What uses the machine (processes)
 
@@ -158,18 +215,21 @@ only if you add a `facts` block to `services.json`:
 ## Containers and VMs
 
 To show this node's containers and VMs on the hub, add an `environments`
-block to the same `services.json`:
+block to the same `services.json`. Setup (`prepare_node.py` and `ssh-add`)
+writes one when it finds Incus, Podman, Proxmox VE or libvirt, and
+`read_environments.py --suggest` prints a draft:
 
 ```json
 "environments": {
-  "sources": ["incus", "podman", "docker"],
+  "sources": ["incus", "podman", "proxmox", "libvirt"],
   "prefix": "proj-",
   "links": {"proj-web": "http://this-node:6080/vnc.html"},
   "capacity": 2
 }
 ```
 
-- `sources` says which tools to ask.
+- `sources` says which tools to ask: `incus`, `podman`, `docker`,
+  `proxmox` and `libvirt`. Without it: `incus`, `podman` and `docker`.
 - `prefix` (optional) limits the list to names that start with it.
 - `links` (optional) adds a button per environment.
 - `capacity` (optional) is how many may run at once.
@@ -178,11 +238,41 @@ block to the same `services.json`:
   field, for other dashboards that read the same Glances feed. LabMon then
   names the kind from the node's runtime.
 
-The reader (`read_environments.py`, which Glances runs as `[amp_projects]`) is
-read-only. It runs `incus list`, `podman ps` and `docker ps`, and never starts
-or stops anything.
+- `incus_command`, `podman_command`, `docker_command`, `proxmox_command`
+  and `libvirt_command` (optional) name the tool, if it is not on the
+  default `PATH`.
 
-**Rootless Podman.** Collectors set up before the service unit dropped its
+The reader (`read_environments.py`, which Glances runs as `[amp_projects]`) is
+read-only. It runs `incus list`, `podman ps`, `docker ps`,
+`pvesh get /cluster/resources --type vm` and
+`virsh -r -c qemu:///system domstats --state --balloon`, and never starts or
+stops anything. If the block is invalid, the hub says so on the node's page
+and keeps the last list it saw, marked stale; run
+`python3 ~/.local/share/labmon-agent/read_environments.py` on the node to
+see why.
+
+**Docker.** Setup lists Docker containers in the services list
+(`"container": "*"`, above), which also reports their health and restarts
+and alerts when one fails, so it does not add `docker` here. Add `docker` to
+`sources` only if you want Docker containers in this list too (for example
+with a `prefix`, or with `links`); they then appear in both lists. A running
+container whose health check fails shows here as "running (unhealthy)" and
+still counts as running.
+
+**Proxmox VE.** `proxmox` lists this node's VMs and LXC containers (not
+templates, and not the guests of other cluster nodes). `pvesh` only runs as
+root, so it works on an SSH node whose `--target` is root, and setup adds it
+only when it runs as root. Guests are matched to this node by its short host
+name; if the Proxmox node name differs, the list is empty and the reader
+says why on stderr.
+
+**libvirt.** `libvirt` lists the system VMs (`qemu:///system`) through
+libvirt's read-only socket, which any user can read on most systems.
+
+**Rootless Podman.** The current collector unit is not sandboxed, so
+`prepare_node.py` adds `podman` to the block it writes when it finds it, and
+rootless containers show up. (SSH nodes are not sandboxed either, and
+`ssh-add` adds it too.) Collectors set up before the service unit dropped its
 sandbox (`ProtectHome=read-only`) cannot run rootless `podman`. Run
 `prepare_node.py update` from an update bundle to give the node the current
 unit. If you would rather keep the older unit, run the reader from a user

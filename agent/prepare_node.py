@@ -396,20 +396,34 @@ def remove_key(enrollment, login_key=False):
 
 
 def default_services(reader=None):
-    """A first service list: the collector itself plus what is running here now (see read_services --suggest).
+    """A first service list: the collector itself plus what is running here now (see read_services --suggest),
+    and an environments block for the container and VM runtimes found here (read_environments --suggest).
 
     Review it on the node afterwards; nothing is listed that the reader did not find running.
     """
     services = [] if is_macos() else [{"type": "systemd", "unit": SYSTEMD_UNIT, "scope": "user", "label": "LabMon agent"}]
+    document = {"services": services}
     if reader is not None:
         found = run([sys.executable, str(reader), "--suggest"])
+        if found.returncode == 0 and found.stderr.strip():  # notes about what it found, e.g. old exited containers
+            print(found.stderr.strip(), file=sys.stderr)
         try:
             suggested = json.loads(found.stdout).get("services", []) if found.returncode == 0 else []
         except ValueError:
             suggested = []
         known = {(s["type"], s.get("unit") or s.get("container") or s.get("app")) for s in services}
         services += [s for s in suggested if (s["type"], s.get("unit") or s.get("container") or s.get("app")) not in known]
-    return {"services": services}
+        # The same runtime detection as ssh-add. The current collector unit is not sandboxed (see
+        # systemd_unit), so rootless Podman can run and is kept; --sandboxed is only for older units.
+        environments = Path(reader).parent / "read_environments.py"
+        found = run([sys.executable, str(environments), "--suggest"]) if environments.exists() else None
+        try:
+            block = json.loads(found.stdout).get("environments") if found and found.returncode == 0 else None
+        except (ValueError, AttributeError):
+            block = None
+        if isinstance(block, dict) and block.get("sources"):
+            document["environments"] = block
+    return document
 
 
 def install_service_reader(bundle=BUNDLE):

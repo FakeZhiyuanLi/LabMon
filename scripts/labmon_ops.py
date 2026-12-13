@@ -400,7 +400,7 @@ def nodes_status(ctx):
                      "failedLogins24h": node.get("failedLogins24h"),
                      "failedServices": [s.get("name") for s in node.get("services") or [] if s.get("state") in {"failed", "not-found"}],
                      "servicesStale": node.get("servicesStale"),
-                     "environments": {"running": sum(e.get("state") == "running" for e in node.get("environments") or []),
+                     "environments": {"running": sum(str(e.get("state") or "").startswith("running") for e in node.get("environments") or []),
                                       "total": len(node.get("environments") or [])}})
     return {"nodes": rows, "checkedAt": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")}
 

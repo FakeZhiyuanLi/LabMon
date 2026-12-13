@@ -281,8 +281,11 @@ own password, so this is a second layer, not a requirement.
 
 Each node starts with a suggested list of its services in
 `~/.config/labmon-agent/services.json` on the node (systemd, launchd,
-Homebrew, OpenRC, runit, SysV, Docker and pm2). Show the owner the list and
-remove what they do not care about. Never add or remove services they did not
+Homebrew, OpenRC, runit, SysV, Docker and pm2), and an `environments` block
+for Incus, Podman, Proxmox VE or libvirt when the node has them. Show the
+owner the list and remove what they do not care about. If they want to know
+when a backup stops running, ask which timer or file shows it and add a
+`timer` or `file` entry. Never add or remove services they did not
 mention. `agent/README.md` describes the file. Changes show within one poll.
 
 ## 7. Alerts

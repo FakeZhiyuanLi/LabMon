@@ -219,8 +219,9 @@ if you have no key yet).
 
    - copy LabMon's read-only readers to `~/.local/share/labmon-agent` on the
      machine;
-   - suggest a service list in `~/.config/labmon-agent/services.json`, with
-     the machine's containers and VMs if Incus, Podman or Docker is there;
+   - suggest a service list in `~/.config/labmon-agent/services.json` (Docker
+     containers included), with the machine's containers and VMs if Incus,
+     Podman, Proxmox VE or libvirt is there;
    - add the hub's own monitoring key (`~/.config/labmon/ssh/labmon_ed25519`,
      created on first use) to the machine's `authorized_keys`. The key is
      limited with `restrict` and a forced command, so it can only print

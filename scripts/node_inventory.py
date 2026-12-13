@@ -6,7 +6,9 @@ Nodes publish them in a Glances AMP named "Projects", one line per entry::
     capacity|<running>|<limit>                       (optional)
     project|<name>|<state>|<memory bytes>|<memory limit>|<link>|<repo link>[|<kind>]
 
-agent/read_environments.py writes this for Incus, Podman and Docker; older
+agent/read_environments.py writes this for Incus, Podman, Docker, Proxmox VE
+and libvirt, with a "failed|<source>" line for each source it could not read
+and "failed|config" when its settings are invalid; older
 node scripts that write the 7-field form work too, and the node's runtime
 then names the kind. Only these explicit fields are kept, and links must be
 plain http(s) URLs without credentials or query strings.
@@ -18,6 +20,7 @@ from urllib.parse import urlsplit
 
 AMP_NAME = "Projects"
 RUNTIME_KINDS = {"incus": "Incus", "podman": "Podman", "docker": "Docker"}
+SOURCE_KINDS = {**RUNTIME_KINDS, "proxmox": "Proxmox", "libvirt": "libvirt"}
 MAX_ENVIRONMENTS = 100
 
 
@@ -71,7 +74,12 @@ def parse_environments(rows, checked, stale):
 
 def failed_sources(rows):
     """Runtime kinds the node could not read this time ("failed|incus" lines)."""
-    return [RUNTIME_KINDS[row[1]] for row in rows if len(row) == 2 and row[0] == "failed" and row[1] in RUNTIME_KINDS]
+    return [SOURCE_KINDS[row[1]] for row in rows if len(row) == 2 and row[0] == "failed" and row[1] in SOURCE_KINDS]
+
+
+def config_failed(rows):
+    """True when the node says its environments settings are invalid ("failed|config")."""
+    return any(len(row) == 2 and row[0] == "failed" and row[1] == "config" for row in rows)
 
 
 def keep_failed(current, previous, failed_kinds):
