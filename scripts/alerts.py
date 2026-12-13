@@ -120,6 +120,7 @@ MAX_PENDING = 1000
 # A message a target did not take is tried again after these waits (10 minutes in all), then given up. Each target
 # keeps its own queue, so one that is down neither delays the others nor gets their messages twice.
 RETRY_SECONDS = (30, 90, 180, 300)
+MAX_WAIT_SECONDS = 60  # the notifier rechecks the clock at least this often while it waits
 NOT_SENT = " (its alert could not be sent when it fired)"
 STILL = " (still)"  # ends the text of a repeated firing message (repeat_hours)
 # A gap between evaluations this much longer than usual (the hub slept or was paused) restarts the pending holds.
@@ -843,7 +844,12 @@ class Notifier:
     in memory only: a hub restart drops them.
 
     Each target gets only the alerts its min_severity and kinds let through. During its quiet hours, its messages
-    are held, merged the same way, and sent together when the quiet hours end (also in memory only)."""
+    are held, merged the same way, and sent together when the quiet hours end (also in memory only); retries that
+    fall due then are held too.
+
+    An alert that stops mattering before its message went out is withdrawn (withdraw()): an agent you answered, or
+    an alert that resolved while muted. Its waiting, held and retried messages are dropped, and nothing is sent. A
+    firing message that is held or retried is also dropped while its alert is muted (``mute_check``)."""
 
     def __init__(self, targets, sender=send, batch_seconds=BATCH_SECONDS):
         self.targets, self.sender, self.batch_seconds = tuple(targets), sender, batch_seconds
@@ -856,6 +862,8 @@ class Notifier:
         # ... and the alerts whose firing message it never got (given up), as an ordered set.
         self.unsent = [OrderedDict() for _ in self.targets]
         self.held = [OrderedDict() for _ in self.targets]  # quiet hours: key -> event, sent when they end
+        self.withdrawn = set()  # keys to drop from every queue; filled by withdraw(), emptied by the sending thread
+        self.mute_check = None  # () -> function(key) -> bool, whether an alert is muted now; set by AlertEngine
 
     def notify(self, event):
         if not self.targets:
@@ -869,6 +877,31 @@ class Notifier:
 
     def _queue(self, event):
         _merge(self.pending, event)
+
+    def withdraw(self, key):
+        """Drop every message still waiting for this alert (pending, held for quiet hours, or to be retried); send
+        nothing. A newer event for the same alert, notified after this, is sent as usual."""
+        if not self.targets:
+            return
+        with self.ready:
+            self.pending.pop(key, None)
+            self.withdrawn.add(key)
+
+    def _purge(self):
+        """Apply withdraw() on the sending thread, which alone owns the per-target queues."""
+        with self.ready:
+            keys, self.withdrawn = self.withdrawn, set()
+        for key in keys:
+            for queue in (*self.retrying, *self.held, *self.unsent):
+                queue.pop(key, None)
+
+    def _muted(self):
+        """A function telling whether an alert is muted now; never muted when that cannot be read."""
+        try:
+            return self.mute_check() if self.mute_check else None
+        except Exception as error:  # the database may be busy: send rather than lose the message
+            print(f"labmon: could not read alert mutes ({type(error).__name__})", file=sys.stderr, flush=True)
+            return None
 
     def next_retry(self, now=None):
         """When the earliest failed message is due again, or the earliest held message can go out; or None."""
@@ -901,7 +934,8 @@ class Notifier:
                 due = self.next_retry()
                 if due is not None and due <= time.time():
                     break
-                self.ready.wait(None if due is None else due - time.time())
+                # In slices: a monotonic wait does not count time the hub spent suspended, so a long wait would end late.
+                self.ready.wait(None if due is None else max(0, min(MAX_WAIT_SECONDS, due - time.time())))
         if wait and self.batch_seconds and self.pending:
             time.sleep(self.batch_seconds)  # let the rest of this poll's events arrive
         with self.ready:
@@ -955,8 +989,18 @@ class Notifier:
         """Send new events and the retries that are due to every target; failures wait for their next try."""
         now = time.time() if now is None else now
         failed, attempted = [], False
+        self._purge()
+        muted = self._muted()
         for index, target in enumerate(self.targets):
+            quiet = target.get("quiet_hours")
+            if quiet and in_quiet_hours(quiet, now):  # a retry does not ring the phone in quiet hours either
+                for key, (event, _, due) in list(self.retrying[index].items()):
+                    if due <= now:
+                        del self.retrying[index][key]
+                        _merge(self.held[index], event, f"alerts held for {target['type']} during its quiet hours")
             items = self._for_target(index, self._route(index, batch, now), now)
+            if muted:  # muted after it was held or queued for a retry: not sent while the mute lasts
+                items = [item for item in items if not (item[0]["status"] == "firing" and muted(item[0]["key"]))]
             if not items:
                 continue
             attempted = True
@@ -1036,12 +1080,16 @@ class AlertStore:
                 CREATE TABLE IF NOT EXISTS alert_resolve_texts (key TEXT PRIMARY KEY, text TEXT NOT NULL);
             """)
 
-    def evaluate(self, found, now, repeat_hours=0, keep_days=30, held=((), frozenset()), restart_holds=False, muted=None):
+    def evaluate(self, found, now, repeat_hours=0, keep_days=30, held=((), frozenset()), restart_holds=False, muted=None,
+                 withdraw=None):
         """Advance every alert one step; returns the events to announce. Keys in ``held`` (see unknown())
         could not be judged this poll and keep their state. ``restart_holds``: the hub was not watching for a while
         (asleep, paused, restarted), so a pending alert's hold starts again now instead of counting that time.
-        ``muted(key)``: the key is muted now; its events are returned with "muted": True and are not to be sent."""
+        ``muted(key)``: the key is muted now; its events are returned with "muted": True and are not to be sent.
+        ``withdraw(key)``: called for an alert whose earlier messages must not go out any more (an agent you
+        answered, or an alert that resolved while muted or before anyone was told)."""
         muted = muted or (lambda key: False)
+        withdraw = withdraw or (lambda key: None)
         events, logged = [], []
         with self.tracker.connection(True) as db:
             if restart_holds:
@@ -1052,6 +1100,9 @@ class AlertStore:
                 row = rows.get(key)
                 if row is None or row[5] is not None:  # new, or came back after resolving
                     db.execute("INSERT OR REPLACE INTO alerts VALUES (?,?,?,?,NULL,NULL,NULL)", (key, condition["severity"], condition["text"], now))
+                    if not condition.get("resolved") and key in resolve_texts:  # from the last time it resolved
+                        db.execute("DELETE FROM alert_resolve_texts WHERE key=?", (key,))
+                        resolve_texts.pop(key)
                     row = (key, condition["severity"], condition["text"], now, None, None, None)
                 else:
                     db.execute("UPDATE alerts SET text=?, severity=? WHERE key=?", (condition["text"], condition["severity"], key))
@@ -1083,12 +1134,20 @@ class AlertStore:
                     db.execute("DELETE FROM alerts WHERE key=?", (key,))  # cleared before it fired
                 elif key.startswith(AGENT_PREFIX):  # you answered or moved on: nothing to announce
                     db.execute("DELETE FROM alerts WHERE key=?", (key,))
+                    withdraw(key)  # and a "waiting for you" message held for quiet hours is no longer news
                 else:
                     text = resolve_texts.get(key) or row[2]
-                    db.execute("UPDATE alerts SET resolved_at=?, text=? WHERE key=?", (now, text, key))
+                    # The row keeps what was wrong (for the alert list and agents looking back); the resolve text
+                    # stays beside it in alert_resolve_texts.
+                    db.execute("UPDATE alerts SET resolved_at=? WHERE key=?", (now, key))
                     event = {"status": "resolved", "severity": row[1], "text": text, "key": key, "at": _iso(now)}
-                    # Nobody is told about the end of an alert they were never told about, or while it is muted.
-                    events.append({**event, "muted": True} if row[6] is None or muted(key) else event)
+                    # Nobody is told about the end of an alert they were never told about, or while it is muted; a
+                    # firing message still held or retried for it is dropped.
+                    if row[6] is None or muted(key):
+                        events.append({**event, "muted": True})
+                        withdraw(key)
+                    else:
+                        events.append(event)
                     logged.append("Resolved: " + text)
             if len(logged) >= DIGEST_AT:  # a storm: one line in the activity feed, not one per alert
                 self.tracker._activity(db, None, "alert", _activity_digest(logged))
@@ -1096,7 +1155,7 @@ class AlertStore:
                 for line in logged:
                     self.tracker._activity(db, None, "alert", line)
             db.execute("DELETE FROM alerts WHERE resolved_at IS NOT NULL AND resolved_at < ?", (now - keep_days * 86400,))
-            db.execute("DELETE FROM alert_resolve_texts WHERE key NOT IN (SELECT key FROM alerts WHERE resolved_at IS NULL)")
+            db.execute("DELETE FROM alert_resolve_texts WHERE key NOT IN (SELECT key FROM alerts)")
             db.execute("DELETE FROM alert_mutes WHERE until <= ?", (now,))
         return events
 
@@ -1148,9 +1207,12 @@ class AlertStore:
         with self.tracker.connection() as db:
             rows = db.execute("SELECT key, severity, text, first_seen, fired_at, resolved_at FROM alerts "
                               "ORDER BY COALESCE(resolved_at, fired_at, first_seen) DESC").fetchall()
+            resolve_texts = dict(db.execute("SELECT key, text FROM alert_resolve_texts"))
         firing, pending, resolved = [], [], []
         for key, severity, text, first, fired, done in rows:
             item = {"key": key, "severity": severity, "text": text, "since": _iso(first), "firedAt": _iso(fired), "resolvedAt": _iso(done)}
+            if done is not None and resolve_texts.get(key):
+                item["resolvedText"] = resolve_texts[key]
             if done is None and any(mute_matches(mute, key) for mute in mutes):
                 item["muted"] = True
             (resolved if done is not None else firing if fired is not None else pending).append(item)
@@ -1164,6 +1226,8 @@ class AlertEngine:
         self.config, self.hub = config, hub
         self.store = AlertStore(tracker)
         self.notifier = notifier or Notifier(config.targets)
+        if getattr(self.notifier, "mute_check", False) is None:
+            self.notifier.mute_check = self.store.muted
         self.last_step, self.usual_interval = None, None
 
     def _watching_gap(self, now):
@@ -1185,7 +1249,8 @@ class AlertEngine:
         found = conditions(self.config.rules, nodes, checks, devices, now, agents=agents, projects=projects,
                            active=self.store.active_keys())
         events = self.store.evaluate(found, now, self.config.repeat_hours, held=unknown(nodes),
-                                     restart_holds=self._watching_gap(now), muted=self.store.muted(now))
+                                     restart_holds=self._watching_gap(now), muted=self.store.muted(now),
+                                     withdraw=getattr(self.notifier, "withdraw", None))
         for event in events:
             if not event.get("muted"):
                 self.notifier.notify({**event, "hub": self.hub})

@@ -142,7 +142,8 @@ class HysteresisTests(StoreCase):
         events = engine.step([online(diskPercent=50)], {}, [], now=NOW + 300)
         self.assertEqual([e["text"] for e in events], ["Disk on alpha is back below 90%"])
         with self.store.connection() as db:
-            self.assertEqual(db.execute("SELECT COUNT(*) FROM alert_resolve_texts").fetchone()[0], 0)
+            # Kept beside the resolved row (which keeps what was wrong) until the row itself is deleted.
+            self.assertEqual(db.execute("SELECT key FROM alert_resolve_texts").fetchall(), [("node:alpha:disk",)])
 
     def test_other_alerts_say_what_changed_when_they_clear(self):
         failed = {**online(), "services": [{"name": "web", "state": "failed"}]}
@@ -158,7 +159,9 @@ class HysteresisTests(StoreCase):
             events += engine.step([online(diskPercent=disk)], {}, [], now=NOW + step * 70)
         self.assertEqual([(e["status"], e["text"]) for e in events],
                          [("firing", "Disk on alpha is 91% full"), ("resolved", "Disk on alpha is back below 90%")])
-        self.assertEqual(self.alerts.listing()["resolved"][0]["text"], "Disk on alpha is back below 90%")
+        # The alert list keeps what was wrong, with the resolve text beside it.
+        resolved = self.alerts.listing()["resolved"][0]
+        self.assertEqual((resolved["text"], resolved["resolvedText"]), ("Disk on alpha is 90% full", "Disk on alpha is back below 90%"))
         self.assertIn("Resolved: Disk on alpha is back below 90%", self.activity())
 
 
@@ -346,6 +349,128 @@ class RoutingTests(unittest.TestCase):
         fail[0] = False
         notifier.deliver([self.event("node:a:down", status="resolved")], now=NOW + 10)
         self.assertEqual([e["text"] for e in sent], ["node:a:down text" + alerts.NOT_SENT])
+
+
+class QueuedNotifier(Notifier):
+    """A Notifier without its thread: events wait in pending until the test delivers them."""
+
+    def notify(self, event):
+        with self.ready:
+            self._queue(event)
+
+    def flush(self, now):
+        self.deliver(self.take(wait=False), now=now)
+
+
+class WithdrawTests(StoreCase):
+    URL = "https://hooks.example/x"
+
+    def engine(self, sender, quiet=None):
+        target = {"type": "webhook", "url": self.URL, **({"quiet_hours": quiet} if quiet else {})}
+        notifier = QueuedNotifier([target], sender=sender, batch_seconds=0)
+        return AlertEngine(parse_alerts(None), self.store, notifier=notifier), notifier
+
+    def fire_held_message(self, sent, start):
+        """Disk on alpha fires at 23:xx during quiet hours 22:00-07:00, so its message is held."""
+        engine, notifier = self.engine(lambda t, e: sent.append(e["text"]), quiet=(1320, 420))
+        for offset in (0, 200):
+            self.clock[0] = start + offset
+            engine.step([online(diskPercent=95)], {}, [], now=start + offset)
+            notifier.flush(start + offset)
+        self.assertEqual(sent, [])
+        return engine, notifier
+
+    def test_an_alert_that_resolves_while_muted_drops_its_held_message(self):
+        sent, start = [], local(23, 0)
+        engine, notifier = self.fire_held_message(sent, start)
+        self.clock[0] = start + 1800
+        self.alerts.add_mute(node="alpha", hours=1)  # until 00:30
+        self.clock[0] = start + 3600  # 00:00, still muted: the resolve is not sent
+        resolved = engine.step([online(diskPercent=50)], {}, [], now=start + 3600)
+        self.assertEqual([(e["status"], e.get("muted")) for e in resolved], [("resolved", True)])
+        notifier.flush(start + 3600)
+        self.clock[0] = local(7, 1) + 86400  # the mute is over by now: the held firing must not go out on its own
+        notifier.flush(self.clock[0])
+        self.assertEqual(sent, [])
+
+    def test_a_held_firing_is_not_sent_while_its_alert_is_muted(self):
+        sent, start = [], local(23, 0)
+        engine, notifier = self.fire_held_message(sent, start)
+        self.clock[0] = start + 1800
+        self.alerts.add_mute(node="alpha", hours=9)  # until 08:30
+        self.clock[0] = local(7, 1) + 86400
+        notifier.flush(self.clock[0])
+        self.assertEqual(sent, [])
+
+    def test_an_alert_that_resolves_while_muted_drops_its_retry(self):
+        sent, fail = [], [True]
+
+        def sender(target, event):
+            if fail[0]:
+                raise OSError("down")
+            sent.append(event["text"])
+        engine, notifier = self.engine(sender)
+        for offset in (0, 200):
+            self.clock[0] = NOW + offset
+            engine.step([online(diskPercent=95)], {}, [], now=NOW + offset)
+            notifier.flush(NOW + offset)
+        self.assertEqual(len(notifier.retrying[0]), 1)
+        self.alerts.add_mute(node="alpha", hours=1)
+        self.clock[0] = NOW + 220
+        engine.step([online(diskPercent=50)], {}, [], now=NOW + 220)
+        fail[0] = False
+        self.clock[0] = NOW + 400
+        notifier.flush(NOW + 400)
+        self.assertEqual(sent, [])
+        self.assertEqual(notifier.retrying[0], {})
+
+    def test_an_answered_agent_drops_its_held_waiting_message(self):
+        sent = []
+        notifier = QueuedNotifier([{"type": "webhook", "url": self.URL, "quiet_hours": (1320, 420)}],
+                                  sender=lambda t, e: sent.append(e["text"]), batch_seconds=0)
+        waiting = {"agent:s1:waiting": {"severity": "warn", "text": "Claude Code is waiting for you: Allow rm -rf build?", "hold": 0}}
+        for event in self.alerts.evaluate(waiting, local(23, 4), withdraw=notifier.withdraw):
+            notifier.notify(event)
+        notifier.flush(local(23, 4))
+        self.assertEqual(self.alerts.evaluate({}, local(23, 6), withdraw=notifier.withdraw), [])  # answered
+        notifier.flush(local(23, 6))
+        notifier.flush(local(7, 1) + 86400)
+        self.assertEqual(sent, [])
+        # A new wait after that is sent as usual.
+        for event in self.alerts.evaluate(waiting, local(7, 2) + 86400, withdraw=notifier.withdraw):
+            notifier.notify(event)
+        notifier.flush(local(7, 2) + 86400)
+        self.assertEqual(sent, ["Claude Code is waiting for you: Allow rm -rf build?"])
+
+    def test_a_retry_that_falls_due_in_quiet_hours_is_held(self):
+        sent, fail = [], [True]
+
+        def sender(target, event):
+            if fail[0]:
+                raise OSError("down")
+            sent.append(event["text"])
+        notifier = Notifier([{"type": "webhook", "url": self.URL, "quiet_hours": (1320, 0)}], sender=sender, batch_seconds=0)
+        notifier.deliver([{"status": "firing", "severity": "problem", "text": "disk full", "key": "k", "at": "now"}], now=local(21, 59))
+        fail[0] = False
+        notifier.deliver([], now=local(22, 2))
+        self.assertEqual(sent, [])
+        self.assertAlmostEqual(notifier.next_retry(local(22, 2)), local(0, 0) + 86400, delta=1)
+        notifier.deliver([], now=local(0, 0) + 86400)
+        self.assertEqual(sent, ["disk full"])
+
+    def test_the_notifier_rechecks_the_clock_while_it_waits(self):
+        # A wait does not count time the hub was suspended: long waits are cut into slices.
+        notifier = Notifier([{"type": "webhook", "url": self.URL}], sender=lambda t, e: None, batch_seconds=0)
+        notifier.retrying[0]["k"] = ({"status": "firing", "severity": "problem", "text": "x", "key": "k", "at": "now"}, 1, time.time() + 8 * 3600)
+        waits = []
+
+        def wait(timeout=None):
+            waits.append(timeout)
+            notifier.pending["n"] = {"status": "firing", "severity": "problem", "text": "n", "key": "n", "at": "now"}
+        notifier.ready.wait = wait
+        notifier.take()
+        self.assertEqual(len(waits), 1)
+        self.assertLessEqual(waits[0], alerts.MAX_WAIT_SECONDS)
 
 
 class MuteApiTests(unittest.TestCase):
