@@ -469,9 +469,12 @@ class AccessHTTPTests(unittest.TestCase):
         status, refused, _ = self.request("PATCH", "/api/settings", {"changes": {"poll_seconds": 20}, "revision": view["revision"]}, self.origin)
         self.assertEqual((status, refused["error"]["message"]), (403, view["editNote"]))
         self.assertEqual(self.request("POST", "/api/settings/test-notification", {}, self.origin)[0], 403)
+        _, overview, _ = self.request("GET", "/api/overview")
+        self.assertEqual(overview["viewer"]["settingsNote"], view["editNote"])  # the page hides mute buttons
         self.loopback = True
         _, view, _ = self.request("GET", "/api/settings")
         self.assertEqual((view["canEdit"], view["editNote"]), (True, None))
+        self.assertIsNone(self.request("GET", "/api/overview")[1]["viewer"]["settingsNote"])
 
     def test_the_settings_note_on_a_lan_hub_points_to_the_config_file(self):
         note = serve.open_hub_settings_note(("192.168.1.10", 8187))

@@ -308,7 +308,8 @@ kbd { display: inline-block; min-width: 20px; padding: 0 5px; border: 1px solid 
 .callout-idle { border-left-color: var(--idle); }
 .callout-idle .btn { margin-left: auto; }
 .mute-control { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.is-readonly .mute-control, .is-readonly [data-action="unmute"] { display: none; }
+.is-readonly .mute-control, .is-readonly [data-action="unmute"],
+.is-hub-only .mute-control, .is-hub-only [data-action="unmute"] { display: none; }
 .preview-banner code { font: 12px var(--mono); }
 
 /* ---- home ------------------------------------------------------------------- */

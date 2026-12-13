@@ -213,6 +213,8 @@ function renderViewer(viewer) {
   const readOnly = Boolean(viewer?.identified) && viewer.role !== "write";
   state.canPropose = !viewer?.identified || viewer.role === "write" || viewer.role === "propose";
   document.body.classList.toggle("is-readonly", readOnly);
+  // An open hub takes settings and alert mutes only from the hub machine: no mute buttons elsewhere.
+  document.body.classList.toggle("is-hub-only", Boolean(viewer && !viewer.identified && viewer.settingsNote));
   el.classList.toggle("is-open", Boolean(viewer) && !viewer.identified);
   let html = "";
   if (viewer && !viewer.identified) {

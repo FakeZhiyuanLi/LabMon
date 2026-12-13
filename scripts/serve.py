@@ -267,7 +267,10 @@ class OverviewHandler(SimpleHTTPRequestHandler):
 
     def _viewer(self):
         if not self.server.access.enabled:
-            return {"identified": False, "login": None, "role": "write", "scope": self.server.open_scope}
+            # Settings and alert mutes change only from the hub machine on an open hub: say so, so the page can
+            # leave out buttons that would be refused.
+            note = None if self._from_hub_machine() else open_hub_settings_note(self.server.server_address)
+            return {"identified": False, "login": None, "role": "write", "scope": self.server.open_scope, "settingsNote": note}
         identity = self._caller()
         return {"identified": True, "login": identity.login or None, "name": identity.name, "node": identity.node, "role": self._role(),
                 "tags": list(identity.tags)}
