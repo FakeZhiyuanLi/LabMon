@@ -8,13 +8,14 @@ from pathlib import Path
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 import warnings
 
 import support  # noqa: F401 (puts scripts/ and agent/ on the path)
 import alerts
-from agent_sessions import AgentError, AgentStore, MAX_SESSIONS, QUIET_SECONDS
+from agent_sessions import AT_AHEAD_SECONDS, MAX_AT, MAX_SEQ, AgentError, AgentStore, MAX_SESSIONS, QUIET_SECONDS
 from alerts import AlertStore, conditions
 from tracker_backend import TrackerStore
 
@@ -236,6 +237,12 @@ class StatsTests(unittest.TestCase):
         self.assertEqual(send("permission", at=1190.0, seq=2)["state"], "needs-you")
         # An older hook sends neither, and is applied as it comes.
         self.assertEqual(send("tool")["state"], "working")
+        # A clock far ahead, with the number at its highest, holds the session for minutes, not days.
+        self.assertEqual(send("stop", detail="Done", at=MAX_AT - 1, seq=MAX_SEQ)["state"], "finished")
+        self.clock.now += 60
+        self.assertEqual(send("prompt", at=self.clock.now, seq=1)["state"], "finished")  # still within the margin
+        self.clock.now += AT_AHEAD_SECONDS
+        self.assertEqual(send("prompt", at=self.clock.now, seq=2)["state"], "working")
         for bad in ({"at": "soon"}, {"at": True}, {"at": -5}, {"seq": -1}, {"seq": 1.5}, {"seq": "3"}):
             with self.assertRaises(AgentError, msg=bad):
                 send("tool", **bad)
@@ -301,9 +308,9 @@ class ToolTests(McpTestBase):
         self.assertEqual(status["needsYou"], 1)
         result, bad = self.call("agent_report", {"event": "nap", "tool": "codex", "host": "ms1", "session": "abc"})
         self.assertTrue(result["isError"])
-        result, later = self.call("agent_report", {"event": "stop", "tool": "codex", "host": "ms1", "session": "abc", "at": NOW, "seq": 7})
+        result, later = self.call("agent_report", {"event": "stop", "tool": "codex", "host": "ms1", "session": "abc", "at": time.time(), "seq": 7})
         self.assertEqual((result["isError"], later["session"]["state"]), (False, "finished"))
-        result, late = self.call("agent_report", {"event": "question", "tool": "codex", "host": "ms1", "session": "abc", "at": NOW - 9, "seq": 6})
+        result, late = self.call("agent_report", {"event": "question", "tool": "codex", "host": "ms1", "session": "abc", "at": time.time() - 9, "seq": 6})
         self.assertEqual((result["isError"], late["session"]["state"]), (False, "finished"), "a report older than the last is ignored")
         tools = {t["name"]: t for t in self.server.handle({"jsonrpc": "2.0", "id": 9, "method": "tools/list"})["result"]["tools"]}
         self.assertTrue(tools["agents_status"]["annotations"]["readOnlyHint"])

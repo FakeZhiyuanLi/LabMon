@@ -53,6 +53,9 @@ STAT_TEXT = {"model": 64, "effort": 16, "branch": 120, "lastTool": 64}
 STAT_NUMBERS = {"backgroundTasks": 1000, "tools": 10**7, "changedFiles": 10**6, "contextTokens": 10**8, "contextWindow": 10**8, "tokensUsed": 10**11}
 MAX_SEQ = 2**53
 MAX_AT = 10**11  # seconds since 1970: far beyond any real clock
+# A report's own time counts as at most this far past the hub's clock, so one report from a machine whose clock is
+# far ahead cannot make the session ignore every later report until the row expires.
+AT_AHEAD_SECONDS = 300
 
 
 class AgentError(ValueError):
@@ -148,6 +151,8 @@ class AgentStore:
         stats = checked_stats(stats)
         at, seq = checked_order(at, seq)
         now = self.clock()
+        if at is not None:
+            at = min(at, now + AT_AHEAD_SECONDS)
         ident = f"{host}:{tool}:{session}"
         state = EVENTS[event]
         detail = _line(detail, 200) if state in ("needs-you", "finished", "background") else ""
