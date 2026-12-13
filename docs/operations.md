@@ -312,8 +312,10 @@ it). For a node that is already registered it reinstalls the readers and the
 hub's key line and leaves the registry record as it is; `--role` is not
 needed, and `--name` and `--role` are not applied. The readers stay in the
 folder that the hub's key line names, so a node added with `--agent-dir`
-keeps it; give `--agent-dir` only to move them. It refuses when the pinned
-host key is not in your `known_hosts`.
+keeps it; give `--agent-dir` only to move them. A move copies the node's
+`services.json` to the new folder when there is none there yet, and leaves the
+old copies in place. It refuses when the pinned host key is not in your
+`known_hosts`.
 
 ### Add a node again
 

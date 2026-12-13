@@ -45,8 +45,10 @@ you do not have to give `--agent-dir` again.
 The hub runs the readers in the `--agent-dir` folder as the SSH user (often
 root) at every poll. So `ssh-add` refuses a folder that another user owns, or
 that a user other than the SSH user can write, and the same for the folders
-above it (unless they are like `/tmp`, with the sticky bit). Shares such as
-Unraid's `/mnt/user` are writable by other users: do not use them.
+above it (unless they are like `/tmp`, with the sticky bit). If the path
+goes through a symbolic link, `ssh-add` checks and uses the real folder, and
+the key line names that folder. Shares such as Unraid's `/mnt/user` are
+writable by other users: do not use them.
 
 ## Unraid
 

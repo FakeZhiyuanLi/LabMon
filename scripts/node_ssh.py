@@ -78,11 +78,15 @@ def key_line_folders():
 def unsafe_folder(folder):
     """Why another user could replace the readers in ``folder`` (which the hub runs as this user), or None."""
     path = Path(os.path.realpath(str(folder)))
+    if path != Path(folder):  # the caller resolved it: a symbolic link that appears now was made by someone else
+        return f"{folder} passes through a symbolic link"
     for current in [path] + list(path.parents):
         try:
             info = current.stat()
         except FileNotFoundError:
             continue
+        except OSError as error:
+            return f"{current} cannot be checked ({error.strerror})"
         if info.st_uid not in (0, os.getuid()):
             return f"{current} belongs to another user"
         # A parent writable by others is safe only with the sticky bit (/tmp): then no one else can rename our folder.
@@ -95,9 +99,14 @@ in_use = key_line_folders()
 moved_from = None
 if payload.get("agent_dir"):  # one folder that survives a reboot holds the readers and services.json
     agent = config_dir = Path(payload["agent_dir"])
-    moved_from = str(in_use[0]) if in_use and in_use[0] != agent else None
 elif in_use:  # ssh-add again without --agent-dir: keep the folder that the node was added with
     agent, config_dir = in_use
+if agent != default_agent:  # check, write and name in the key line the real folder, not a symbolic link to it
+    agent, config_dir = Path(os.path.realpath(str(agent))), Path(os.path.realpath(str(config_dir)))
+old_services = None
+if payload.get("agent_dir") and in_use and Path(os.path.realpath(str(in_use[0]))) != agent:
+    moved_from = str(in_use[0])
+    old_services = in_use[1] / "services.json"
 problem = None
 if agent != default_agent and payload["action"] != "remove":
     problem = unsafe_folder(agent) or (unsafe_folder(config_dir) if config_dir != agent else None)
@@ -139,6 +148,7 @@ if payload["action"] == "check":  # read only: what an install would find and do
     print(json.dumps({"ok": True, "agentDir": str(agent), "movedFrom": moved_from,
                       "python": sys.version.split()[0], "system": " ".join(os.uname()[i] for i in (0, 2, 4)),
                       "hostname": os.uname()[1], "servicesFile": str(services), "servicesExists": document is not None,
+                      "servicesCopyFrom": str(old_services) if document is None and old_services and old_services.is_file() else None,
                       "services": len((document or {}).get("services", [])),
                       "environmentSources": ((document or {}).get("environments") or {}).get("sources", []) if document is not None
                       else [s for s in ("incus", "podman", "docker") if shutil.which(s)],
@@ -162,6 +172,10 @@ for name, data in payload["files"].items():
         pass
 services = config_dir / "services.json"
 created = False
+copied_from = None
+if not services.exists() and old_services and old_services.is_file():  # a move keeps the edited service list
+    services.write_bytes(old_services.read_bytes())
+    copied_from = str(old_services)
 if not services.exists():
     found = subprocess.run([sys.executable, str(agent / "read_services.py"), "--suggest"], capture_output=True, text=True, timeout=60)
     document = json.loads(found.stdout) if found.returncode == 0 and found.stdout.strip() else {"services": []}
@@ -186,6 +200,7 @@ document = json.loads(services.read_text())
 print(json.dumps({"ok": True, "agentDir": str(agent), "movedFrom": moved_from,
                   "python": sys.version.split()[0], "system": " ".join(os.uname()[i] for i in (0, 2, 4)),
                   "hostname": os.uname()[1], "servicesFile": str(services), "servicesCreated": created,
+                  "servicesCopiedFrom": copied_from,
                   "services": len(document.get("services", [])), "environmentSources": (document.get("environments") or {}).get("sources", [])}))
 '''
 
@@ -336,7 +351,8 @@ def summary(node_id, target, port, role, host_print, installed, reading, again=F
         f"  system:    {installed.get('system')} {installed.get('hostname')}, Python {installed.get('python')}",
         f"  reading:   CPU {pct(metrics.get('cpuPercent'))}, memory {pct(metrics.get('memoryPercent'))}, disk {pct(metrics.get('diskPercent'))}",
         f"  services:  {len(reading['services'])} listed in {installed.get('servicesFile')}"
-        + (" (suggested now; review it)" if installed.get("servicesCreated") else ""),
+        + (" (suggested now; review it)" if installed.get("servicesCreated") else "")
+        + (f" (copied from {installed['servicesCopiedFrom']})" if installed.get("servicesCopiedFrom") else ""),
         f"  containers and VMs: {len(reading['environments'])} from {', '.join(installed.get('environmentSources') or []) or 'none configured'}",
         "  The hub's key on the node runs only the reader: restrict, forced command.",
     ])
@@ -344,6 +360,7 @@ def summary(node_id, target, port, role, host_print, installed, reading, again=F
 
 def check_summary(node_id, target, port, role, host_print, found, key_path, key_exists, again=False):
     services = (f"{found.get('services')} listed in {found.get('servicesFile')} (kept)" if found.get("servicesExists")
+                else f"{found['servicesCopyFrom']} copied to {found.get('servicesFile')}" if found.get("servicesCopyFrom")
                 else f"a list suggested from the machine's services, in {found.get('servicesFile')}")
     return "\n".join([
         f"Would reinstall the readers on SSH node {node_id} (already registered; its record stays as it is)" if again

@@ -1,6 +1,7 @@
 """Nodes the hub reaches over SSH: registry, pinned host keys, the reader, the collector and ssh-add."""
 import ast
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -245,7 +246,7 @@ class SshAddTests(unittest.TestCase):
 
     def test_agent_dir_puts_readers_and_services_in_one_folder_that_survives_a_reboot(self):
         with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as flash:
-            agent = Path(flash) / "config/labmon"
+            agent = Path(os.path.realpath(flash)) / "config/labmon"  # macOS: /var is a link to /private/var
             script = node_ssh.installer_script("install", "ssh-ed25519 AAAAhub labmon-hub@hub", agent_dir=str(agent) + "/")
             found = self.run_script(script, home, path="/usr/bin:/bin")
             self.assertTrue(found["ok"], found)
@@ -269,8 +270,9 @@ class SshAddTests(unittest.TestCase):
         # The dashboard says "run ssh-add again": without --agent-dir that must not move an Unraid node back to /root.
         hub = "ssh-ed25519 AAAAhub labmon-hub@hub"
         with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as flash:
-            agent = Path(flash) / "config/labmon"
+            agent = Path(os.path.realpath(flash)) / "config/labmon"
             self.assertTrue(self.run_script(node_ssh.installer_script("install", hub, str(agent)), home, path="/usr/bin:/bin")["ok"])
+            (agent / "services.json").write_text('{"services": [{"name": "edited"}]}\n')
             (agent / "read_node.py").unlink()  # what a reboot did
             again = self.run_script(node_ssh.installer_script("install", hub), home, path="/usr/bin:/bin")
             self.assertTrue(again["ok"], again)
@@ -282,9 +284,14 @@ class SshAddTests(unittest.TestCase):
             self.assertIn(f"-B {agent}/read_node.py --config {agent}/services.json\" ssh-ed25519 AAAAhub", keys)
             self.assertEqual(self.run_script(node_ssh.installer_script("check", hub), home, path="/usr/bin:/bin")["agentDir"], str(agent))
             # an explicit --agent-dir still moves it, and says from where
-            other = Path(flash) / "labmon2"
+            other = Path(os.path.realpath(flash)) / "labmon2"
+            checked = self.run_script(node_ssh.installer_script("check", hub, str(other)), home, path="/usr/bin:/bin")
+            self.assertEqual(checked["servicesCopyFrom"], str(agent / "services.json"))
             moved = self.run_script(node_ssh.installer_script("install", hub, str(other)), home, path="/usr/bin:/bin")
             self.assertEqual((moved["agentDir"], moved["movedFrom"]), (str(other), str(agent)))
+            # the edited service list moves with the readers instead of a fresh suggestion
+            self.assertEqual((moved["servicesCopiedFrom"], moved["servicesCreated"]), (str(agent / "services.json"), False))
+            self.assertIn("edited", (other / "services.json").read_text())
             removed = self.run_script(node_ssh.installer_script("remove", hub), home, path="/usr/bin:/bin")
             self.assertEqual(removed["keyLinesRemoved"], 1)
             self.assertFalse((other / "read_node.py").exists())
@@ -314,6 +321,46 @@ class SshAddTests(unittest.TestCase):
             found = self.run_script(node_ssh.installer_script("install", hub, str(sticky / "labmon")), home, path="/usr/bin:/bin")
             self.assertTrue(found["ok"], found)  # like /tmp: no one else can rename our folder there
             self.assertEqual((sticky / "labmon").stat().st_mode & 0o777, 0o700)
+
+    def test_agent_dir_through_a_symbolic_link_names_the_real_folder(self):
+        # Anyone who can write shared/ could later point the link at their own readers: the key line must not use it.
+        hub = "ssh-ed25519 AAAAhub labmon-hub@hub"
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as disk:
+            disk = Path(os.path.realpath(disk))
+            real = disk / "safe/real"
+            real.mkdir(parents=True)
+            real.chmod(0o700)
+            shared = disk / "shared"
+            shared.mkdir()
+            shared.chmod(0o777)
+            (shared / "labmon").symlink_to(real)
+            found = self.run_script(node_ssh.installer_script("install", hub, str(shared / "labmon")), home, path="/usr/bin:/bin")
+            self.assertTrue(found["ok"], found)
+            self.assertEqual(found["agentDir"], str(real))
+            line = (Path(home) / ".ssh/authorized_keys").read_text()
+            self.assertIn(f"-B {real}/read_node.py --config {real}/services.json\" ssh-ed25519 AAAAhub", line)
+            self.assertNotIn(str(shared), line)
+            # a link to a folder that others can write is refused like the folder itself
+            (shared / "open").mkdir()
+            (shared / "open").chmod(0o777)
+            (disk / "link").symlink_to(shared / "open")
+            found = self.run_script(node_ssh.installer_script("install", hub, str(disk / "link")), home, path="/usr/bin:/bin")
+            self.assertFalse(found["ok"])
+            self.assertIn(f"{shared / 'open'} can be written by other users", found["error"])
+
+    @unittest.skipIf(os.getuid() == 0, "root can search any folder")
+    def test_a_folder_whose_permissions_cannot_be_read_is_refused_with_a_message(self):
+        hub = "ssh-ed25519 AAAAhub labmon-hub@hub"
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as disk:
+            locked = Path(os.path.realpath(disk)) / "locked"
+            (locked / "inner").mkdir(parents=True)
+            locked.chmod(0o000)
+            try:
+                found = self.run_script(node_ssh.installer_script("install", hub, str(locked / "inner/labmon")), home, path="/usr/bin:/bin")
+            finally:
+                locked.chmod(0o700)
+            self.assertFalse(found["ok"])
+            self.assertIn(f"{locked / 'inner/labmon'} cannot be checked", found["error"])
 
     def test_installer_finishes_where_the_file_system_refuses_chmod(self):
         # Unraid's flash drive is FAT; recent releases keep root's ~/.ssh there too.
