@@ -555,7 +555,8 @@ def mark_asleep(nodes, firing):
     down = {item["key"] for item in firing}
     for node in nodes:
         if (node.get("offlineAlert", True) is not True and node.get("status") in {"offline", "stale"}
-                and node.get("error") not in {"host_key_changed", "password_refused"} and f"node:{node['id']}:down" not in down):
+                and node.get("error") not in {"host_key_changed", "password_refused", "reader_missing"}
+                and f"node:{node['id']}:down" not in down):
             node["asleep"] = True
     return nodes
 

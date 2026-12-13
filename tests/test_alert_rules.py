@@ -65,18 +65,45 @@ class SleepingNodeTests(StoreCase):
         # A changed host key is never a nap.
         changed = conditions(RULES, [down("laptop", offlineAlert=False, error="host_key_changed")], {}, [], NOW)
         self.assertEqual(set(changed), {"node:laptop:hostkey"})
+        # reader_missing (fix/w2-install) keeps its hint and uses the node's own wait.
+        missing = conditions(RULES, [down("nas", offlineAlert=720, error="reader_missing")], {}, [], NOW)["node:nas:down"]
+        self.assertEqual((missing["hold"], missing["text"]), (720 * 60, "nas is not reporting: its reader is missing (rebooted?) - run ssh-add again"))
         # The global rule off is off for every node.
         self.assertEqual(conditions({**RULES, "node_offline_minutes": None}, [down("beta", offlineAlert=720)], {}, [], NOW), {})
 
     def test_asleep_until_its_alert_fires(self):
         nodes = [{"id": "laptop", "status": "offline", "error": "timeout", "offlineAlert": 60},
                  {"id": "alpha", "status": "offline", "error": "timeout"},
-                 {"id": "beta", "status": "offline", "error": "password_refused", "offlineAlert": False}]
+                 {"id": "beta", "status": "offline", "error": "password_refused", "offlineAlert": False},
+                 # The hub reached it, but its reader is gone (fix/w2-install): awake, and shown as a problem.
+                 {"id": "nas", "status": "offline", "error": "reader_missing", "offlineAlert": False}]
         mark_asleep(nodes, [])
-        self.assertEqual([n.get("asleep") for n in nodes], [True, None, None])
+        self.assertEqual([n.get("asleep") for n in nodes], [True, None, None, None])
         again = [{"id": "laptop", "status": "offline", "error": "timeout", "offlineAlert": 60}]
         mark_asleep(again, [{"key": "node:laptop:down"}])
         self.assertNotIn("asleep", again[0])
+
+
+class RoutingOnEveryTargetTypeTests(unittest.TestCase):
+    """Integration seam: the alerts group's routing keys work on the notify group's new target types."""
+
+    def test_email_and_formatted_webhooks_take_the_routing_keys(self):
+        import alerts
+        self.assertEqual(alerts.ROUTING, tuple(k for k in alerts.COMMON_TARGET_KEYS if k != "type"))
+        config = alerts.parse_alerts({"notify": [
+            {"type": "email", "host": "smtp.example.com", "from": "hub@example.com", "to": "me@example.com",
+             "min_severity": "problem", "kinds": ["node"], "quiet_hours": {"from": "22:00", "to": "07:00"}, "agent_detail": False},
+            {"type": "webhook", "format": "discord", "url": "https://discord.com/api/webhooks/1/x", "min_severity": "warn"}]})
+        email, discord = config.targets
+        self.assertEqual((email["min_severity"], email["kinds"], email["quiet_hours"], email["agent_detail"]), ("problem", ("node",), (1320, 420), False))
+        self.assertEqual((discord["format"], discord["min_severity"]), ("discord", "warn"))
+        shown = alerts.describe_targets(config)
+        self.assertEqual(shown[0], {"type": "email", "to": "smtp.example.com", "min_severity": "problem", "kinds": ["node"],
+                                    "agent_detail": False, "quiet_hours": "22:00-07:00"})
+        self.assertEqual(shown[1], {"type": "webhook", "to": "discord.com", "format": "discord", "min_severity": "warn"})
+        with self.assertRaises(AlertConfigError):
+            alerts.parse_alerts({"notify": [{"type": "email", "host": "smtp.example.com", "from": "hub@example.com",
+                                             "to": "me@example.com", "min_severity": "loud"}]})
 
 
 class HysteresisTests(StoreCase):

@@ -160,8 +160,9 @@ Every target gets every alert unless you give it these optional fields:
 | `agent_detail` | `true` | `false` leaves an agent's question out of the message, which then says only "Codex on gpu is waiting for you". |
 
 Problems are a node that is not reporting, a full disk, a failed service, a
-health check that is down, under-voltage and a changed SSH host key. A
-finished agent is `info`. Everything else is a warning.
+health check that is down, under-voltage, a changed SSH host key, a degraded
+ZFS pool or RAID array and a drive that fails SMART. A finished agent is
+`info`. Everything else is a warning.
 
 `quiet_hours` directly under `alerts` applies to every target that does not
 set its own. During quiet hours a target's messages are **held, not

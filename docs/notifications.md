@@ -1,8 +1,11 @@
 # Notification targets
 
 LabMon sends alerts to the targets listed under `alerts.notify` in the hub
-config, at most 5. Each target gets every alert. The alert rules, digests and
-retries are described in
+config, at most 5. Each target gets every alert, unless it sets the optional
+routing fields `min_severity`, `kinds`, `quiet_hours` or `agent_detail`,
+which every type of target takes (see
+[Send each alert where it belongs](operations.md#send-each-alert-where-it-belongs)).
+The alert rules, digests and retries are described in
 [Alerts and notifications](operations.md#alerts-and-notifications).
 
 After you change a target, restart the hub, then send a test from

@@ -451,7 +451,14 @@ class HardwareAlertTests(unittest.TestCase):
     def test_gpu_temperature(self):
         hot = self.node(metrics={"gpuTemperatureC": 93})
         found = alerts.conditions(dict(alerts.DEFAULT_RULES), [hot], {}, [], 0)
-        self.assertEqual(found["node:nas:gpu-hot"], {"severity": "warn", "text": "GPU of nas is at 93 °C", "hold": alerts.HOT_HOLD_SECONDS})
+        self.assertEqual(found["node:nas:gpu-hot"], {"severity": "warn", "text": "GPU of nas is at 93 °C", "hold": alerts.HOT_HOLD_SECONDS,
+                                                     "resolved": "GPU of nas is back below 90 °C"})
+        # The alerts group's clear margin applies to the GPU too: once fired, it clears only 3 °C below the limit.
+        warm = [self.node(metrics={"gpuTemperatureC": 88})]
+        self.assertEqual(alerts.conditions(dict(alerts.DEFAULT_RULES), warm, {}, [], 0), {})
+        self.assertIn("node:nas:gpu-hot", alerts.conditions(dict(alerts.DEFAULT_RULES), warm, {}, [], 0, active={"node:nas:gpu-hot"}))
+        cool = [self.node(metrics={"gpuTemperatureC": 86})]
+        self.assertEqual(alerts.conditions(dict(alerts.DEFAULT_RULES), cool, {}, [], 0, active={"node:nas:gpu-hot"}), {})
         self.assertEqual(alerts.conditions({**alerts.DEFAULT_RULES, "gpu_temperature_c": None}, [hot], {}, [], 0), {})
         self.assertEqual(alerts.conditions(dict(alerts.DEFAULT_RULES), [self.node(metrics={"gpuTemperatureC": 70})], {}, [], 0), {})
         self.assertEqual(alerts.conditions(dict(alerts.DEFAULT_RULES), [self.node()], {}, [], 0), {})  # no GPU, no alert
@@ -468,6 +475,8 @@ class HardwareAlertTests(unittest.TestCase):
         self.assertEqual(found["node:nas:pool:md0"]["text"], "RAID array md0 on nas is failed")
         self.assertEqual(found["node:nas:smart:sda"]["text"], "Drive sda (WDC) on nas failed its SMART health check")
         self.assertEqual(found["node:nas:pool:tank"]["severity"], "problem")
+        self.assertEqual(found["node:nas:pool:tank"]["resolved"], "ZFS pool tank on nas is healthy again")
+        self.assertEqual(found["node:nas:smart:sda"]["resolved"], "Drive sda (WDC) on nas passes its SMART health check again")
         off = {**alerts.DEFAULT_RULES, "pool_degraded": False, "smart_failed": False}
         self.assertEqual(alerts.conditions(off, [self.node(storage=storage)], {}, [], 0), {})
 
