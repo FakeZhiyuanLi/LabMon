@@ -264,10 +264,10 @@ class OverviewHandler(SimpleHTTPRequestHandler):
             if denied:
                 raise denied
             parsed = urlsplit(self.path)
-            if not self.server.access.enabled and parsed.path.startswith("/api/settings") and not self._from_hub_machine():
-                # Without a policy nobody is identified, so alerts, polling and history stay the hub owner's to change.
-                raise APIError(403, "forbidden", "Without an access policy, LabMon's settings can be changed only on the hub "
-                               "itself. Add \"access\" to the config to change them from here.")
+            if not self.server.access.enabled and parsed.path.startswith(("/api/settings", "/api/alerts/")) and not self._from_hub_machine():
+                # Without a policy nobody is identified, so alerts, mutes, polling and history stay the hub owner's to change.
+                raise APIError(403, "forbidden", "Without an access policy, LabMon's settings and alert mutes can be changed only "
+                               "on the hub itself. Add \"access\" to the config to change them from here.")
             body = self._read_json() if method in {"POST", "PATCH"} else None
             author = self._caller().login if self.server.access.enabled else None
             status, document = self.server.app.route(method, parsed.path, parse_qs(parsed.query), body, author=author)

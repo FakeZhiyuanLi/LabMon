@@ -17,14 +17,22 @@ Config (all optional; alerts are on with these defaults and no targets)::
                 "key_expiry_days": 14, "temperature_c": 90, "throttling": true,
                 "ssh_logins": false, "failed_logins": null, "undervoltage": true},
       "repeat_hours": 0,
-      "notify": [{"type": "ntfy", "url": "https://ntfy.sh/your-topic"},
-                 {"type": "webhook", "url": "https://example.com/hook"},
-                 {"type": "telegram", "bot_token": "123:ABC...", "chat_id": "42"}]
+      "quiet_hours": {"from": "22:00", "to": "07:00"},
+      "notify": [{"type": "ntfy", "url": "https://ntfy.sh/your-topic", "min_severity": "problem"},
+                 {"type": "webhook", "url": "https://example.com/hook", "kinds": ["node", "check"]},
+                 {"type": "telegram", "bot_token": "123:ABC...", "chat_id": "42", "agent_detail": false}]
     }
 
 A rule set to null (or false) is off. Notification targets hold secrets
 (topic URLs, bot tokens): keep the config file private (mode 0600). They are
 never logged or shown in the dashboard.
+
+Routing (all optional, per target): ``min_severity`` and ``kinds`` pick which
+alerts a target gets, ``quiet_hours`` (or the global one) holds its messages
+until the quiet hours end, and ``"agent_detail": false`` leaves an agent's
+question out of the message. A node may set ``offline_alert`` in the registry
+(false, or minutes) when it sleeps. Mutes (``labmon alerts mute``, or the node
+page) keep an alert's messages back for a while, by node or key pattern.
 """
 from __future__ import annotations
 
@@ -32,12 +40,14 @@ from dataclasses import dataclass, field
 import datetime as dt
 import http.client
 from collections import OrderedDict
+import fnmatch
 import json
 import re
 import sys
 import threading
 import time
 from urllib.parse import urlsplit
+import uuid
 
 DEFAULT_RULES = {
     "node_offline_minutes": 5,
@@ -84,6 +94,15 @@ RETRY_SECONDS = (30, 90, 180, 300)
 NOT_SENT = " (its alert could not be sent when it fired)"
 # A gap between evaluations this much longer than usual (the hub slept or was paused) restarts the pending holds.
 GAP_FACTOR, GAP_MIN_SECONDS = 3, 120
+# A threshold alert that is firing (or waiting to) clears only this far below its limit, so a reading that hovers at
+# the limit does not fire and resolve over and over.
+CLEAR_MARGIN = {"disk": 2, "memory": 3, "temperature": 3}
+SEVERITIES = ("info", "warn", "problem")
+KINDS = ("node", "check", "tls", "tailnet", "agent")  # an alert key's first part
+ROUTING = ("min_severity", "kinds", "quiet_hours", "agent_detail")
+OFFLINE_ALERT_MAX_MINUTES = 10080  # a node's own offline_alert (registry), at most a week
+MUTE_MAX_HOURS, MAX_MUTES = 720, 100
+MUTE_NODE = re.compile(r"^[a-z][a-z0-9-]{0,62}$")
 
 
 class AlertConfigError(ValueError):
@@ -109,12 +128,55 @@ def _https_url(value, where, allow_http=False):
     return value
 
 
+def _clock_minutes(value, where):
+    found = re.fullmatch(r"([01]\d|2[0-3]):([0-5]\d)", value) if isinstance(value, str) else None
+    if not found:
+        raise AlertConfigError(f"{where} must be a time like \"22:00\"")
+    return int(found[1]) * 60 + int(found[2])
+
+
+def _quiet_hours(value, where):
+    """{"from": "22:00", "to": "07:00"} (hub's local time) as (start, end) minutes of the day; None is none."""
+    if value is None:
+        return None
+    if not isinstance(value, dict) or set(value) != {"from", "to"}:
+        raise AlertConfigError(f"{where} must be {{\"from\": \"HH:MM\", \"to\": \"HH:MM\"}} or null")
+    start, end = _clock_minutes(value["from"], where + ".from"), _clock_minutes(value["to"], where + ".to")
+    if start == end:
+        raise AlertConfigError(f"{where}: from and to must differ")
+    return (start, end)
+
+
+def _routing(given, where, quiet):
+    """A target's routing fields, checked; only the ones that differ from the default are kept."""
+    routing = {}
+    if "min_severity" in given:
+        if given["min_severity"] not in SEVERITIES:
+            raise AlertConfigError(f"{where}.min_severity must be one of " + ", ".join(SEVERITIES))
+        if given["min_severity"] != "info":
+            routing["min_severity"] = given["min_severity"]
+    if "kinds" in given:
+        kinds = given["kinds"]
+        if not isinstance(kinds, list) or not kinds or any(k not in KINDS for k in kinds):
+            raise AlertConfigError(f"{where}.kinds must be a list of " + ", ".join(KINDS))
+        routing["kinds"] = tuple(dict.fromkeys(kinds))
+    if "agent_detail" in given:
+        if not isinstance(given["agent_detail"], bool):
+            raise AlertConfigError(f"{where}.agent_detail must be true or false")
+        if not given["agent_detail"]:
+            routing["agent_detail"] = False
+    quiet = _quiet_hours(given["quiet_hours"], where + ".quiet_hours") if "quiet_hours" in given else quiet
+    if quiet:
+        routing["quiet_hours"] = quiet
+    return routing
+
+
 def parse_alerts(value):
     """Validate the config's "alerts" object; None means the defaults."""
     if value is None:
         return AlertConfig()
-    if not isinstance(value, dict) or set(value) - {"enabled", "rules", "repeat_hours", "notify"}:
-        raise AlertConfigError("alerts may contain enabled, rules, repeat_hours and notify")
+    if not isinstance(value, dict) or set(value) - {"enabled", "rules", "repeat_hours", "quiet_hours", "notify"}:
+        raise AlertConfigError("alerts may contain enabled, rules, repeat_hours, quiet_hours and notify")
     enabled = value.get("enabled", True)
     if not isinstance(enabled, bool):
         raise AlertConfigError("alerts.enabled must be true or false")
@@ -141,9 +203,14 @@ def parse_alerts(value):
     targets = value.get("notify", [])
     if not isinstance(targets, list) or len(targets) > MAX_TARGETS:
         raise AlertConfigError(f"alerts.notify must be a list of at most {MAX_TARGETS} targets")
+    quiet = _quiet_hours(value.get("quiet_hours"), "alerts.quiet_hours")
     checked = []
     for index, target in enumerate(targets):
         where = f"alerts.notify[{index}]"
+        routing = {}
+        if isinstance(target, dict):  # routing first; the type's own fields are checked below
+            routing = _routing({k: target[k] for k in ROUTING if k in target}, where, quiet)
+            target = {k: v for k, v in target.items() if k not in ROUTING}
         kind = target.get("type") if isinstance(target, dict) else None
         if kind == "ntfy":
             if set(target) - {"type", "url", "token"}:
@@ -167,6 +234,7 @@ def parse_alerts(value):
             checked.append({"type": "telegram", "bot_token": target["bot_token"], "chat_id": str(chat)})
         else:
             raise AlertConfigError(f"{where}.type must be ntfy, webhook or telegram")
+        checked[-1].update(routing)
     return AlertConfig(enabled, rules, repeat, tuple(checked))
 
 
@@ -178,6 +246,9 @@ def describe_targets(config):
             shown.append({"type": "telegram", "to": "chat " + target["chat_id"]})
         else:
             shown.append({"type": target["type"], "to": urlsplit(target["url"]).hostname})
+        shown[-1].update({k: list(target[k]) if k == "kinds" else target[k] for k in ("min_severity", "kinds", "agent_detail") if k in target})
+        if target.get("quiet_hours"):
+            shown[-1]["quiet_hours"] = "{:02d}:{:02d}-{:02d}:{:02d}".format(*divmod(target["quiet_hours"][0], 60), *divmod(target["quiet_hours"][1], 60))
     return shown
 
 
@@ -222,49 +293,70 @@ def _agent_name(session, projects):
     return f"{tool} on {session.get('host')}" + (f" ({project})" if project else "")
 
 
-def conditions(rules, nodes, checks, devices, now, agents=(), projects=None):
-    """{key: {"severity", "text", "hold"}} for everything that is wrong right now."""
+def conditions(rules, nodes, checks, devices, now, agents=(), projects=None, active=frozenset()):
+    """{key: {"severity", "text", "hold"}} for everything that is wrong right now.
+
+    Optional per condition: "resolved", the text sent when it clears, and "brief", the text without private detail.
+    ``active``: the keys that are firing or waiting to fire; a threshold alert among them clears only CLEAR_MARGIN
+    below its limit."""
     found = {}
 
-    def add(key, severity, text, hold):
+    def add(key, severity, text, hold, resolved=None, brief=None):
         found[key] = {"severity": severity, "text": text, "hold": hold}
+        if resolved:
+            found[key]["resolved"] = resolved
+        if brief:
+            found[key]["brief"] = brief
+
+    def over(key, value, limit, margin):
+        return isinstance(value, (int, float)) and bool(limit) and value >= (limit - margin if key in active else limit)
     for node in nodes:
         name, metrics = node.get("name") or node["id"], node.get("metrics") or {}
+        offline_wait = node.get("offlineAlert", True)  # the registry's offline_alert: true, false, or minutes
         if node.get("error") == "host_key_changed":
             # Never wait: a changed host key may be an attack, and the hub has stopped reading the node.
-            add(f"node:{node['id']}:hostkey", "problem", f"SSH host key of {name} changed; LabMon stopped reading it", 0)
-        elif rules["node_offline_minutes"] and node.get("status") in {"offline", "stale"}:
-            add(f"node:{node['id']}:down", "problem", f"{name} is not reporting", rules["node_offline_minutes"] * 60)
+            add(f"node:{node['id']}:hostkey", "problem", f"SSH host key of {name} changed; LabMon stopped reading it", 0,
+                resolved=f"LabMon reads {name} again")
+        elif rules["node_offline_minutes"] and offline_wait is not False and node.get("status") in {"offline", "stale"}:
+            minutes = rules["node_offline_minutes"] if offline_wait is True else offline_wait
+            add(f"node:{node['id']}:down", "problem", f"{name} is not reporting", minutes * 60, resolved=f"{name} is reporting again")
         if node.get("status") != "online":
             continue
         memory = metrics.get("memoryPercent")
         for key, label, disk in _disks(node) if rules["disk_percent"] else ():
-            if isinstance(disk, (int, float)) and disk >= rules["disk_percent"]:
-                add(key, "problem", f"{label} on {name} is {round(disk)}% full", RESOURCE_HOLD_SECONDS)
-        if rules["memory_percent"] and isinstance(memory, (int, float)) and memory >= rules["memory_percent"]:
-            add(f"node:{node['id']}:memory", "warn", f"Memory on {name} is {round(memory)}% used", RESOURCE_HOLD_SECONDS)
+            if over(key, disk, rules["disk_percent"], CLEAR_MARGIN["disk"]):
+                add(key, "problem", f"{label} on {name} is {round(disk)}% full", RESOURCE_HOLD_SECONDS,
+                    resolved=f"{label} on {name} is back below {rules['disk_percent']}%")
+        if over(f"node:{node['id']}:memory", memory, rules["memory_percent"], CLEAR_MARGIN["memory"]):
+            add(f"node:{node['id']}:memory", "warn", f"Memory on {name} is {round(memory)}% used", RESOURCE_HOLD_SECONDS,
+                resolved=f"Memory on {name} is back below {rules['memory_percent']}%")
         temperature, events, freq, cpu = (metrics.get("temperatureC"), metrics.get("throttleEvents"),
                                           metrics.get("cpuFreqPercent"), metrics.get("cpuPercent"))
-        hot = isinstance(temperature, (int, float)) and rules["temperature_c"] and temperature >= rules["temperature_c"]
+        hot = over(f"node:{node['id']}:hot", temperature, rules["temperature_c"], CLEAR_MARGIN["temperature"])
         if hot:
-            add(f"node:{node['id']}:hot", "warn", f"CPU of {name} is at {round(temperature)} °C", HOT_HOLD_SECONDS)
+            add(f"node:{node['id']}:hot", "warn", f"CPU of {name} is at {round(temperature)} °C", HOT_HOLD_SECONDS,
+                resolved=f"CPU of {name} is back below {rules['temperature_c']} °C")
         if rules["throttling"]:
             limit = metrics.get("cpuSpeedLimitPercent")
             if isinstance(events, (int, float)) and events > 0:
                 seconds = metrics.get("throttledSeconds")
                 detail = f"{int(events)} time{'' if int(events) == 1 else 's'}" + (f", {seconds:.1f} s" if isinstance(seconds, (int, float)) and seconds else "")
-                add(f"node:{node['id']}:throttle", "warn", f"{name} is thermal throttling ({detail} in the last poll)", THROTTLE_HOLD_SECONDS)
+                add(f"node:{node['id']}:throttle", "warn", f"{name} is thermal throttling ({detail} in the last poll)", THROTTLE_HOLD_SECONDS,
+                    resolved=f"{name} is no longer throttled")
             elif isinstance(limit, (int, float)) and limit < 100:
-                add(f"node:{node['id']}:throttle", "warn", f"{name} is limited to {int(limit)}% CPU speed by heat", THROTTLE_HOLD_SECONDS)
+                add(f"node:{node['id']}:throttle", "warn", f"{name} is limited to {int(limit)}% CPU speed by heat", THROTTLE_HOLD_SECONDS,
+                    resolved=f"{name} is no longer throttled")
             elif metrics.get("throttledNow") is True:
-                add(f"node:{node['id']}:throttle", "warn", f"{name} is throttled by its firmware (heat or power)", THROTTLE_HOLD_SECONDS)
+                add(f"node:{node['id']}:throttle", "warn", f"{name} is throttled by its firmware (heat or power)", THROTTLE_HOLD_SECONDS,
+                    resolved=f"{name} is no longer throttled")
             elif (hot and isinstance(freq, (int, float)) and freq < LIKELY_THROTTLE_FREQ_PERCENT
                   and isinstance(cpu, (int, float)) and cpu >= 50 and metrics.get("throttleCount") is None):
                 add(f"node:{node['id']}:throttle", "warn",
-                    f"{name} is likely thermal throttling ({round(temperature)} °C, CPU clock at {round(freq)}% under load)", THROTTLE_HOLD_SECONDS)
+                    f"{name} is likely thermal throttling ({round(temperature)} °C, CPU clock at {round(freq)}% under load)", THROTTLE_HOLD_SECONDS,
+                    resolved=f"{name} is no longer throttled")
         if rules.get("undervoltage") and metrics.get("undervoltageNow") is True:
             add(f"node:{node['id']}:undervoltage", "problem", f"{name} reports under-voltage: check its power supply and cable",
-                SERVICE_HOLD_SECONDS)
+                SERVICE_HOLD_SECONDS, resolved=f"{name} no longer reports under-voltage")
         if rules["ssh_logins"]:
             for session in node.get("sessions") or []:
                 who = f"{session.get('user')} from {session.get('from')}"
@@ -277,10 +369,12 @@ def conditions(rules, nodes, checks, devices, now, agents=(), projects=None):
             for service in node.get("services") or []:
                 if _service_failed(service):
                     verb = "is missing" if service.get("state") == "not-found" else "failed"
-                    add(f"node:{node['id']}:service:{service.get('name')}", "problem", f"{service.get('name')} on {name} {verb}", SERVICE_HOLD_SECONDS)
+                    add(f"node:{node['id']}:service:{service.get('name')}", "problem", f"{service.get('name')} on {name} {verb}", SERVICE_HOLD_SECONDS,
+                        resolved=f"{service.get('name')} on {name} is no longer failing")
     for url, result in (checks or {}).items():
         if rules["check_down_minutes"] and result.get("status") == "down":
-            add(f"check:{url}", "problem", f"Health check {url} is down ({result.get('error') or 'failed'})", rules["check_down_minutes"] * 60)
+            add(f"check:{url}", "problem", f"Health check {url} is down ({result.get('error') or 'failed'})", rules["check_down_minutes"] * 60,
+                resolved=f"Health check {url} is no longer down")
         days = result.get("certificateDaysLeft")
         if rules["tls_expiry_days"] and isinstance(days, (int, float)) and days <= rules["tls_expiry_days"]:
             add(f"tls:{url}", "warn", f"Certificate for {url} expires in {max(0, int(days))} days", 0)
@@ -288,9 +382,10 @@ def conditions(rules, nodes, checks, devices, now, agents=(), projects=None):
         name, detail = _agent_name(session, projects), session.get("detail") or ""
         if rules.get("agent_waiting_minutes") and session.get("state") == "needs-you":
             add(f"{AGENT_PREFIX}{session['id']}:waiting", "warn", f"{name} is waiting for you" + (f": {detail}" if detail else ""),
-                rules["agent_waiting_minutes"] * 60)
+                rules["agent_waiting_minutes"] * 60, brief=f"{name} is waiting for you")
         if rules.get("agent_finished") and session.get("state") == "finished":
-            add(f"{AGENT_PREFIX}{session['id']}:finished:{session.get('since')}", "info", f"{name} finished" + (f": {detail}" if detail else ""), 0)
+            add(f"{AGENT_PREFIX}{session['id']}:finished:{session.get('since')}", "info", f"{name} finished" + (f": {detail}" if detail else ""), 0,
+                brief=f"{name} finished")
     for device in devices or []:
         days = _days_until(device["keyExpiry"], now) if device.get("keyExpiry") else None
         if rules["key_expiry_days"] and days is not None and days <= rules["key_expiry_days"]:
@@ -323,6 +418,55 @@ def unknown(nodes):
 def _held(key, held):
     prefixes, keep = held
     return key not in keep and any(key == p or (p.endswith(":") and key.startswith(p)) for p in prefixes)
+
+
+def mark_asleep(nodes, firing):
+    """Mark nodes that may sleep (offline_alert false, or minutes, in the registry) and are not reporting, with no
+    alert firing about it, as ``"asleep": true``: the dashboard shows them grey instead of as a problem."""
+    down = {item["key"] for item in firing}
+    for node in nodes:
+        if (node.get("offlineAlert", True) is not True and node.get("status") in {"offline", "stale"}
+                and node.get("error") not in {"host_key_changed", "password_refused"} and f"node:{node['id']}:down" not in down):
+            node["asleep"] = True
+    return nodes
+
+
+# ---- mutes -------------------------------------------------------------------
+
+def mute_matches(mute, key):
+    """A mute covers a key when it is about the mute's node (node:<id>:...) and matches its pattern, if it has them."""
+    if mute.get("node") and not key.startswith(f"node:{mute['node']}:"):
+        return False
+    return not mute.get("match") or fnmatch.fnmatchcase(key, mute["match"])
+
+
+def check_mute(node=None, match=None, hours=None, note=None, known_nodes=None):
+    """A mute request, checked; returns (node, match, hours, note)."""
+    if node in ("", None):
+        node = None
+    elif not isinstance(node, str) or not MUTE_NODE.fullmatch(node) or (known_nodes is not None and node not in known_nodes):
+        raise AlertConfigError(f"no node {node!r}" if isinstance(node, str) else "node must be a node id")
+    if match in ("", None):
+        match = None
+    elif not isinstance(match, str) or len(match) > 300 or not match.isprintable() or any(c.isspace() for c in match):
+        raise AlertConfigError("match must be an alert key or a pattern such as \"node:nas:service:*\" (up to 300 characters, no spaces)")
+    if node is None and match is None:
+        raise AlertConfigError("say which alerts to mute: a node, a match pattern, or both")
+    if isinstance(hours, bool) or not isinstance(hours, (int, float)) or not 0 < hours <= MUTE_MAX_HOURS:
+        raise AlertConfigError(f"hours must be a number above 0 and at most {MUTE_MAX_HOURS}")
+    note = "" if note is None else note
+    if not isinstance(note, str) or len(note) > 200 or not note.isprintable():
+        raise AlertConfigError("note must be one line of at most 200 characters")
+    return node, match, float(hours), note.strip()
+
+
+def _mute_scope(mute):
+    return " ".join(part for part in (f"on {mute['node']}" if mute.get("node") else "",
+                                      f"matching {mute['match']}" if mute.get("match") else "") if part)
+
+
+def _hours(hours):
+    return f"{hours:g} hour{'' if hours == 1 else 's'}"
 
 
 # ---- notifications -----------------------------------------------------------
@@ -389,6 +533,51 @@ def send(target, event):
               {"Content-Type": "application/json"})
 
 
+def _merge(waiting, event, what="alerts waiting to be sent"):
+    """Keep the newest event per alert in ``waiting``; an alert that fired and resolved before anyone was told is
+    dropped altogether."""
+    old = waiting.pop(event["key"], None)
+    if old and old["status"] == "firing" and event["status"] == "resolved" and not old["text"].endswith("(still)"):
+        return  # it fired and resolved before anyone was told: nothing to say
+    if len(waiting) >= MAX_PENDING:
+        waiting.popitem(last=False)
+        print(f"labmon: too many {what}; dropped the oldest", file=sys.stderr, flush=True)
+    waiting[event["key"]] = event
+
+
+def _minute_of_day(now):
+    moment = time.localtime(now)
+    return moment.tm_hour * 60 + moment.tm_min, moment.tm_sec
+
+
+def in_quiet_hours(window, now):
+    """True while ``now`` (the hub's local time) is in the (start, end) minutes of the day; the window may span midnight."""
+    minute, _ = _minute_of_day(now)
+    start, end = window
+    return start <= minute < end if start < end else (minute >= start or minute < end)
+
+
+def quiet_hours_end(window, now):
+    minute, second = _minute_of_day(now)
+    return now - second + ((window[1] - minute) % 1440) * 60
+
+
+def wanted(target, event):
+    """Whether a target's min_severity and kinds let this alert through."""
+    severity = event.get("severity") if event.get("severity") in SEVERITIES else "warn"
+    if SEVERITIES.index(severity) < SEVERITIES.index(target.get("min_severity", "info")):
+        return False
+    return not target.get("kinds") or event["key"].split(":", 1)[0] in target["kinds"]
+
+
+def shaped(target, event):
+    """The event as this target gets it: without LabMon's own fields, and without agent detail if it asked."""
+    out = {k: v for k, v in event.items() if k not in ("brief", "muted")}
+    if target.get("agent_detail") is False and event.get("brief"):
+        out["text"] = event["brief"]
+    return out
+
+
 class Notifier:
     """Sends events from a background thread, so a slow target never delays a poll.
 
@@ -401,7 +590,10 @@ class Notifier:
     RETRY_SECONDS, merged with anything newer for it in the same way, unless it answered with an error that another
     try would not fix (a wrong token). If an alert resolves while its firing message is still waiting, or after it
     was given up on, that target gets only the resolve, which says the alert was not sent. Waiting messages are kept
-    in memory only: a hub restart drops them."""
+    in memory only: a hub restart drops them.
+
+    Each target gets only the alerts its min_severity and kinds let through. During its quiet hours, its messages
+    are held, merged the same way, and sent together when the quiet hours end (also in memory only)."""
 
     def __init__(self, targets, sender=send, batch_seconds=BATCH_SECONDS):
         self.targets, self.sender, self.batch_seconds = tuple(targets), sender, batch_seconds
@@ -413,6 +605,7 @@ class Notifier:
         self.retrying = [OrderedDict() for _ in self.targets]
         # ... and the alerts whose firing message it never got (given up), as an ordered set.
         self.unsent = [OrderedDict() for _ in self.targets]
+        self.held = [OrderedDict() for _ in self.targets]  # quiet hours: key -> event, sent when they end
 
     def notify(self, event):
         if not self.targets:
@@ -425,17 +618,28 @@ class Notifier:
             self.ready.notify()
 
     def _queue(self, event):
-        waiting = self.pending.pop(event["key"], None)
-        if waiting and waiting["status"] == "firing" and event["status"] == "resolved" and not waiting["text"].endswith("(still)"):
-            return  # it fired and resolved before anyone was told: nothing to say
-        if len(self.pending) >= MAX_PENDING:
-            self.pending.popitem(last=False)
-            print("labmon: too many alerts waiting to be sent; dropped the oldest", file=sys.stderr, flush=True)
-        self.pending[event["key"]] = event
+        _merge(self.pending, event)
 
-    def next_retry(self):
-        """When the earliest failed message is due again, or None."""
-        return min((due for queue in self.retrying for _, _, due in queue.values()), default=None)
+    def next_retry(self, now=None):
+        """When the earliest failed message is due again, or the earliest held message can go out; or None."""
+        now = time.time() if now is None else now
+        ends = [quiet_hours_end(target["quiet_hours"], now) for target, held in zip(self.targets, self.held) if held and target.get("quiet_hours")]
+        return min([due for queue in self.retrying for _, _, due in queue.values()] + ends, default=None)
+
+    def _route(self, index, batch, now):
+        """This target's part of the batch: the alerts it wants, shaped for it, held back during its quiet hours."""
+        target, held = self.targets[index], self.held[index]
+        events = [shaped(target, event) for event in batch if wanted(target, event)]
+        quiet = target.get("quiet_hours")
+        if not held and not (quiet and in_quiet_hours(quiet, now)):
+            return events
+        for event in events:
+            _merge(held, event, f"alerts held for {target['type']} during its quiet hours")
+        if quiet and in_quiet_hours(quiet, now):
+            return []
+        events = list(held.values())
+        held.clear()
+        return events
 
     def take(self, wait=True):
         """Every waiting event, as one batch (blocks until there is one, or a retry is due)."""
@@ -498,7 +702,7 @@ class Notifier:
         now = time.time() if now is None else now
         failed, attempted = [], False
         for index, target in enumerate(self.targets):
-            items = self._for_target(index, batch, now)
+            items = self._for_target(index, self._route(index, batch, now), now)
             if not items:
                 continue
             attempted = True
@@ -547,8 +751,21 @@ def _iso(value):
     return dt.datetime.fromtimestamp(value, dt.timezone.utc).isoformat(timespec="seconds") if value is not None else None
 
 
+def _activity_digest(lines):
+    """One activity line for a storm of alerts, instead of one line each."""
+    resolved = sum(1 for line in lines if line.startswith("Resolved: "))
+    counts = ", ".join(part for part in (f"{len(lines) - resolved} fired" if len(lines) > resolved else "",
+                                         f"{resolved} resolved" if resolved else "") if part)
+    shown = "; ".join(lines[:5]) + (f"; and {len(lines) - 5} more (see the alert list)" if len(lines) > 5 else "")
+    return f"{len(lines)} alerts at once ({counts}): {shown}"
+
+
 class AlertStore:
-    """Alert state in the tracker's SQLite file."""
+    """Alert state and mutes in the tracker's SQLite file.
+
+    A mute keeps the messages of the alerts it covers back until it ends: they still fire, resolve and show on the
+    dashboard (marked muted), but no target is told. An alert that fired while muted and still holds when the mute
+    ends is sent then; one that resolved meanwhile is not sent at all."""
 
     def __init__(self, tracker):
         self.tracker = tracker
@@ -557,33 +774,51 @@ class AlertStore:
                 CREATE TABLE IF NOT EXISTS alerts (key TEXT PRIMARY KEY, severity TEXT NOT NULL, text TEXT NOT NULL,
                     first_seen REAL NOT NULL, fired_at REAL, resolved_at REAL, last_notified REAL);
                 CREATE INDEX IF NOT EXISTS alerts_resolved_idx ON alerts(resolved_at);
+                CREATE TABLE IF NOT EXISTS alert_mutes (id TEXT PRIMARY KEY, node TEXT, match TEXT, until REAL NOT NULL,
+                    note TEXT NOT NULL DEFAULT '', author TEXT, created REAL NOT NULL);
             """)
+            if "resolved_text" not in {row[1] for row in db.execute("PRAGMA table_info(alerts)")}:
+                db.execute("ALTER TABLE alerts ADD COLUMN resolved_text TEXT")  # what to say when it clears
 
-    def evaluate(self, found, now, repeat_hours=0, keep_days=30, held=((), frozenset()), restart_holds=False):
+    def evaluate(self, found, now, repeat_hours=0, keep_days=30, held=((), frozenset()), restart_holds=False, muted=None):
         """Advance every alert one step; returns the events to announce. Keys in ``held`` (see unknown())
         could not be judged this poll and keep their state. ``restart_holds``: the hub was not watching for a while
-        (asleep, paused, restarted), so a pending alert's hold starts again now instead of counting that time."""
-        events = []
+        (asleep, paused, restarted), so a pending alert's hold starts again now instead of counting that time.
+        ``muted(key)``: the key is muted now; its events are returned with "muted": True and are not to be sent."""
+        muted = muted or (lambda key: False)
+        events, logged = [], []
         with self.tracker.connection(True) as db:
             if restart_holds:
                 db.execute("UPDATE alerts SET first_seen=? WHERE fired_at IS NULL AND resolved_at IS NULL", (now,))
-            rows = {r[0]: r for r in db.execute("SELECT key, severity, text, first_seen, fired_at, resolved_at, last_notified FROM alerts")}
+            rows = {r[0]: r for r in db.execute("SELECT key, severity, text, first_seen, fired_at, resolved_at, last_notified, resolved_text FROM alerts")}
             for key, condition in found.items():
                 row = rows.get(key)
                 if row is None or row[5] is not None:  # new, or came back after resolving
-                    db.execute("INSERT OR REPLACE INTO alerts VALUES (?,?,?,?,NULL,NULL,NULL)", (key, condition["severity"], condition["text"], now))
-                    row = (key, condition["severity"], condition["text"], now, None, None, None)
+                    db.execute("INSERT OR REPLACE INTO alerts (key, severity, text, first_seen, resolved_text) VALUES (?,?,?,?,?)",
+                               (key, condition["severity"], condition["text"], now, condition.get("resolved")))
+                    row = (key, condition["severity"], condition["text"], now, None, None, None, None)
                 else:
-                    db.execute("UPDATE alerts SET text=?, severity=? WHERE key=?", (condition["text"], condition["severity"], key))
-                fired, notified = row[4], row[6]
+                    db.execute("UPDATE alerts SET text=?, severity=?, resolved_text=? WHERE key=?",
+                               (condition["text"], condition["severity"], condition.get("resolved"), key))
+                fired, notified, quiet = row[4], row[6], muted(key)
+                event = {"status": "firing", "severity": condition["severity"], "text": condition["text"], "key": key, "at": _iso(now)}
+                if condition.get("brief"):
+                    event["brief"] = condition["brief"]
                 if fired is None and now - row[3] >= condition["hold"]:
-                    db.execute("UPDATE alerts SET fired_at=?, last_notified=? WHERE key=?", (now, now, key))
-                    events.append({"status": "firing", "severity": condition["severity"], "text": condition["text"], "key": key, "at": _iso(now)})
+                    # Fired while muted: last_notified stays empty, so it is sent once the mute ends if it still holds.
+                    db.execute("UPDATE alerts SET fired_at=?, last_notified=? WHERE key=?", (now, None if quiet else now, key))
+                    events.append({**event, "muted": True} if quiet else event)
                     if not key.startswith(AGENT_PREFIX):
-                        self.tracker._activity(db, None, "alert", "Alert: " + condition["text"])
-                elif fired is not None and repeat_hours and now - (notified or fired) >= repeat_hours * 3600:
+                        logged.append("Alert: " + condition["text"] + (" (muted)" if quiet else ""))
+                elif fired is not None and notified is None and not quiet:  # its mute ended and it still holds
                     db.execute("UPDATE alerts SET last_notified=? WHERE key=?", (now, key))
-                    events.append({"status": "firing", "severity": condition["severity"], "text": condition["text"] + " (still)", "key": key, "at": _iso(now)})
+                    events.append(event)
+                elif fired is not None and notified is not None and not quiet and repeat_hours and now - notified >= repeat_hours * 3600:
+                    db.execute("UPDATE alerts SET last_notified=? WHERE key=?", (now, key))
+                    still = {**event, "text": condition["text"] + " (still)"}
+                    if condition.get("brief"):
+                        still["brief"] = condition["brief"] + " (still)"
+                    events.append(still)
             for key, row in rows.items():
                 if key in found or row[5] is not None or _held(key, held):
                     continue
@@ -592,21 +827,76 @@ class AlertStore:
                 elif key.startswith(AGENT_PREFIX):  # you answered or moved on: nothing to announce
                     db.execute("DELETE FROM alerts WHERE key=?", (key,))
                 else:
-                    db.execute("UPDATE alerts SET resolved_at=? WHERE key=?", (now, key))
-                    events.append({"status": "resolved", "severity": row[1], "text": row[2], "key": key, "at": _iso(now)})
-                    self.tracker._activity(db, None, "alert", "Resolved: " + row[2])
+                    text = row[7] or row[2]
+                    db.execute("UPDATE alerts SET resolved_at=?, text=? WHERE key=?", (now, text, key))
+                    event = {"status": "resolved", "severity": row[1], "text": text, "key": key, "at": _iso(now)}
+                    # Nobody is told about the end of an alert they were never told about, or while it is muted.
+                    events.append({**event, "muted": True} if row[6] is None or muted(key) else event)
+                    logged.append("Resolved: " + text)
+            if len(logged) >= DIGEST_AT:  # a storm: one line in the activity feed, not one per alert
+                self.tracker._activity(db, None, "alert", _activity_digest(logged))
+            else:
+                for line in logged:
+                    self.tracker._activity(db, None, "alert", line)
             db.execute("DELETE FROM alerts WHERE resolved_at IS NOT NULL AND resolved_at < ?", (now - keep_days * 86400,))
+            db.execute("DELETE FROM alert_mutes WHERE until <= ?", (now,))
         return events
 
+    def active_keys(self):
+        """Alerts firing or waiting to fire."""
+        with self.tracker.connection() as db:
+            return frozenset(row[0] for row in db.execute("SELECT key FROM alerts WHERE resolved_at IS NULL"))
+
+    # ---- mutes ----
+
+    def mutes(self, now=None):
+        """The mutes in effect, the soonest to end first."""
+        now = self.tracker.clock() if now is None else now
+        with self.tracker.connection() as db:
+            rows = db.execute("SELECT id, node, match, until, note, author, created FROM alert_mutes WHERE until > ? ORDER BY until, id", (now,)).fetchall()
+        return [{"id": r[0], "node": r[1], "match": r[2], "until": _iso(r[3]), "note": r[4], "author": r[5], "createdAt": _iso(r[6])} for r in rows]
+
+    def muted(self, now=None):
+        """A function telling whether an alert key is muted now."""
+        mutes = self.mutes(now)
+        return lambda key: any(mute_matches(mute, key) for mute in mutes)
+
+    def add_mute(self, node=None, match=None, hours=None, note=None, author=None, known_nodes=None, now=None):
+        """Mute the alerts of a node and/or a key pattern (shell-style: * and ?) for some hours."""
+        node, match, hours, note = check_mute(node, match, hours, note, known_nodes)
+        now = self.tracker.clock() if now is None else now
+        if len(self.mutes(now)) >= MAX_MUTES:
+            raise AlertConfigError(f"at most {MAX_MUTES} mutes at once; remove one first")
+        mute = {"id": uuid.uuid4().hex[:12], "node": node, "match": match}
+        with self.tracker.connection(True) as db:
+            db.execute("INSERT INTO alert_mutes VALUES (?,?,?,?,?,?,?)", (mute["id"], node, match, now + hours * 3600, note, author, now))
+            self.tracker._activity(db, None, "alert", f"Muted alerts {_mute_scope(mute)} for {_hours(hours)}"
+                                   + (f": {note}" if note else "") + (f" (by {author})" if author else ""))
+        return next(m for m in self.mutes(now) if m["id"] == mute["id"])
+
+    def remove_mute(self, ident, author=None):
+        """End a mute now; False if there is no such mute."""
+        with self.tracker.connection(True) as db:
+            row = db.execute("SELECT node, match FROM alert_mutes WHERE id=?", (str(ident),)).fetchone()
+            if row is None:
+                return False
+            db.execute("DELETE FROM alert_mutes WHERE id=?", (str(ident),))
+            self.tracker._activity(db, None, "alert", f"Unmuted alerts {_mute_scope({'node': row[0], 'match': row[1]})}"
+                                   + (f" (by {author})" if author else ""))
+        return True
+
     def listing(self, limit=RECENT_LIMIT):
+        mutes = self.mutes()
         with self.tracker.connection() as db:
             rows = db.execute("SELECT key, severity, text, first_seen, fired_at, resolved_at FROM alerts "
                               "ORDER BY COALESCE(resolved_at, fired_at, first_seen) DESC").fetchall()
         firing, pending, resolved = [], [], []
         for key, severity, text, first, fired, done in rows:
             item = {"key": key, "severity": severity, "text": text, "since": _iso(first), "firedAt": _iso(fired), "resolvedAt": _iso(done)}
+            if done is None and any(mute_matches(mute, key) for mute in mutes):
+                item["muted"] = True
             (resolved if done is not None else firing if fired is not None else pending).append(item)
-        return {"firing": firing, "pending": pending, "resolved": resolved[:limit]}
+        return {"firing": firing, "pending": pending, "resolved": resolved[:limit], "mutes": mutes}
 
 
 class AlertEngine:
@@ -634,9 +924,11 @@ class AlertEngine:
         if not self.config.enabled:
             self.last_step = None  # holds start afresh when alerts are turned back on
             return []
-        found = conditions(self.config.rules, nodes, checks, devices, now, agents=agents, projects=projects)
+        found = conditions(self.config.rules, nodes, checks, devices, now, agents=agents, projects=projects,
+                           active=self.store.active_keys())
         events = self.store.evaluate(found, now, self.config.repeat_hours, held=unknown(nodes),
-                                     restart_holds=self._watching_gap(now))
+                                     restart_holds=self._watching_gap(now), muted=self.store.muted(now))
         for event in events:
-            self.notifier.notify({**event, "hub": self.hub})
+            if not event.get("muted"):
+                self.notifier.notify({**event, "hub": self.hub})
         return events

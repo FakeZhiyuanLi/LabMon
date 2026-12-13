@@ -50,6 +50,11 @@ Live state (read only):
   lifecycle                         last activity of projects, services and containers; sunset candidates
   alerts list                       alerts and the rules in effect
   alerts test                       send a test notification to every target
+  alerts mute [--node ID] [--match PATTERN] --hours N [--note TEXT]
+                                    keep alert messages back for a while (maintenance, a sleeping laptop)
+  alerts mutes                      the mutes in effect
+  alerts unmute ID                  end a mute now
+                                    (alerts silence, silences and unsilence are the same commands)
   tailnet                           every device on the tailnet
 
 Backups and export:
@@ -142,6 +147,9 @@ COMMANDS = {
     "lifecycle": (ops.lifecycle_status, lambda a: ()),
     "alerts list": (ops.alerts_list, lambda a: ()),
     "alerts test": (ops.alerts_test, lambda a: ()),
+    "alerts mute": (ops.alerts_mute, lambda a: (a.node, a.match, a.hours, a.note)),
+    "alerts mutes": (ops.alerts_mutes, lambda a: ()),
+    "alerts unmute": (ops.alerts_unmute, lambda a: (a.id,)),
     "tailnet": (ops.tailnet_list, lambda a: ()),
     "backup": (ops.backup, lambda a: (a.output,)),
     "export": (ops.export, lambda a: ()),
@@ -155,6 +163,10 @@ COMMANDS = {
 
 def _group(sub, name, help_text=None):
     return sub.add_parser(name, help=help_text).add_subparsers(dest="action", required=True)
+
+
+# Other names for the same command.
+ALIASES = {"alerts silence": "alerts mute", "alerts silences": "alerts mutes", "alerts unsilence": "alerts unmute"}
 
 
 def build_parser():
@@ -172,6 +184,13 @@ def build_parser():
     alerts = _group(sub, "alerts", "alerts and notifications")
     alerts.add_parser("list")
     alerts.add_parser("test", help="send a test message to every notification target")
+    mute = alerts.add_parser("mute", aliases=["silence"], help="keep the messages of a node's alerts, or of matching alert keys, back for a while")
+    mute.add_argument("--node", help="node id: every alert about this node")
+    mute.add_argument("--match", help='alert key pattern (* and ?), e.g. "node:nas:service:*" or "check:*"')
+    mute.add_argument("--hours", type=float, required=True, help="how long, up to 720")
+    mute.add_argument("--note", default="", help="one line: why")
+    alerts.add_parser("mutes", aliases=["silences"], help="the mutes in effect")
+    alerts.add_parser("unmute", aliases=["unsilence"], help="end a mute now").add_argument("id", help="mute id (see alerts mutes)")
     sub.add_parser("mcp", help="serve LabMon's operations to an MCP client over stdio")
 
     dash = _group(sub, "dashboard", "view and change the dashboard layout")
@@ -244,6 +263,7 @@ def main(argv=None):
         from mcp_server import serve
         return serve(config_path=args.config, author=args.author)
     key = args.command if not getattr(args, "action", None) else f"{args.command} {args.action}"
+    key = ALIASES.get(key, key)
     operation, arguments = COMMANDS[key]
 
     def call():

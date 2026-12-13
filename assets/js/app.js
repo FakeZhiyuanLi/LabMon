@@ -233,7 +233,7 @@ function renderViewer(viewer) {
 
 function renderAlertsChip(data) {
   const chip = $("#alerts-chip");
-  const firing = data?.alerts?.firing?.length || 0;
+  const firing = (data?.alerts?.firing || []).filter((x) => !x.muted).length; // muted alerts send nothing, so they do not count
   chip.classList.toggle("is-firing", firing > 0);
   chip.href = "#" + landingId(state.dashboard?.spec);
   chip.title = firing ? `${firing} alert${firing === 1 ? "" : "s"} firing now` : "No alerts firing";
@@ -481,6 +481,27 @@ async function proposeLayout() {
     saveEditor(ed);
     render();
   }
+}
+
+// Mutes: keep a node's alert messages back for some hours, or end that early.
+async function muteNode(node, hours) {
+  try {
+    await api.addMute({ node, hours });
+    toast(`Alerts on ${node} muted for ${hours < 24 ? `${hours} h` : `${hours / 24} day${hours === 24 ? "" : "s"}`}`);
+  } catch (error) {
+    toast(error.message, true);
+  }
+  refresh();
+}
+
+async function unmute(id) {
+  try {
+    await api.removeMute(id);
+    toast("Unmuted");
+  } catch (error) {
+    toast(error.message, true);
+  }
+  refresh();
 }
 
 async function setProjectStatus(project, status) {
@@ -930,6 +951,8 @@ document.addEventListener("click", (event) => {
     if (name === "new-task") editor.open("task", null, { projectId: project || currentProject() || undefined, status });
     if (name === "edit-task") editor.open("task", find("tasks", id));
     if (name === "new-note") editor.open("note", null, { projectId: project || currentProject() || undefined });
+    if (name === "mute-node") muteNode(id, Number(action.dataset.hours));
+    if (name === "unmute") unmute(id);
     if (name === "clear-project-filters") {
       state.filters.projects = defaultProjectFilters();
       render();

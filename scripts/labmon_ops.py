@@ -19,7 +19,7 @@ import tarfile
 import tempfile
 import time
 
-from alerts import AlertStore, Notifier, describe_targets
+from alerts import AlertConfigError, AlertStore, Notifier, describe_targets
 from catalog_store import KINDS, TRUST_NOTE, CatalogError, CatalogStore, summary as card_summary
 from dashboard_spec import SpecError, describe as describe_catalog, validate
 from health_checks import check_hosts as allowed_check_hosts
@@ -458,6 +458,25 @@ def alerts_test(ctx):
         raise OpError("no notification targets; add alerts.notify to the config (see docs/operations.md)")
     results = Notifier(ctx.config.alerts.targets).test(ctx.config.hub_node)
     return {"sent": results, "allOk": all(r["ok"] for r in results)}
+
+
+def alerts_mute(ctx, node=None, match=None, hours=None, note=""):
+    try:
+        mute = AlertStore(ctx.store).add_mute(node, match, hours, note, author=ctx.author, known_nodes=ctx.node_ids)
+    except AlertConfigError as error:
+        raise OpError(str(error)) from error
+    return {"mute": mute, "note": "The hub applies it at its next poll. Muted alerts still fire and show on the dashboard; "
+                                  "they are not sent until the mute ends, and then only if they still hold."}
+
+
+def alerts_mutes(ctx):
+    return {"mutes": AlertStore(ctx.store).mutes()}
+
+
+def alerts_unmute(ctx, ident):
+    if not AlertStore(ctx.store).remove_mute(ident, author=ctx.author):
+        raise OpError(f"no mute {ident!r}; it may have ended already (see labmon alerts mutes)")
+    return {"removed": ident}
 
 
 def export(ctx):

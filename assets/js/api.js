@@ -66,4 +66,6 @@ export const api = {
   deleteTask: (id, revision) =>
     request(`/api/tasks/${encodeURIComponent(id)}?revision=${encodeURIComponent(revision)}`, { method: "DELETE" }),
   addNote: (body) => request("/api/notes", { method: "POST", body }),
+  addMute: (body) => request("/api/alerts/mutes", { method: "POST", body }),
+  removeMute: (id) => request(`/api/alerts/mutes/${encodeURIComponent(id)}`, { method: "DELETE" }),
 };

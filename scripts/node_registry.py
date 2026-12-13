@@ -42,6 +42,7 @@ SSH_USER_AT_HOST_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}@[A-Za-z0-9][A-Za-z0-9
 HOST_KEY_RE = re.compile(r"^(ssh-ed25519|ecdsa-sha2-nistp(?:256|384|521)|ssh-rsa) [A-Za-z0-9+/]{40,1000}={0,3}$")
 RUNTIMES = ("host", "macos", "docker", "incus", "podman")
 EMPTY_REGISTRY = {"schema": 1, "nodes": []}
+OFFLINE_ALERT_MAX_MINUTES = 10080  # a week; the same limit as alerts.OFFLINE_ALERT_MAX_MINUTES
 
 
 class RegistryError(ValueError):
@@ -130,6 +131,9 @@ def _validate_node(node: Any, prefix: str, seen: dict[str, set]) -> None:
     monitoring = node.get("monitoring", {"enabled": True})
     if not isinstance(monitoring, dict) or type(monitoring.get("enabled")) is not bool:
         raise RegistryError(f"{prefix}.monitoring.enabled must be boolean")
+    offline_alert = node.get("offline_alert", True)  # false, or minutes, for a node that sleeps
+    if type(offline_alert) is not bool and (type(offline_alert) is not int or not 1 <= offline_alert <= OFFLINE_ALERT_MAX_MINUTES):
+        raise RegistryError(f"{prefix}.offline_alert must be true, false or minutes from 1 to {OFFLINE_ALERT_MAX_MINUTES}")
     transport = node.get("transport", "tailscale")
     if transport not in TRANSPORTS:
         raise RegistryError(f"{prefix}.transport must be one of {', '.join(TRANSPORTS)}")
