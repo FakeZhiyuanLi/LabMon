@@ -23,6 +23,53 @@ DAY = 86400
 HOUR = 3600
 KEEP_EVENTS = 200  # state changes kept per service or container
 KEEP_HOURLY_DAYS = 90
+# Hourly up/total counts and the unchanged parts of the timeline are kept in memory and written this often (and
+# when an hour ends), not every poll: a hub on an SD card would otherwise rewrite thousands of rows every poll.
+# A restart loses at most this much of the counts, which only shortens the sample behind an uptime percentage.
+COUNT_WRITE_SECONDS = 600
+
+
+class HourCounter:
+    """Up (or running) and total counts per key and hour, kept in memory and written in batches."""
+
+    def __init__(self, write_seconds=COUNT_WRITE_SECONDS):
+        self.write_seconds = write_seconds
+        self.counts = {}  # (key, hour) -> [up, total], not yet written
+        self.written_at = None
+        self.lock = threading.Lock()
+
+    def add(self, key, hour, up):
+        with self.lock:
+            entry = self.counts.setdefault((key, hour), [0, 0])
+            entry[0] += int(up)
+            entry[1] += 1
+
+    def take(self, now, hour):
+        """The counts to write now, as [(key, hour, up, total)]: all of them once an hour has ended or
+        ``write_seconds`` have passed since the last write, otherwise none."""
+        with self.lock:
+            if self.written_at is None:
+                self.written_at = now
+            ended = any(h != hour for _, h in self.counts)
+            if not self.counts or not (ended or not 0 <= now - self.written_at < self.write_seconds):
+                return []
+            rows, self.counts, self.written_at = self.counts, {}, now
+        return [(key, h, up, total) for (key, h), (up, total) in rows.items()]
+
+    def put_back(self, rows):
+        """Counts whose write failed, to be written with the next batch."""
+        with self.lock:
+            for key, hour, up, total in rows:
+                entry = self.counts.setdefault((key, hour), [0, 0])
+                entry[0] += up
+                entry[1] += total
+
+    def pending(self, key=None):
+        """{hour: (up, total)} not yet written, for one key; or {(key, hour): (up, total)} for all."""
+        with self.lock:
+            if key is None:
+                return {k: tuple(v) for k, v in self.counts.items()}
+            return {h: tuple(v) for (k, h), v in self.counts.items() if k == key}
 
 
 def _iso(timestamp):
@@ -62,6 +109,7 @@ class Lifecycle:
             """)
             rows = db.execute("SELECT kind, node, name, state, first_seen, state_since, last_running, last_seen FROM observed").fetchall()
         self.cache = {(r[0], r[1], r[2]): {"state": r[3], "first": r[4], "since": r[5], "running": r[6], "seen": r[7]} for r in rows}
+        self.hourly = HourCounter()  # observed_hourly counts not yet written
 
     def record(self, nodes, now=None):
         """Update the timeline from one poll's snapshot. Stale or unreachable readings change nothing."""
@@ -80,7 +128,7 @@ class Lifecycle:
                         seen.append(("environment", node["id"], env["name"], (env.get("state") or "unknown").lower()))
         if not seen:
             return 0
-        changes, events, hourly = [], [], []
+        changes, events, every = [], [], []
         hour = now - now % HOUR
         with self.lock:
             for kind, node, name, state in seen:
@@ -97,22 +145,36 @@ class Lifecycle:
                         events.append((kind, node, name, state, now))
                     if running:
                         entry["running"] = now
-                hourly.append((kind, node, name, hour, 1 if running else 0))
+                self.hourly.add(key, hour, running)
                 self.cache[key] = entry
-                changes.append((kind, node, name, entry["state"], entry["first"], entry["since"], entry["running"], entry["seen"]))
-        with self.tracker.connection(True) as db:
-            db.executemany("INSERT INTO observed VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(kind, node, name) DO UPDATE SET "
-                           "state=excluded.state, state_since=excluded.state_since, last_running=excluded.last_running, "
-                           "last_seen=excluded.last_seen", changes)
-            db.executemany("INSERT INTO observed_events VALUES (?,?,?,?,?)", events)
-            db.executemany("INSERT INTO observed_hourly VALUES (?,?,?,?,?,1) ON CONFLICT(kind, node, name, hour) DO UPDATE SET "
-                           "running=running+excluded.running, total=total+1", hourly)
-            if hour != getattr(self, "_pruned_hour", None):  # once an hour is enough
-                self._pruned_hour = hour
-                db.execute("DELETE FROM observed_hourly WHERE hour < ?", (hour - KEEP_HOURLY_DAYS * DAY,))
-                db.execute("DELETE FROM observed_events WHERE rowid IN (SELECT rowid FROM (SELECT rowid, ROW_NUMBER() OVER "
-                           "(PARTITION BY kind, node, name ORDER BY at DESC) AS n FROM observed_events) WHERE n > ?)", (KEEP_EVENTS,))
-        return len(changes)
+                row = (kind, node, name, entry["state"], entry["first"], entry["since"], entry["running"], entry["seen"])
+                every.append(row)
+                if old is None or old["state"] != state:
+                    changes.append(row)  # new things and state changes are written at once
+        hourly = self.hourly.take(now, hour)
+        if hourly:
+            changes = every  # with the counts, the last-seen and last-running times of everything
+        prune = hour != getattr(self, "_pruned_hour", None)  # once an hour is enough
+        if not (changes or hourly or prune):
+            return len(every)
+        try:
+            with self.tracker.connection(True) as db:
+                db.executemany("INSERT INTO observed VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(kind, node, name) DO UPDATE SET "
+                               "state=excluded.state, state_since=excluded.state_since, last_running=excluded.last_running, "
+                               "last_seen=excluded.last_seen", changes)
+                db.executemany("INSERT INTO observed_events VALUES (?,?,?,?,?)", events)
+                db.executemany("INSERT INTO observed_hourly VALUES (?,?,?,?,?,?) ON CONFLICT(kind, node, name, hour) DO UPDATE SET "
+                               "running=running+excluded.running, total=total+excluded.total",
+                               [(*key, h, up, total) for key, h, up, total in hourly])
+                if prune:
+                    self._pruned_hour = hour
+                    db.execute("DELETE FROM observed_hourly WHERE hour < ?", (hour - KEEP_HOURLY_DAYS * DAY,))
+                    db.execute("DELETE FROM observed_events WHERE rowid IN (SELECT rowid FROM (SELECT rowid, ROW_NUMBER() OVER "
+                               "(PARTITION BY kind, node, name ORDER BY at DESC) AS n FROM observed_events) WHERE n > ?)", (KEEP_EVENTS,))
+        except Exception:
+            self.hourly.put_back(hourly)
+            raise
+        return len(every)
 
     def times(self, kind, node, name):
         entry = self.cache.get((kind, node, name))
@@ -127,8 +189,15 @@ class Lifecycle:
         with self.tracker.connection() as db:
             events = db.execute("SELECT state, at FROM observed_events WHERE kind=? AND node=? AND name=? ORDER BY at DESC LIMIT 100",
                                 (kind, node, name)).fetchall()
-            hours = db.execute("SELECT hour, running, total FROM observed_hourly WHERE kind=? AND node=? AND name=? AND hour >= ? ORDER BY hour",
-                               (kind, node, name, now - 30 * DAY)).fetchall()
+            stored = db.execute("SELECT hour, running, total FROM observed_hourly WHERE kind=? AND node=? AND name=? AND hour >= ?",
+                                (kind, node, name, now - 30 * DAY)).fetchall()
+        merged = {h: [r, t] for h, r, t in stored}
+        for h, (r, t) in self.hourly.pending((kind, node, name)).items():  # counted since the last write
+            if h >= now - 30 * DAY:
+                entry = merged.setdefault(h, [0, 0])
+                entry[0] += r
+                entry[1] += t
+        hours = [(h, r, t) for h, (r, t) in sorted(merged.items())]
         uptime = {}
         for label, seconds in (("24h", DAY), ("7d", 7 * DAY), ("30d", 30 * DAY)):
             window = [(r, t) for h, r, t in hours if h >= now - seconds]

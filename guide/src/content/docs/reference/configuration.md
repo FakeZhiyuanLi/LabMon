@@ -91,8 +91,10 @@ limit. Nothing over a limit is dropped without a word.
 | Pages of a layout's own, and widgets per page | 20 and 30 |
 | Rows in a list widget (`limit`), node ids in a `nodes` option, links in a `links` widget | 50, 50 and 20 |
 
-The hub runs the layout's checks and the catalog's together after each poll,
-16 at a time, each with a 4-second timeout. A layout or catalog saved by an
+The hub runs the layout's checks and the catalog's together every poll
+interval, on their own timer, 16 at a time, each with a 4-second timeout. It
+reads at most 32 nodes at once, each on its own schedule (see
+[Polling and disk use](/operations/running/#polling-and-disk-use)). A layout or catalog saved by an
 older version of LabMon can hold more checks than these limits allow. The hub
 then runs the first 130, layout checks first and catalog cards last, and shows
 the rest as **Not checked**, with the reason (the hub log also says how many).

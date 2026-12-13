@@ -282,10 +282,11 @@ class SettingsService:
             add("problem", "The last poll failed", cycle["error"])
         elif now - cycle["finishedAt"] > max(3 * poll, 60):
             add("problem", "Polling has stopped", f"last poll finished {round(now - cycle['finishedAt'])} s ago")
-        elif cycle["seconds"] > poll:
-            add("warn", "Polls take longer than the interval", f"{cycle['seconds']:.1f} s per poll, every {poll} s")
+        elif cycle["seconds"] > poll:  # the slowest node read; each node has its own schedule, so only that node is late
+            add("warn", "A node takes longer than the interval",
+                f"{cycle.get('slowest') or 'a node'} took {cycle['seconds']:.1f} s; nodes are read every {poll} s")
         else:
-            add("ok", "Polling on schedule", f"{cycle['seconds']:.1f} s per poll, every {poll} s")
+            add("ok", "Polling on schedule", f"slowest node {cycle['seconds']:.1f} s, every {poll} s")
         nodes = app.collector.snapshot()
         down = [n["id"] for n in nodes if n["status"] not in ("online", "loading")]
         add("problem" if down else "ok", f"{len(nodes) - len(down)} of {len(nodes)} nodes reporting", ", ".join(down))
