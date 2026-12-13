@@ -105,7 +105,9 @@ class ReaderTests(unittest.TestCase):
         return types.SimpleNamespace(returncode=0, stdout=out)
 
     def test_sessions_logins_and_failed_logins(self):
-        with patch("read_facts.find_command", side_effect=lambda name: "/usr/bin/" + name), patch("platform.system", return_value="Linux"):
+        # A Linux system with utmp, so `who` is the answer (CI containers have no /run/utmp).
+        with patch("read_facts.find_command", side_effect=lambda name: "/usr/bin/" + name), patch("platform.system", return_value="Linux"), \
+                patch("read_facts.has_utmp", return_value=True):
             self.assertEqual(read_facts.sessions(self.runner), [("alice", "192.0.2.9", "2026-12-03 04:10", "pts/0"), ("bob", "local", "2026-10-06 22:16", "tty2")])
             self.assertEqual(read_facts.logins(self.runner), [("carol", "192.0.2.7", "Sat Nov 21 20:14 - 22:27 (02:13)"), ("dave", "local", "Tue Oct 6 22:16 still logged in")])
             self.assertEqual(read_facts.failed_logins(self.runner), 2)
@@ -129,7 +131,8 @@ class ReaderTests(unittest.TestCase):
             self.assertEqual(read_facts.linux_freq(root), (2000, 4000))
             config = root / "services.json"
             config.write_text(json.dumps({"services": [], "facts": {"sessions": True}}))
-            with patch("read_facts.find_command", side_effect=lambda name: "/usr/bin/" + name), patch("platform.system", return_value="Linux"):
+            with patch("read_facts.find_command", side_effect=lambda name: "/usr/bin/" + name), patch("platform.system", return_value="Linux"), \
+                    patch("read_facts.has_utmp", return_value=True):
                 text = read_facts.collect(str(config), runner=self.runner, cpu_root=root)
                 private = read_facts.collect(str(root / "missing.json"), runner=self.runner, cpu_root=root)
         self.assertIn("throttle|12|counter|400", text)
