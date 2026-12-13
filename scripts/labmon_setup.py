@@ -282,9 +282,10 @@ def check(status=None, run_checks=True):
                    "nothing is installed on a machine you do not pick.", [d["name"] for d in supported])
     report.ask("ssh-nodes", "Are there machines without Tailscale (a VPS, a NAS, a Raspberry Pi on your LAN) to add over SSH?",
                "They need Linux or macOS with Python 3.9+, and your SSH access once. `labmon setup ssh-check USER@HOST` checks one.")
-    report.ask("alerts", "Do you want alerts on your phone? LabMon can send them with ntfy, a webhook or Telegram.",
+    report.ask("alerts", "Do you want alerts on your phone? LabMon can send them with ntfy, Discord, Slack, Gotify, "
+               "Telegram, email or a webhook.",
                "Alerts appear on the dashboard either way. A target holds a secret (a topic URL or token); it goes only into the "
-               "config file on the hub.", ["ntfy", "webhook", "Telegram", "Not now"])
+               "config file on the hub.", ["ntfy", "Discord or Slack", "Telegram", "Email", "Other webhook", "Not now"])
     report.ask("viewers", "Should anyone besides you see or change the dashboard?", "By default only your Tailscale login can "
                "change things. Others can be given read, propose or write access.")
     return {"verdict": report.verdict(), "role": "hub", "checks": report.checks, "devices": found, "questions": report.questions,
