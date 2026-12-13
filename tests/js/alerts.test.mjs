@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { attentionItems, nodeLevel, NODE_TEXT, muteScope } from "../../assets/js/health.js";
 import { renderNodes } from "../../assets/js/nodes.js";
 import { renderWidget } from "../../assets/js/widgets.js";
+import { renderProjectPanel } from "../../assets/js/projects.js";
 
 const laptop = { id: "laptop", name: "laptop", status: "offline", error: "timeout", lastSuccess: "2026-12-01T00:00:00Z", offlineAlert: false, asleep: true, services: [] };
 const nas = { id: "nas", name: "nas", status: "online", metrics: {}, services: [{ name: "web", state: "active" }] };
@@ -48,4 +49,24 @@ test("the alert list shows mutes first and marks muted alerts", () => {
   assert.match(html, /back below 90%/);
   assert.ok(html.includes("&lt;b&gt;upgrade&lt;/b&gt;"));
   assert.equal(muteScope({ match: "check:*" }), "alerts matching check:*");
+});
+
+test("a project's services on an asleep node are grey, not unreachable", () => {
+  const data = { nodes: [laptop], projects: [{ id: "p", name: "P", status: "active", services: ["laptop/web"] }], tasks: [], activity: [] };
+  data.nodes = [{ ...laptop, services: [{ name: "web", state: "active" }] }];
+  const html = renderProjectPanel(data, "p");
+  assert.match(html, /level-idle[^]*>Node asleep</);
+  assert.doesNotMatch(html, /Node unreachable/);
+});
+
+test("mutes count against the alert list's limit", () => {
+  const mutes = Array.from({ length: 5 }, (_, i) => ({ id: `m${i}`, node: "nas", match: null, until: "2026-12-02T08:00:00Z" }));
+  const resolved = [{ key: "node:nas:disk", severity: "problem", text: "Disk on nas is back below 90%", resolvedAt: "2026-12-01T00:00:00Z" }];
+  const html = renderWidget({ type: "alert-list", limit: 3 }, { nodes: [nas], alerts: { firing: [], pending: [], resolved, mutes } }, { history: () => [] });
+  assert.equal((html.match(/data-action="unmute"/g) || []).length, 3);
+  assert.match(html, /and 2 more mutes/);
+  assert.doesNotMatch(html, /back below 90%/);
+  const roomy = renderWidget({ type: "alert-list", limit: 10 }, { nodes: [nas], alerts: { firing: [], pending: [], resolved, mutes } }, { history: () => [] });
+  assert.doesNotMatch(roomy, /more mutes/);
+  assert.match(roomy, /back below 90%/);
 });

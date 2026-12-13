@@ -91,6 +91,32 @@ class HysteresisTests(StoreCase):
         memory = conditions({**RULES, "memory_percent": 90}, [online(memoryPercent=88)], {}, [], NOW, active={"node:alpha:memory"})
         self.assertIn("node:alpha:memory", memory)
 
+    def test_one_reading_over_the_limit_never_fires_below_it(self):
+        # Only a fired alert gets the margin: while it waits, every reading must be at or over the limit.
+        engine = AlertEngine(parse_alerts({"rules": {"memory_percent": 90}}), self.store, notifier=Notifier([]))
+        events = []
+        for step, memory in enumerate([90.5] + [88] * 10):
+            events += engine.step([online(memoryPercent=memory)], {}, [], now=NOW + step * 30)
+        self.assertEqual(events, [])
+        self.assertEqual(self.alerts.listing()["pending"], [])
+        disk = []
+        for step, used in enumerate([90, 89, 89, 89, 89, 89, 89]):
+            disk += engine.step([online(diskPercent=used)], {}, [], now=NOW + 1000 + step * 70)
+        self.assertEqual(disk, [])
+        self.assertEqual(self.alerts.active_keys(), frozenset())
+
+    def test_resolve_texts_leave_the_alerts_table_as_earlier_releases_wrote_it(self):
+        engine = AlertEngine(parse_alerts(None), self.store, notifier=Notifier([]))
+        engine.step([online(diskPercent=95)], {}, [], now=NOW)
+        engine.step([online(diskPercent=95)], {}, [], now=NOW + 200)
+        with self.store.connection(True) as db:
+            self.assertEqual(len(db.execute("PRAGMA table_info(alerts)").fetchall()), 7)
+            db.execute("INSERT OR REPLACE INTO alerts VALUES (?,?,?,?,NULL,NULL,NULL)", ("node:beta:memory", "warn", "x", NOW))
+        events = engine.step([online(diskPercent=50)], {}, [], now=NOW + 300)
+        self.assertEqual([e["text"] for e in events], ["Disk on alpha is back below 90%"])
+        with self.store.connection() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM alert_resolve_texts").fetchone()[0], 0)
+
     def test_other_alerts_say_what_changed_when_they_clear(self):
         failed = {**online(), "services": [{"name": "web", "state": "failed"}]}
         found = conditions(RULES, [failed], {}, [], NOW)
@@ -247,6 +273,52 @@ class RoutingTests(unittest.TestCase):
         notifier.deliver([], now=local(7, 0) + 86400)
         self.assertEqual([e["key"] for e in sent], ["node:a:down"])
         self.assertFalse(alerts.in_quiet_hours((60, 120), local(3, 0)))
+
+    def test_held_messages_go_out_when_the_hub_wakes_after_the_quiet_hours(self):
+        # The hub slept through 07:00, or a slow send made the thread late: the held messages go now, not tomorrow.
+        sent = []
+        notifier = Notifier([{"type": "webhook", "url": self.URL, "quiet_hours": (1320, 420)},
+                             {"type": "webhook", "url": self.URL + "2"}],
+                            sender=lambda t, e: sent.append(e), batch_seconds=0)
+        notifier.deliver([self.event("node:a:down")], now=local(23, 30))
+        self.assertEqual(len(sent), 1)  # the target without quiet hours
+        late = local(7, 3) + 86400
+        self.assertEqual(notifier.next_retry(late), late)
+        notifier.deliver([], now=late)
+        self.assertEqual([e["key"] for e in sent], ["node:a:down", "node:a:down"])
+        self.assertIsNone(notifier.next_retry(late))
+
+    def test_a_repeat_during_quiet_hours_still_cancels_with_its_resolve(self):
+        # repeat_hours: the "(still)" repeat replaces the held first message, but the target was never told it fired,
+        # so a resolve during the quiet hours drops both, as documented.
+        sent = []
+        notifier = Notifier([{"type": "webhook", "url": self.URL, "quiet_hours": (1320, 420)}],
+                            sender=lambda t, e: sent.append(e), batch_seconds=0)
+        notifier.deliver([self.event("node:a:down")], now=local(23, 0))
+        notifier.deliver([self.event("node:a:down", text="node:a:down text (still)")], now=local(23, 59))
+        notifier.deliver([self.event("node:a:down", status="resolved")], now=local(23, 59) + 3 * 3600)
+        notifier.deliver([], now=local(7, 0) + 86400)
+        self.assertEqual(sent, [])
+        # Without a resolve, the morning message is the first news: no "(still)".
+        notifier.deliver([self.event("node:b:down")], now=local(23, 0) + 86400)
+        notifier.deliver([self.event("node:b:down", text="node:b:down text (still)")], now=local(23, 59) + 86400)
+        notifier.deliver([], now=local(7, 0) + 2 * 86400)
+        self.assertEqual([e["text"] for e in sent], ["node:b:down text"])
+
+    def test_a_repeat_of_a_failed_first_message_is_sent_as_the_first(self):
+        # The same in the retry queue: the target never got the firing message, so a later resolve says so.
+        sent, fail = [], [True]
+
+        def sender(target, event):
+            if fail[0]:
+                raise OSError("down")
+            sent.append(event)
+        notifier = Notifier([{"type": "webhook", "url": self.URL}], sender=sender, batch_seconds=0)
+        notifier.deliver([self.event("node:a:down")], now=NOW)
+        notifier.deliver([self.event("node:a:down", text="node:a:down text (still)")], now=NOW + 5)
+        fail[0] = False
+        notifier.deliver([self.event("node:a:down", status="resolved")], now=NOW + 10)
+        self.assertEqual([e["text"] for e in sent], ["node:a:down text" + alerts.NOT_SENT])
 
 
 class MuteApiTests(unittest.TestCase):

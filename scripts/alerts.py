@@ -92,10 +92,11 @@ MAX_PENDING = 1000
 # keeps its own queue, so one that is down neither delays the others nor gets their messages twice.
 RETRY_SECONDS = (30, 90, 180, 300)
 NOT_SENT = " (its alert could not be sent when it fired)"
+STILL = " (still)"  # ends the text of a repeated firing message (repeat_hours)
 # A gap between evaluations this much longer than usual (the hub slept or was paused) restarts the pending holds.
 GAP_FACTOR, GAP_MIN_SECONDS = 3, 120
-# A threshold alert that is firing (or waiting to) clears only this far below its limit, so a reading that hovers at
-# the limit does not fire and resolve over and over.
+# A threshold alert that has fired clears only this far below its limit, so a reading that hovers at the limit does
+# not fire and resolve over and over. An alert still waiting to fire needs the plain limit on every poll.
 CLEAR_MARGIN = {"disk": 2, "memory": 3, "temperature": 3}
 SEVERITIES = ("info", "warn", "problem")
 KINDS = ("node", "check", "tls", "tailnet", "agent")  # an alert key's first part
@@ -297,7 +298,7 @@ def conditions(rules, nodes, checks, devices, now, agents=(), projects=None, act
     """{key: {"severity", "text", "hold"}} for everything that is wrong right now.
 
     Optional per condition: "resolved", the text sent when it clears, and "brief", the text without private detail.
-    ``active``: the keys that are firing or waiting to fire; a threshold alert among them clears only CLEAR_MARGIN
+    ``active``: the keys that have fired and not resolved; a threshold alert among them clears only CLEAR_MARGIN
     below its limit."""
     found = {}
 
@@ -533,12 +534,24 @@ def send(target, event):
               {"Content-Type": "application/json"})
 
 
+def _untold(old, event):
+    """``event`` as it replaces ``old``, a firing message the target has not got yet: a "(still)" repeat stays the
+    first news of the alert (no "(still)"), so a later resolve still knows the target was never told."""
+    if (old and old["status"] == "firing" and not old["text"].endswith(STILL)
+            and event["status"] == "firing" and event["text"].endswith(STILL)):
+        event = {**event, "text": event["text"][:-len(STILL)]}
+        if event.get("brief", "").endswith(STILL):
+            event["brief"] = event["brief"][:-len(STILL)]
+    return event
+
+
 def _merge(waiting, event, what="alerts waiting to be sent"):
     """Keep the newest event per alert in ``waiting``; an alert that fired and resolved before anyone was told is
     dropped altogether."""
     old = waiting.pop(event["key"], None)
-    if old and old["status"] == "firing" and event["status"] == "resolved" and not old["text"].endswith("(still)"):
+    if old and old["status"] == "firing" and event["status"] == "resolved" and not old["text"].endswith(STILL):
         return  # it fired and resolved before anyone was told: nothing to say
+    event = _untold(old, event)
     if len(waiting) >= MAX_PENDING:
         waiting.popitem(last=False)
         print(f"labmon: too many {what}; dropped the oldest", file=sys.stderr, flush=True)
@@ -623,7 +636,10 @@ class Notifier:
     def next_retry(self, now=None):
         """When the earliest failed message is due again, or the earliest held message can go out; or None."""
         now = time.time() if now is None else now
-        ends = [quiet_hours_end(target["quiet_hours"], now) for target, held in zip(self.targets, self.held) if held and target.get("quiet_hours")]
+        # Held messages go out when their quiet hours end, or now if the end has passed (the hub slept through it,
+        # or a slow send made this thread late).
+        ends = [quiet_hours_end(target["quiet_hours"], now) if target.get("quiet_hours") and in_quiet_hours(target["quiet_hours"], now)
+                else now for target, held in zip(self.targets, self.held) if held]
         return min([due for queue in self.retrying for _, _, due in queue.values()] + ends, default=None)
 
     def _route(self, index, batch, now):
@@ -668,6 +684,7 @@ class Notifier:
                 merged[key] = (event, tries, None if due <= now else due)
         for event in batch:
             old = merged.pop(event["key"], (None,))[0]
+            event = _untold(old, event)
             if event["status"] == "resolved":
                 # A resolve replaces a firing message this target never got: no "firing" after "resolved".
                 missed = old is not None and old["status"] == "firing" and not old["text"].endswith("(still)")
@@ -776,9 +793,10 @@ class AlertStore:
                 CREATE INDEX IF NOT EXISTS alerts_resolved_idx ON alerts(resolved_at);
                 CREATE TABLE IF NOT EXISTS alert_mutes (id TEXT PRIMARY KEY, node TEXT, match TEXT, until REAL NOT NULL,
                     note TEXT NOT NULL DEFAULT '', author TEXT, created REAL NOT NULL);
+                -- What to say when an open alert clears. A table of its own, so the alerts table keeps the columns
+                -- that earlier releases write (a downgrade keeps working).
+                CREATE TABLE IF NOT EXISTS alert_resolve_texts (key TEXT PRIMARY KEY, text TEXT NOT NULL);
             """)
-            if "resolved_text" not in {row[1] for row in db.execute("PRAGMA table_info(alerts)")}:
-                db.execute("ALTER TABLE alerts ADD COLUMN resolved_text TEXT")  # what to say when it clears
 
     def evaluate(self, found, now, repeat_hours=0, keep_days=30, held=((), frozenset()), restart_holds=False, muted=None):
         """Advance every alert one step; returns the events to announce. Keys in ``held`` (see unknown())
@@ -790,16 +808,17 @@ class AlertStore:
         with self.tracker.connection(True) as db:
             if restart_holds:
                 db.execute("UPDATE alerts SET first_seen=? WHERE fired_at IS NULL AND resolved_at IS NULL", (now,))
-            rows = {r[0]: r for r in db.execute("SELECT key, severity, text, first_seen, fired_at, resolved_at, last_notified, resolved_text FROM alerts")}
+            rows = {r[0]: r for r in db.execute("SELECT key, severity, text, first_seen, fired_at, resolved_at, last_notified FROM alerts")}
+            resolve_texts = dict(db.execute("SELECT key, text FROM alert_resolve_texts"))
             for key, condition in found.items():
                 row = rows.get(key)
                 if row is None or row[5] is not None:  # new, or came back after resolving
-                    db.execute("INSERT OR REPLACE INTO alerts (key, severity, text, first_seen, resolved_text) VALUES (?,?,?,?,?)",
-                               (key, condition["severity"], condition["text"], now, condition.get("resolved")))
-                    row = (key, condition["severity"], condition["text"], now, None, None, None, None)
+                    db.execute("INSERT OR REPLACE INTO alerts VALUES (?,?,?,?,NULL,NULL,NULL)", (key, condition["severity"], condition["text"], now))
+                    row = (key, condition["severity"], condition["text"], now, None, None, None)
                 else:
-                    db.execute("UPDATE alerts SET text=?, severity=?, resolved_text=? WHERE key=?",
-                               (condition["text"], condition["severity"], condition.get("resolved"), key))
+                    db.execute("UPDATE alerts SET text=?, severity=? WHERE key=?", (condition["text"], condition["severity"], key))
+                if condition.get("resolved") and resolve_texts.get(key) != condition["resolved"]:
+                    db.execute("INSERT OR REPLACE INTO alert_resolve_texts VALUES (?,?)", (key, condition["resolved"]))
                 fired, notified, quiet = row[4], row[6], muted(key)
                 event = {"status": "firing", "severity": condition["severity"], "text": condition["text"], "key": key, "at": _iso(now)}
                 if condition.get("brief"):
@@ -815,9 +834,9 @@ class AlertStore:
                     events.append(event)
                 elif fired is not None and notified is not None and not quiet and repeat_hours and now - notified >= repeat_hours * 3600:
                     db.execute("UPDATE alerts SET last_notified=? WHERE key=?", (now, key))
-                    still = {**event, "text": condition["text"] + " (still)"}
+                    still = {**event, "text": condition["text"] + STILL}
                     if condition.get("brief"):
-                        still["brief"] = condition["brief"] + " (still)"
+                        still["brief"] = condition["brief"] + STILL
                     events.append(still)
             for key, row in rows.items():
                 if key in found or row[5] is not None or _held(key, held):
@@ -827,7 +846,7 @@ class AlertStore:
                 elif key.startswith(AGENT_PREFIX):  # you answered or moved on: nothing to announce
                     db.execute("DELETE FROM alerts WHERE key=?", (key,))
                 else:
-                    text = row[7] or row[2]
+                    text = resolve_texts.get(key) or row[2]
                     db.execute("UPDATE alerts SET resolved_at=?, text=? WHERE key=?", (now, text, key))
                     event = {"status": "resolved", "severity": row[1], "text": text, "key": key, "at": _iso(now)}
                     # Nobody is told about the end of an alert they were never told about, or while it is muted.
@@ -839,13 +858,14 @@ class AlertStore:
                 for line in logged:
                     self.tracker._activity(db, None, "alert", line)
             db.execute("DELETE FROM alerts WHERE resolved_at IS NOT NULL AND resolved_at < ?", (now - keep_days * 86400,))
+            db.execute("DELETE FROM alert_resolve_texts WHERE key NOT IN (SELECT key FROM alerts WHERE resolved_at IS NULL)")
             db.execute("DELETE FROM alert_mutes WHERE until <= ?", (now,))
         return events
 
     def active_keys(self):
-        """Alerts firing or waiting to fire."""
+        """Alerts that have fired and not resolved (not the ones still waiting to fire)."""
         with self.tracker.connection() as db:
-            return frozenset(row[0] for row in db.execute("SELECT key FROM alerts WHERE resolved_at IS NULL"))
+            return frozenset(row[0] for row in db.execute("SELECT key FROM alerts WHERE fired_at IS NOT NULL AND resolved_at IS NULL"))
 
     # ---- mutes ----
 

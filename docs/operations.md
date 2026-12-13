@@ -23,10 +23,12 @@ Alerts are on by default. After every poll the hub checks these rules:
 | `failed_logins` | off | at least this many failed SSH logins in 24 hours (needs `"failed_logins": true` on the node) |
 | `undervoltage` | on | a Raspberry Pi reports under-voltage right now (its power supply or cable is too weak) |
 
-A disk, memory or temperature alert that is firing (or waiting to fire)
-clears only when the reading is clearly back: 2 points below the disk limit,
-3 points below the memory limit and 3 °C below the temperature limit. So a
-disk that hovers at 89 to 90% fires once, not every few minutes. The
+A disk, memory or temperature alert that has fired clears only when the
+reading is clearly back: 2 points below the disk limit, 3 points below the
+memory limit and 3 °C below the temperature limit. So a disk that hovers at
+89 to 90% fires once, not every few minutes. Before it fires, the reading
+must be at or above the limit on every poll of the wait; one reading below
+the limit cancels the wait. The
 resolved message says what changed, for example "Disk on nas is back below
 90%" or "nas is reporting again".
 
@@ -166,7 +168,9 @@ While such a node is away and no alert has fired for it, the dashboard shows
 it grey as **Asleep, last seen …** and leaves it out of **Needs attention**.
 A changed SSH host key still alerts at once, and `"node_offline_minutes":
 null` still turns the offline alert off for every node. When the node
-reports again, its disks and services are judged as usual.
+reports again, its disks and services are judged as usual. If you remove
+the node and enroll it again, the new record has no `offline_alert`: add it
+again.
 
 ### Quiet a noisy alert
 

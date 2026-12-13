@@ -306,7 +306,11 @@ export function alertTarget(key, nodes = []) {
 function alertList(data, w) {
   const a = data.alerts || {};
   const open = [...(a.firing || []).map((x) => ({ ...x, state: "Firing" })), ...(a.pending || []).map((x) => ({ ...x, state: "Waiting" }))];
-  const done = (a.resolved || []).slice(0, Math.max(0, (w.limit || 10) - open.length));
+  const limit = w.limit || 10;
+  // Mutes count against the limit; the rest are one line (the CLI lists them all: labmon alerts mutes).
+  const allMutes = a.mutes || [];
+  const shownMutes = allMutes.slice(0, limit);
+  const done = (a.resolved || []).slice(0, Math.max(0, limit - shownMutes.length - open.length));
   const row = (x, level, state, when) => {
     const target = alertTarget(x.key, data.nodes || []);
     const name = target.href ? `<a class="strong-link" href="${esc(target.href)}">${esc(x.text)}</a>` : esc(x.text);
@@ -314,10 +318,14 @@ function alertList(data, w) {
       `<span class="svc-state">${esc(state)}</span></li>`;
   };
   // Mutes first: what is kept quiet, until when, and a way to end it.
-  const mutes = (a.mutes || []).map((m) =>
+  const mutes = shownMutes.map((m) =>
     `<li class="svc-row level-idle">${dot("idle")}<span class="svc-name">Muted: ${esc(muteScope(m))}` +
     `<small>until ${esc(dateTime(m.until))}${m.note ? ` · ${esc(m.note)}` : ""}${m.author ? ` · by ${esc(m.author)}` : ""}</small></span>` +
     `<span class="svc-state"><button type="button" class="btn small" data-action="unmute" data-id="${esc(m.id)}">Unmute</button></span></li>`);
+  if (allMutes.length > shownMutes.length) {
+    mutes.push(`<li class="svc-row level-idle">${dot("idle")}<span class="svc-name">and ${allMutes.length - shownMutes.length} more mutes` +
+      `<small>labmon alerts mutes lists them all</small></span></li>`);
+  }
   const rows = [
     ...mutes,
     ...open.map((x) => x.muted ? row(x, "idle", "Muted", `since ${ago(x.since)}`)
