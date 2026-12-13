@@ -10,6 +10,7 @@ from __future__ import annotations
 import concurrent.futures
 import contextlib
 import copy
+import dataclasses
 import datetime as dt
 import functools
 import http.client
@@ -28,7 +29,7 @@ from urllib.parse import unquote, urlsplit
 import uuid
 
 try:
-    from alerts import AlertConfig, AlertEngine, describe_targets
+    from alerts import AlertConfig, AlertConfigError, AlertEngine, describe_targets, mark_asleep
     from catalog_store import CatalogStore, summary as catalog_summary
     from hub_settings import SettingsError, SettingsService
     from lifecycle import HourCounter, Lifecycle, project_activity, sunset_candidates
@@ -41,7 +42,7 @@ try:
     from agent_sessions import AgentError, AgentStore
     from ssh_collector import DEFAULT_KEY as DEFAULT_SSH_KEY, HostKeyChanged, ReaderMissing, SshReader
 except ImportError:  # pragma: no cover - imported as scripts.tracker_backend
-    from scripts.alerts import AlertConfig, AlertEngine, describe_targets
+    from scripts.alerts import AlertConfig, AlertConfigError, AlertEngine, describe_targets, mark_asleep
     from scripts.catalog_store import CatalogStore, summary as catalog_summary
     from scripts.hub_settings import SettingsError, SettingsService
     from scripts.lifecycle import HourCounter, Lifecycle, project_activity, sunset_candidates
@@ -136,6 +137,7 @@ def build_node_config(document, tailnet_domain, collector_port):
                 "ssh_host_key": node["ssh_host_key"],
                 "url": f"ssh://{node['ssh_target']}" + (f":{port}" if port != 22 else ""),
                 "power_scope": node.get("power_scope"),
+                "offline_alert": node.get("offline_alert", True),
             })
             continue
         host = f"{node['hostname']}.{tailnet_domain}" if tailnet_domain else node["hostname"]
@@ -148,6 +150,7 @@ def build_node_config(document, tailnet_domain, collector_port):
             "url": f"http://{host}:{collector_port}/api/4/all",
             "collector_url": f"http://{address}:{collector_port}/api/4/all",
             "power_scope": node.get("power_scope"),
+            "offline_alert": node.get("offline_alert", True),
         })
     return tuple(result)
 
@@ -1410,7 +1413,10 @@ class ClusterCollector:
         now = self.clock()
         with self.lock:
             nodes = copy.deepcopy(list(self.samples.values()))
+        waits = {config["id"]: config.get("offline_alert", True) for config in self.node_config}
         for node in nodes:
+            if waits.get(node["id"], True) is not True:
+                node["offlineAlert"] = waits[node["id"]]  # the registry's offline_alert: this node may sleep
             last_success = parse_time(node["lastSuccess"])
             node["sampleAgeSeconds"] = round(max(0, now - last_success), 1) if last_success is not None else None
             if last_success is not None and now - last_success > STALE_SECONDS:
@@ -1472,7 +1478,8 @@ class TrackerApp:
         self.store.history_days = config.history_days
         self.extra_check_hosts = tuple(config.check_hosts)
         self.checks.allowed_hosts = self._check_hosts()
-        alerts = AlertConfig(config.alerts.enabled, dict(config.alerts.rules), config.alerts.repeat_hours, self.alert_config.targets)
+        alerts = dataclasses.replace(self.alert_config, enabled=config.alerts.enabled, rules=dict(config.alerts.rules),
+                                     repeat_hours=config.alerts.repeat_hours)
         self.alert_config = self.alerts.config = alerts
         self.lifecycle_rules = config.lifecycle_rules
 
@@ -1569,6 +1576,16 @@ class TrackerApp:
     def alerts_view(self):
         return {"enabled": self.alert_config.enabled, "targets": describe_targets(self.alert_config), **self.alerts.store.listing()}
 
+    def add_mute(self, body, author=None):
+        """POST /api/alerts/mutes: keep a node's (or a key pattern's) alert messages back for some hours."""
+        if not isinstance(body, dict) or set(body) - {"node", "match", "hours", "note"}:
+            raise APIError(400, "invalid_field", "Send node and/or match, hours and an optional note")
+        try:
+            return self.alerts.store.add_mute(body.get("node"), body.get("match"), body.get("hours"), body.get("note"),
+                                              author=author, known_nodes=self.store.node_ids)
+        except AlertConfigError as error:
+            raise APIError(400, "invalid_field", str(error))
+
     def checks_view(self):
         return {url: {**result, "uptime": self.uptime.get(url, {})} for url, result in self.checks.results().items()}
 
@@ -1603,6 +1620,8 @@ class TrackerApp:
     def overview(self):
         nodes = self.nodes_view()
         projects = self.store.projects()
+        alerts = self.alerts.store.listing(limit=10)
+        mark_asleep(nodes, alerts["firing"])
         return {
             "generatedAt": iso(self.clock()), "nodes": nodes,
             "links": [{"source": self.collector_source, "target": node["id"], "kind": "collector", "status": node["status"], "latencyMs": node["latencyMs"], "checkedAt": node["checkedAt"]} for node in nodes],
@@ -1614,7 +1633,7 @@ class TrackerApp:
             "checks": self.checks_view(),
             "catalog": self.catalog_view(full=False),
             "hub": self.settings.summary() if self.settings else None,
-            "alerts": self.alerts.store.listing(limit=10),
+            "alerts": alerts,
             "tailnet": self.tailnet.view(refresh=False) if self.tailnet else None,
             "agents": self.agents.summary(),
         }
@@ -1690,6 +1709,14 @@ class TrackerApp:
                 return 201, self.propose_layout(body, author=author)
             if path == "/api/settings/test-notification":
                 return 200, self.settings_call("test_notification")
+            if path == "/api/alerts/mutes":
+                return 201, {"mute": self.add_mute(body, author=author)}
+        if method == "DELETE":
+            found = re.fullmatch(r"/api/alerts/mutes/([a-f0-9]{1,32})", path)
+            if found:
+                if not self.alerts.store.remove_mute(found[1], author=author):
+                    raise APIError(404, "not_found", "No such mute; it may have ended already")
+                return 200, {"ok": True}
         if method == "PATCH" and path == "/api/settings":
             return 200, self.settings_call("update", body, author=author)
         if method == "GET":

@@ -3,8 +3,8 @@
 // The catalog and its options are defined (and validated) by
 // scripts/dashboard_spec.py; keep the two in step.
 
-import { esc, pct, rate, ago, label, shortDate, isOverdue, isNum, num, safeURL, hostOf, temp } from "./format.js";
-import { attentionItems, nodeLevel, NODE_TEXT, serviceCounts, serviceLevel, serviceText, fullDisks, DISK_WARN } from "./health.js";
+import { esc, pct, rate, ago, label, shortDate, isOverdue, isNum, num, safeURL, hostOf, temp, dateTime } from "./format.js";
+import { attentionItems, nodeLevel, NODE_TEXT, serviceCounts, serviceLevel, serviceText, fullDisks, DISK_WARN, asleepText, muteScope } from "./health.js";
 import { dot, pill, meter, sparkline, isHourlyRange, empty, sectionHead, linkButtons, placeChip, projectPill, NO_NODES_HINT, environmentRow, sortEnvironments, envLevel, historyAttrs } from "./ui.js";
 import { collapseRepeats, repeatBadge, activityTag, activityText, who } from "./activity.js";
 import { clusterTotals, totalsStrip, nodeTable } from "./nodes.js";
@@ -97,7 +97,7 @@ function nodeCard(node) {
           .join("") +
         diskRows(node) +
         `</div>`
-      : `<p class="node-down">No data since ${esc(node.lastSuccess ? ago(node.lastSuccess) : "it was added")}</p>`) +
+      : `<p class="node-down">${esc(node.asleep ? asleepText(node) : `No data since ${node.lastSuccess ? ago(node.lastSuccess) : "it was added"}`)}</p>`) +
     `<div class="node-card-foot"><span>${services}</span><span>${esc(ago(node.lastSuccess || node.checkedAt))}</span></div></a>`
   );
 }
@@ -306,15 +306,30 @@ export function alertTarget(key, nodes = []) {
 function alertList(data, w) {
   const a = data.alerts || {};
   const open = [...(a.firing || []).map((x) => ({ ...x, state: "Firing" })), ...(a.pending || []).map((x) => ({ ...x, state: "Waiting" }))];
-  const done = (a.resolved || []).slice(0, Math.max(0, (w.limit || 10) - open.length));
+  const limit = w.limit || 10;
+  // Mutes count against the limit; the rest are one line (the CLI lists them all: labmon alerts mutes).
+  const allMutes = a.mutes || [];
+  const shownMutes = allMutes.slice(0, limit);
+  const done = (a.resolved || []).slice(0, Math.max(0, limit - shownMutes.length - open.length));
   const row = (x, level, state, when) => {
     const target = alertTarget(x.key, data.nodes || []);
     const name = target.href ? `<a class="strong-link" href="${esc(target.href)}">${esc(x.text)}</a>` : esc(x.text);
     return `<li class="svc-row level-${level}"${target.history ? ` data-history="${esc(target.history)}" tabindex="0" title="History of ${esc(target.service)}"` : ""}>${dot(level)}<span class="svc-name">${name}<small>${esc(when)}</small></span>` +
       `<span class="svc-state">${esc(state)}</span></li>`;
   };
+  // Mutes first: what is kept quiet, until when, and a way to end it.
+  const mutes = shownMutes.map((m) =>
+    `<li class="svc-row level-idle">${dot("idle")}<span class="svc-name">Muted: ${esc(muteScope(m))}` +
+    `<small>until ${esc(dateTime(m.until))}${m.note ? ` · ${esc(m.note)}` : ""}${m.author ? ` · by ${esc(m.author)}` : ""}</small></span>` +
+    `<span class="svc-state"><button type="button" class="btn small" data-action="unmute" data-id="${esc(m.id)}">Unmute</button></span></li>`);
+  if (allMutes.length > shownMutes.length) {
+    mutes.push(`<li class="svc-row level-idle">${dot("idle")}<span class="svc-name">and ${allMutes.length - shownMutes.length} more mutes` +
+      `<small>labmon alerts mutes lists them all</small></span></li>`);
+  }
   const rows = [
-    ...open.map((x) => row(x, x.state === "Firing" ? ALERT_LEVEL[x.severity] || "warn" : "unknown", x.state, `since ${ago(x.since)}`)),
+    ...mutes,
+    ...open.map((x) => x.muted ? row(x, "idle", "Muted", `since ${ago(x.since)}`)
+      : row(x, x.state === "Firing" ? ALERT_LEVEL[x.severity] || "warn" : "unknown", x.state, `since ${ago(x.since)}`)),
     ...done.map((x) => row(x, "ok", "Resolved", `resolved ${ago(x.resolvedAt)}`)),
   ];
   const body = rows.length ? `<ul class="svc-rows">${rows.join("")}</ul>` : `<p class="muted-note">No alerts. Rules and notification targets are in the hub config.</p>`;

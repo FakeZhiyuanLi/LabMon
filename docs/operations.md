@@ -26,6 +26,15 @@ Alerts are on by default. After every poll the hub checks these rules:
 | `pool_degraded` | on | a ZFS pool or Linux RAID array is degraded or failed (for 1 minute; one alert per pool) |
 | `smart_failed` | on | a drive fails its SMART health check (needs `"storage": {"smart": true}` on the node) |
 
+A disk, memory or temperature alert that has fired clears only when the
+reading is clearly back: 2 points below the disk limit, 3 points below the
+memory limit and 3 °C below the temperature limit. So a disk that hovers at
+89 to 90% fires once, not every few minutes. Before it fires, the reading
+must be at or above the limit on every poll of the wait; one reading below
+the limit cancels the wait. The
+resolved message says what changed, for example "Disk on nas is back below
+90%" or "nas is reporting again".
+
 How throttling is detected: throttle events on Intel, the speed limit on
 macOS, and on CPUs without a counter (AMD) a CPU that is hot, busy and well
 below its top clock.
@@ -126,8 +135,9 @@ ntfy, Home Assistant or Apprise, is in
 [Notification targets](notifications.md).
 
 A rule set to `null` is off; `"enabled": false` turns alerts off. Rules
-apply to every node; there are no rules for one node. Restart the hub after
-changing the config, then check every target:
+apply to every node; only the offline alert can be changed for one node (see
+[A node that sleeps](#a-node-that-sleeps)). Restart the hub after changing
+the config, then check every target:
 
 ```sh
 labmon alerts test
@@ -138,14 +148,79 @@ labmon alerts test
 > password). Keep it at mode 0600. LabMon never logs targets or shows them in
 > the dashboard.
 
+### Send each alert where it belongs
+
+Every target gets every alert unless you give it these optional fields:
+
+| Field | Default | What it does |
+|---|---|---|
+| `min_severity` | `"info"` | Send only alerts at least this severe: `info`, `warn` or `problem`. |
+| `kinds` | all | Send only these kinds: `node` (anything about a node), `check` (health checks), `tls` (certificates), `tailnet` (Tailscale keys), `agent` (coding agents). |
+| `quiet_hours` | the global one | `{"from": "22:00", "to": "07:00"}` in the hub's local time, or `null` for none on this target. |
+| `agent_detail` | `true` | `false` leaves an agent's question out of the message, which then says only "Codex on gpu is waiting for you". |
+
+Problems are a node that is not reporting, a full disk, a failed service, a
+health check that is down, under-voltage and a changed SSH host key. A
+finished agent is `info`. Everything else is a warning.
+
+`quiet_hours` directly under `alerts` applies to every target that does not
+set its own. During quiet hours a target's messages are **held, not
+dropped**. When the quiet hours end, it gets what is still true, as one
+message if there are four or more: an alert that fired and cleared during
+the quiet hours is not sent at all, and one that fired before and cleared
+during them is sent as resolved. Held messages are kept in memory only, so
+a hub restart drops them. To be woken for real problems only, add a second
+target with `"min_severity": "problem"` and `"quiet_hours": null`:
+
+```json
+"alerts": {
+  "quiet_hours": {"from": "22:00", "to": "07:00"},
+  "notify": [
+    {"type": "ntfy", "url": "https://ntfy.sh/pick-a-long-random-topic", "agent_detail": false},
+    {"type": "telegram", "bot_token": "123456:ABC...", "chat_id": "123456789",
+     "min_severity": "problem", "kinds": ["node", "check"], "quiet_hours": null}
+  ]
+}
+```
+
+Agent alerts are on by default (`agent_waiting_minutes`), and their message
+includes what the agent asks, up to 200 characters, which can be a command
+line or a file path. Set `"agent_detail": false` on a target that other
+people can read, such as a public ntfy.sh topic.
+
+### A node that sleeps
+
+A laptop or desktop that sleeps at night would page you each time it goes
+away, and show red under **Needs attention** all night. Set `offline_alert`
+on its record in the registry (`~/.config/labmon/nodes.json`); the hub reads
+the change within one poll:
+
+```json
+{"id": "laptop", "hostname": "laptop", "role": "Work laptop", "offline_alert": false, "...": "..."}
+```
+
+- `true` (the default): the `node_offline_minutes` rule applies.
+- `false`: no alert when the node stops reporting.
+- A number of minutes, from 1 to 10080: alert only when the node has been
+  away this long, for example `720` for a desktop that should be back by
+  morning.
+
+While such a node is away and no alert has fired for it, the dashboard shows
+it grey as **Asleep, last seen …** and leaves it out of **Needs attention**.
+A changed SSH host key still alerts at once, and `"node_offline_minutes":
+null` still turns the offline alert off for every node. When the node
+reports again, its disks and services are judged as usual. If you remove
+the node and enroll it again, the new record has no `offline_alert`: add it
+again.
+
 ### Quiet a noisy alert
 
 By default each alert sends one message when it fires and one when it
 resolves, so a known problem does not keep paging you. With `repeat_hours`
 above 0, a firing alert is sent again at that interval. When four or more
 alerts happen at once (a switch fails, the hub's uplink comes back), they go
-out as one message that lists them, and webhooks get every event in its
-`events` field. An alert that fired and cleared before its message went out is
+out as one message that lists them, webhooks get every event in its
+`events` field, and the activity feed gets one line for them. An alert that fired and cleared before its message went out is
 not sent at all. If a target does not take a message (the network is often
 down just when an alert fires), it gets up to 4 more tries after the first,
 waiting 30 seconds, 1.5, 3 and 5 minutes after each failed try (10 minutes in
@@ -156,8 +231,34 @@ answer, 5xx and other statuses are. Every failure is logged, with the HTTP
 status when there was one. Waiting messages are kept in memory only, so a hub
 restart drops them. If the alert resolves before its message got through, that target gets only the resolve,
 which says the alert could not be sent. After the hub was asleep, paused or restarted, alerts wait
-their full hold time again before they fire. LabMon has no
-acknowledge, snooze or maintenance-window button. To stop an alert:
+their full hold time again before they fire.
+
+To keep alerts quiet for a while (maintenance, a move, a node you are
+fixing), **mute** them. On a node's page, choose **Mute alerts** for 1 hour,
+8 hours, 1 day or 7 days. On the hub:
+
+```sh
+labmon alerts mute --node nas --hours 4 --note "disk swap"
+labmon alerts mute --match "node:*:service:backup*" --hours 24
+labmon alerts mutes          # the mutes in effect, with their ids
+labmon alerts unmute ID      # end one early
+```
+
+`--node` covers every alert about that node (its key starts with
+`node:<id>:`). `--match` is a pattern for alert keys, with `*` and `?`;
+`labmon alerts list` shows the keys. With both, an alert must match both. A
+mute lasts at most 720 hours. Muted alerts still fire, resolve and show in
+the alert list (marked **Muted**) and in the activity feed; only their
+messages are held back. If an alert that fired while muted still holds when
+the mute ends, it is sent then; if it cleared meanwhile, nothing is sent.
+An alert that was sent before the mute and clears during it sends no
+resolve message either. `labmon alerts silence`, `silences` and
+`unsilence` are other names for these commands.
+The alert list shows the mutes in effect with an **Unmute** button, and the
+activity feed records who muted what. Muting needs the `write` role; without
+an access policy, only the hub machine can mute, as with Settings.
+
+To stop an alert for good:
 
 - change or turn off its rule on **Settings → Configuration** (it applies to
   every node);

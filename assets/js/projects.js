@@ -169,8 +169,9 @@ function linkedServices(p, nodes) {
     const name = rest.join("/");
     const node = nodes.find((n) => n.id === nodeId);
     const s = node && (node.services || []).find((x) => x.name === name);
-    const level = !node || !s ? "unknown" : node.status === "offline" ? "problem" : serviceLevel(s);
-    const state = !node ? "Node not found" : !s ? "Not in the node's service list" : node.status === "offline" ? "Node unreachable" : serviceText(s);
+    const level = !node || !s ? "unknown" : node.asleep ? "idle" : node.status === "offline" ? "problem" : serviceLevel(s);
+    const state = !node ? "Node not found" : !s ? "Not in the node's service list" : node.asleep ? "Node asleep"
+      : node.status === "offline" ? "Node unreachable" : serviceText(s);
     return `<li class="svc-row level-${level}"${s ? historyAttrs("service", nodeId, name) : ""}>${dot(level)}<span class="svc-name">${esc(name)}<small>${esc(node?.name || nodeId)}</small></span><span class="svc-state">${esc(state)}</span></li>`;
   });
   return `<h3 class="sub-head">Depends on</h3><ul class="svc-rows linked-services">${rows.join("")}</ul>`;

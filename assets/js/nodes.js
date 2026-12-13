@@ -1,7 +1,7 @@
 // Nodes: pick a machine, see how it's doing and what runs on it.
 
 import { esc, pct, bytes, rate, ago, uptime, num, isNum, dateTime, temp } from "./format.js";
-import { nodeLevel, NODE_TEXT, serviceLevel, serviceText, nodeIssues, serviceCounts, temperatureLevel, nodeDisks, fullDisks, poolLevel, smartLevel, POOL_TEXT } from "./health.js";
+import { nodeLevel, NODE_TEXT, serviceLevel, serviceText, nodeIssues, serviceCounts, temperatureLevel, nodeDisks, fullDisks, poolLevel, smartLevel, POOL_TEXT, asleepText } from "./health.js";
 import { prefs, NODE_COLUMNS } from "./prefs.js";
 import { renderProcesses } from "./processes.js";
 import { metricAttrs } from "./metric.js";
@@ -20,7 +20,7 @@ function rail(nodes, selected) {
       .map((n) => {
         const level = nodeLevel(n);
         const m = n.metrics || {};
-        const sub = n.status === "online" ? `CPU ${pct(m.cpuPercent)} · Mem ${pct(m.memoryPercent)}` : NODE_TEXT[level];
+        const sub = n.status === "online" ? `CPU ${pct(m.cpuPercent)} · Mem ${pct(m.memoryPercent)}` : n.asleep ? asleepText(n) : NODE_TEXT[level];
         return (
           `<a class="rail-item${n.id === selected ? " is-active" : ""}" href="#nodes/${encodeURIComponent(n.id)}"` +
           `${n.id === selected ? ' aria-current="page"' : ""}>${dot(level)}<span><strong>${esc(n.name || n.id)}</strong><small>${esc(sub)}</small></span></a>`
@@ -415,6 +415,36 @@ export function nodeTable(nodes, { columns = prefs().nodeColumns, sort = prefs()
   );
 }
 
+const MUTE_HOURS = [[1, "1 h"], [8, "8 h"], [24, "1 day"], [168, "7 days"]];
+
+// This node's own mutes (labmon alerts mute --node, or the buttons below), or the buttons to add one.
+function muteControl(node, mutes) {
+  if (mutes.length) return "";
+  return (
+    `<div class="mute-control" title="Keep this node's alert messages back for a while; its alerts still show here">` +
+    `<span class="muted">Mute alerts</span>${MUTE_HOURS.map(([hours, text]) =>
+      `<button type="button" class="btn small" data-action="mute-node" data-id="${esc(node.id)}" data-hours="${hours}">${text}</button>`).join("")}</div>`
+  );
+}
+
+const muteNotes = (mutes) =>
+  mutes
+    .map((m) => `<div class="callout callout-idle">${dot("idle")}<span>Alerts on this node are muted until ${esc(dateTime(m.until))}` +
+      `${m.note ? ` (${esc(m.note)})` : ""}: they still show here, but no message is sent.</span>` +
+      `<button type="button" class="btn small" data-action="unmute" data-id="${esc(m.id)}">Unmute</button></div>`)
+    .join("");
+
+function downText(node) {
+  if (node.error === "host_key_changed") return "This node's SSH host key changed, so LabMon will not connect. If you changed the key yourself, update ssh_host_key in the registry; otherwise treat it as an attack.";
+  if (node.error === "password_refused") return "This node's collector refused LabMon's password. Its password file on the hub and the node's labmon.pwd no longer match: on the hub, run node_enroll.py update-bundle with --rekey, then prepare_node.py update on the node.";
+  if (node.error === "reader_missing") return "LabMon's reader on this node, or the python3 that runs it, is missing (rebooted?), so it stopped reporting. If python3 comes from a plugin that installs it at boot (Unraid), wait until it is back. Otherwise, on the hub, run ssh-add again for this node: it reinstalls the readers in the folder the node was added with.";
+  if (node.asleep) {
+    return "This node is asleep or switched off. Its registry entry says it may sleep (offline_alert), so this is not a problem" +
+      (isNum(node.offlineAlert) ? `; an alert fires if it stays away ${node.offlineAlert} minutes.` : ".");
+  }
+  return node.status === "offline" ? "This node is unreachable." : "This node stopped reporting; values below may be old.";
+}
+
 export function renderNodes(data, { nodeId, range, points, processes }) {
   const nodes = data.nodes || [];
   if (!nodes.length) return empty("No nodes registered", NO_NODES_HINT);
@@ -422,15 +452,17 @@ export function renderNodes(data, { nodeId, range, points, processes }) {
   const node = nodes.find((n) => n.id === nodeId) || nodes[0];
   const level = nodeLevel(node);
   const issues = node.status === "online" ? nodeIssues(node) : [];
+  const mutes = (data.alerts?.mutes || []).filter((m) => m.node === node.id && !m.match);
   const banner = node.status !== "online"
-    ? `<div class="callout callout-${level}">${dot(level)}${esc(node.error === "host_key_changed" ? "This node's SSH host key changed, so LabMon will not connect. If you changed the key yourself, update ssh_host_key in the registry; otherwise treat it as an attack." : node.error === "password_refused" ? "This node's collector refused LabMon's password. Its password file on the hub and the node's labmon.pwd no longer match: on the hub, run node_enroll.py update-bundle with --rekey, then prepare_node.py update on the node." : node.error === "reader_missing" ? "LabMon's reader on this node, or the python3 that runs it, is missing (rebooted?), so it stopped reporting. If python3 comes from a plugin that installs it at boot (Unraid), wait until it is back. Otherwise, on the hub, run ssh-add again for this node: it reinstalls the readers in the folder the node was added with." : node.status === "offline" ? "This node is unreachable." : "This node stopped reporting; values below may be old.")} Last data ${esc(ago(node.lastSuccess))}.</div>`
+    ? `<div class="callout callout-${level}">${dot(level)}${esc(downText(node))} Last data ${esc(ago(node.lastSuccess))}.</div>`
     : issues.length
       ? `<div class="callout callout-${level}">${dot(level)}<span class="callout-links">${issues.map((i) => issueLink(i, node, i.text, true)).join(" · ")}</span></div>`
       : "";
   return (
     `<div class="nodes-layout">${rail(nodes, node.id)}<div class="node-detail">` +
     `<header class="page-head"><div><h1>${esc(node.name || node.id)} ${pill(level, NODE_TEXT[level])}</h1>` +
-    `<p class="lede">${node.transport === "ssh" ? '<span class="tag" title="Read over SSH, not Tailscale">SSH</span>' : ""}${esc(node.role || "")}</p><p class="meta">${metaLine(node)}</p></div></header>` +
+    `<p class="lede">${node.transport === "ssh" ? '<span class="tag" title="Read over SSH, not Tailscale">SSH</span>' : ""}${esc(node.role || "")}</p><p class="meta">${metaLine(node)}</p></div>${muteControl(node, mutes)}</header>` +
+    muteNotes(mutes) +
     banner +
     metrics(node, points, range) +
     sideBySide(services(node), environments(node) + storagePanel(node) + gpuPanel(node) + sessionsPanel(node) + projectsHere(node, data.projects || [])) +

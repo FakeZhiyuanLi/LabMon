@@ -305,6 +305,10 @@ kbd { display: inline-block; min-width: 20px; padding: 0 5px; border: 1px solid 
 .callout-warn { border-color: color-mix(in srgb, var(--warn) 35%, var(--line)); border-left-color: var(--warn); background: color-mix(in srgb, var(--warn) 5%, var(--surface)); }
 .callout-info { border-color: color-mix(in srgb, var(--info) 30%, var(--line)); border-left-color: var(--info); display: block; }
 .callout-ok { border-color: color-mix(in srgb, var(--ok) 35%, var(--line)); border-left-color: var(--ok); display: block; }
+.callout-idle { border-left-color: var(--idle); }
+.callout-idle .btn { margin-left: auto; }
+.mute-control { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.is-readonly .mute-control, .is-readonly [data-action="unmute"] { display: none; }
 .preview-banner code { font: 12px var(--mono); }
 
 /* ---- home ------------------------------------------------------------------- */

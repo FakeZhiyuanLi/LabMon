@@ -110,10 +110,14 @@ Yes. Give each Tailscale login a role: `read`, `propose` or `write`. See
 
 ### How do I stop an alert that keeps firing?
 
-LabMon has no snooze button. Change or turn off the rule, or remove the
-service, check or node it is about. When many alerts happen at once (a switch
-fails), they arrive as one message that lists them. See
-[Quiet a noisy alert](/operations/running/#quiet-a-noisy-alert).
+Mute it for a while: on the node's page choose **Mute alerts**, or run
+`labmon alerts mute --node nas --hours 4` on the hub. For a laptop that
+sleeps at night, set `"offline_alert": false` on its registry record. To stop
+an alert for good, change or turn off the rule, or remove the service, check
+or node it is about. When many alerts happen at once (a switch fails), they
+arrive as one message that lists them. See
+[Quiet a noisy alert](/operations/running/#quiet-a-noisy-alert) and
+[A node that sleeps](/operations/running/#a-node-that-sleeps).
 
 ### How long is my data kept?
 

@@ -116,7 +116,8 @@ CATALOG = {
                                                         "HTTP status that means up (default: any 2xx or 3xx; http(s) only); "
                                                         "verify: false accepts any certificate and fingerprint accepts only "
                                                         "the one with that SHA-256 (https and tls only)", required=True)}},
-    "alert-list": {"description": "Alerts that are firing or waiting to fire, then recently resolved ones",
+    "alert-list": {"description": "Alert mutes in effect, alerts that are firing or waiting to fire (muted ones marked), "
+                                  "then recently resolved ones",
                    "options": {"limit": LIMIT}},
     "tailnet-devices": {"description": "Devices on the tailnet with online state, last seen and Tailscale key expiry",
                         "options": {"limit": LIMIT}},
