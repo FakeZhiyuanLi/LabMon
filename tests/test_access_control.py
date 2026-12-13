@@ -268,6 +268,20 @@ class AccessHTTPTests(unittest.TestCase):
         self.caller = Identity(ALICE)
         self.assertEqual(self.request("POST", "/api/projects", {"name": "Nope"})[0], 403)
 
+    def test_alert_mutes_take_the_same_token_and_role_checks(self):
+        # Integration seam: the alerts group's /api/alerts/mutes goes through the central auth hook.
+        self.start({ALICE: "write"})
+        writer, proposer = add_token(self.tokens, "ci", "write"), add_token(self.tokens, "bot", "propose")
+        self.caller = Identity("")
+        self.assertEqual(self.request("POST", "/api/alerts/mutes", {"node": "alpha", "hours": 1}, self.origin)[0], 403)
+        status, body, _ = self.request("POST", "/api/alerts/mutes", {"node": "alpha", "hours": 1}, self.bearer(proposer))
+        self.assertEqual((status, body["error"]["message"]), (403, "token:bot may not change this LabMon (role: propose)."))
+        self.assertEqual(self.request("POST", "/api/alerts/mutes", {"node": "alpha", "hours": 1}, self.bearer("lmt_wrong"))[0], 401)
+        status, made, _ = self.request("POST", "/api/alerts/mutes", {"node": "alpha", "hours": 1}, self.bearer(writer))
+        self.assertEqual((status, made["mute"]["author"]), (201, "token:ci"))
+        self.assertEqual(self.request("DELETE", f"/api/alerts/mutes/{made['mute']['id']}", None, self.bearer(proposer))[0], 403)
+        self.assertEqual(self.request("DELETE", f"/api/alerts/mutes/{made['mute']['id']}", None, self.bearer(writer))[0], 200)
+
     def test_tokens_mean_nothing_without_a_policy_and_cannot_be_made_there(self):
         self.start({})
         self.assertEqual(self.rpc("ping", headers=self.bearer("lmt_x"))[0], 403)  # remote MCP stays off

@@ -56,6 +56,20 @@ class HooksInstallTests(unittest.TestCase):
         self.assertIn("nothing to change", out)
         self.assertEqual(list(self.claude.parent.glob("*labmon-backup*")), [], "nothing changed, so nothing was backed up")
 
+    def test_a_token_set_before_the_command_is_kept_and_given_to_new_entries(self):
+        # Integration seam: the access group's LABMON_TOKEN, in the form its docs show, with labmon hooks install.
+        token = "LABMON_TOKEN=$(cat ~/.config/labmon/token)"
+        old = f"{token} /usr/bin/python3 /old/labmon_agent_state.py --tool codex --url http://old:8187/mcp"
+        self.codex.parent.mkdir()
+        self.codex.write_text(json.dumps({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": old}]}]}}))
+        self.assertEqual(self.run_cli("--codex", "--url", URL, "--no-context")[0], 0)
+        state = f"{self.scripts / 'labmon_agent_state.py'} --tool codex --url {URL}"
+        self.assertEqual(self.commands(self.codex, "Stop"), [f"{token} /usr/bin/python3 {state}"])
+        self.assertEqual(self.commands(self.codex, "PostToolUse"), [f"{token} /usr/bin/python3 {state}"], "a new entry sends the token too")
+        self.assertEqual(self.run_cli("--codex", "--url", URL, "--no-context", "--python", "python3.12")[0], 0)
+        self.assertEqual(self.commands(self.codex, "Stop"), [f"{token} python3.12 {state}"])
+        self.assertEqual(self.commands(self.codex, "PostToolUse"), [f"{token} python3.12 {state}"])
+
     def test_other_hooks_stay_and_an_older_labmon_entry_is_updated_where_it_is(self):
         old = "LABMON_HOST_NAMES=laptop /usr/bin/python3 /old/labmon_agent_state.py --tool codex --url http://old:8187/mcp"
         original = {"model": "o5", "hooks": {

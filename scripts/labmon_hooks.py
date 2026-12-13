@@ -35,7 +35,10 @@ STATE_EVENTS = {
 }
 CONTEXT_EVENT = {"claude": ("SessionStart", "^(startup|resume|clear|compact)$"), "codex": ("SessionStart", None)}
 NAMES = {"claude": "Claude Code", "codex": "Codex"}
-ENV_PREFIX = re.compile(r"^((?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)+)")
+# VAR=value before the command; a value may be $(...) or quoted, as in LABMON_TOKEN=$(cat ~/.config/labmon/token).
+ENV_VALUE = r"""(?:\$\([^()]*\)|"[^"]*"|'[^']*'|\S*)"""
+ENV_PREFIX = re.compile(rf"^((?:[A-Za-z_][A-Za-z0-9_]*={ENV_VALUE}\s+)+)")
+TOKEN_ASSIGNMENT = re.compile(rf"(?:^|\s)(LABMON_TOKEN={ENV_VALUE})\s")
 
 
 class HooksError(Exception):
@@ -97,11 +100,21 @@ def merge(settings, wanted, keep_python=True):
     A LabMon hook is one whose command names the script. The first one on an event is updated where it
     stands (keeping any VAR=value set before it and, with ``keep_python``, the interpreter it uses);
     others on that event for the same script are removed; if there is none, a new entry is added at the
-    end (with ``keep_python``, started like the LabMon entries already there). Nothing else is touched."""
+    end (with ``keep_python``, started like the LabMon entries already there, and with their LABMON_TOKEN in any
+    case). Nothing else is touched."""
     hooks = settings.setdefault("hooks", {})
     if not isinstance(hooks, dict):
         raise HooksError('"hooks" in the settings is not an object; nothing was changed')
     changes = []
+    # A new entry sends the access token (LABMON_TOKEN=..., see labmon token add) the way the LabMon entries already
+    # there do, or the hub would refuse it.
+    names = {w[2] for w in wanted}
+    prefixes = [(ENV_PREFIX.match(h["command"]) or [""])[0]
+                for groups in hooks.values() if isinstance(groups, list)
+                for group in groups if isinstance(group, dict) and isinstance(group.get("hooks"), list)
+                for h in group["hooks"] if isinstance(h, dict) and isinstance(h.get("command"), str)
+                and any(name in h["command"] for name in names)]
+    token = next((m.group(1) + " " for m in map(TOKEN_ASSIGNMENT.search, prefixes) if m), "")
     if keep_python:  # a new entry starts Python the way the LabMon entries already there do
         scripts = {w[2] for w in wanted}
         found = [interpreter(h["command"][len((ENV_PREFIX.match(h["command"]) or [""])[0]):], name)
@@ -136,7 +149,7 @@ def merge(settings, wanted, keep_python=True):
         hooks[event] = [g for g in groups if not any(g is e for e in emptied)]
         if not found:
             group = {"matcher": matcher} if matcher else {}
-            group["hooks"] = [{"type": "command", "command": f"{python} {rest}", "timeout": TIMEOUT}]
+            group["hooks"] = [{"type": "command", "command": f"{token}{python} {rest}", "timeout": TIMEOUT}]
             hooks[event].append(group)
             changes.append(f"{event}: added {script}")
     return changes

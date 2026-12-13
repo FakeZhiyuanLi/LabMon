@@ -58,6 +58,13 @@ Options:
 
 `$LABMON_MCP_URL` can replace `--url`.
 
+A machine that Tailscale cannot identify (a tagged server, or any machine
+when the hub has no Tailscale) needs an access token: make one on the hub
+with `labmon token add NAME --role write`, and set `LABMON_TOKEN` in the
+agent's environment or before each hook command, for example
+`LABMON_TOKEN=$(cat ~/.config/labmon/token) python3 ...`. Running the command
+again keeps that prefix, and new entries get the same `LABMON_TOKEN`.
+
 Then:
 
 - **Claude Code** reads hooks when a session starts. Start a new session, or
@@ -152,8 +159,9 @@ process; if the hub is asleep or restarting, it marks the report unsent and:
   (normally tool calls are sent at most every 15 seconds).
 
 Only a hub that cannot be reached, a timeout or a busy hub (HTTP 408, 429
-or 5xx) is tried again. A refusal that will not change, such as 403 (the
-machine's login does not have the role) or 404 (a wrong `--url`), is not:
+or 5xx) is tried again. A refusal that will not change, such as 401 (a
+wrong or revoked `LABMON_TOKEN`), 403 (the machine's login does not have the
+role) or 404 (a wrong `--url`), is not:
 try the hook by hand with `--foreground` to see the error.
 
 Each report carries the time of the event and its number in the session, so
