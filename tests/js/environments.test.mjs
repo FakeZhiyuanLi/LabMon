@@ -19,6 +19,12 @@ test("invalid environments settings on the node are said, not shown as an empty 
   assert.match(kept, />web</);
 });
 
+test("a running container with a failing health check still counts as running", () => {
+  const html = page({ ...base, environments: [{ name: "db", kind: "Docker", state: "running (unhealthy)" }, { name: "old", kind: "Docker", state: "exited" }] });
+  assert.match(html, /1 of 2 running/);
+  assert.match(html, /running \(unhealthy\)/);
+});
+
 test("Proxmox and libvirt guests show with their kind", () => {
   const html = page({ ...base, environments: [{ name: "media", kind: "Proxmox LXC", state: "running", memoryBytes: 2 ** 30, memoryLimit: "2GiB" },
                                               { name: "win11", kind: "libvirt VM", state: "shut off" }] });

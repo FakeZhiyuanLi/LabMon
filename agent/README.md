@@ -143,13 +143,18 @@ A container that exits shows as:
 With `"*"`, an old container left behind after a test run (`docker run`
 without `--rm`) that exited with an error shows as failed too. Remove it
 (`docker rm NAME`), or list the containers you care about by name or by
-Compose project instead.
+Compose project instead. `--suggest` (and setup) names such containers when
+it adds `"*"`. Where `docker` is Podman (`podman-docker`), it does not add
+`"*"`: the environments list shows those containers (source `podman`).
 
 **Backups.** A `timer` entry watches a job that a systemd timer starts (a
 backup, for example). It reads the timer's last run and how the job ended:
 
 - **failed** when the last run failed, or when the last run is older than
   `max_hours` (optional), or the timer never ran and is older than that;
+- **failed** ("stale: running for Nh") when a run has gone on for longer
+  than `max_hours`, for example a backup that hangs on a lock or a stalled
+  network;
 - **not running** when the timer is stopped, or waits for its first run;
 - **running** otherwise, with when it last ran.
 
@@ -158,7 +163,11 @@ finishes (or a folder it writes into): it is failed once the file is older
 than `max_hours` (required) or missing. Use it for backups that no timer
 on this node runs, such as a NAS task or a cron job:
 `restic backup ... && touch /mnt/backup/last-success`. The collector's user
-must be able to read the file.
+must be able to read the file. The path must be absolute and use only
+letters, digits, `.`, `_`, `-` and `/` (no spaces), up to 256 characters;
+without a `label`, a path longer than 120 characters is shown by its last
+part. The check gives up after 5 seconds ("timed out"), so a backup disk on
+a network mount that stops answering does not stop the node's report.
 
 ## What uses the machine (processes)
 
@@ -246,12 +255,16 @@ see why.
 (`"container": "*"`, above), which also reports their health and restarts
 and alerts when one fails, so it does not add `docker` here. Add `docker` to
 `sources` only if you want Docker containers in this list too (for example
-with a `prefix`, or with `links`); they then appear in both lists.
+with a `prefix`, or with `links`); they then appear in both lists. A running
+container whose health check fails shows here as "running (unhealthy)" and
+still counts as running.
 
 **Proxmox VE.** `proxmox` lists this node's VMs and LXC containers (not
 templates, and not the guests of other cluster nodes). `pvesh` only runs as
 root, so it works on an SSH node whose `--target` is root, and setup adds it
-only when it runs as root.
+only when it runs as root. Guests are matched to this node by its short host
+name; if the Proxmox node name differs, the list is empty and the reader
+says why on stderr.
 
 **libvirt.** `libvirt` lists the system VMs (`qemu:///system`) through
 libvirt's read-only socket, which any user can read on most systems.

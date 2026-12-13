@@ -1,5 +1,6 @@
 """Containers stopped on purpose, all-container and Compose entries, hypervisor guests, backup freshness."""
 import datetime as dt
+import io
 import json
 import os
 import subprocess
@@ -15,6 +16,7 @@ import prepare_node
 import read_environments
 import read_node
 import read_services
+from lifecycle import is_running
 from node_inventory import failed_sources
 from read_services import ServicesConfigError, docker_state, file_state, parse_config, timer_state
 from tracker_backend import ClusterCollector, TrackerStore, build_node_config, iso, sanitize_glances
@@ -97,6 +99,20 @@ class AllContainersTests(unittest.TestCase):
         self.assertEqual(rows, [("NAS apps", "unavailable", "no docker")])
         self.assertEqual(self.collect([{"type": "docker", "container": "*"}], DockerRunner({})), [])  # no containers yet
 
+    def test_suggest_notes_old_failed_containers_and_skips_podman_docker(self):
+        def runner(version, listing):
+            def run(argv, **kwargs):
+                return subprocess.CompletedProcess(argv, 0, version if "--version" in argv else listing if "ps" in argv else "", "")
+            return run
+        listing = "web|running|Up 2 hours\ntest-run|exited|Exited (1) 3 months ago\ndone|exited|Exited (0) 1 day ago\n"
+        with patch.object(read_services, "find_command", side_effect=lambda name: name if name == "docker" else None), \
+             patch("sys.stderr", new_callable=io.StringIO) as err:
+            found = read_services.suggest(runner("Docker version 27.1.1, build 6312585", listing))["services"]
+            self.assertEqual(found, [{"type": "docker", "container": "*", "label": "Docker"}])
+            self.assertIn("1 stopped container(s) exited with an error and may show as failed: test-run.", err.getvalue())
+            self.assertEqual(read_services.suggest(runner("podman version 5.2.2", listing))["services"], [])
+            self.assertIn("docker is Podman here", err.getvalue())
+
     def test_group_entries_are_validated(self):
         for bad in ({"type": "docker", "compose_project": "a b"}, {"type": "docker", "compose_project": "x", "container": "web"},
                     {"type": "docker", "container": "*", "scope": "user"}, {"type": "docker", "compose_project": 3}):
@@ -125,7 +141,16 @@ class BackupFreshnessTests(unittest.TestCase):
         self.assertEqual(timer_state(timer, ok, 4, NOW), ("failed", "stale: last run 5h ago"))
         self.assertEqual(timer_state(timer, {**ok, "Result": "exit-code", "ExecMainStatus": "3"}, 26, NOW),
                          ("failed", "last run failed (exit-code, status 3)"))
-        self.assertEqual(timer_state(timer, {**ok, "ActiveState": "activating"}, 4, NOW), ("active", "running now"))
+        self.assertEqual(timer_state(timer, {**ok, "ActiveState": "activating"}, 26, NOW), ("active", "running now"))
+        # A run that hangs goes stale too, counted from when it started.
+        hung = {"ActiveState": "activating", "SubState": "start", "ExecMainStartTimestamp": stamp(30 * 3600)}
+        self.assertEqual(timer_state(timer, hung, 26, NOW), ("failed", "stale: running for 30h"))
+        self.assertEqual(timer_state(timer, {**hung, "ExecMainStartTimestamp": ""}, 4, NOW), ("failed", "stale: running for 5h"))
+        self.assertEqual(timer_state(timer, hung, None, NOW), ("active", "running now"))
+        # A oneshot with RemainAfterExit stays active after its run: judged by when that run started.
+        kept = {"ActiveState": "active", "SubState": "exited", "Result": "success", "ExecMainStartTimestamp": stamp(3 * 86400)}
+        self.assertEqual(timer_state(timer, kept, 26, NOW), ("failed", "stale: last run 3d ago"))
+        self.assertEqual(timer_state(timer, {**kept, "ExecMainStartTimestamp": stamp(3600)}, 26, NOW), ("active", "last run 1h ago"))
         self.assertEqual(timer_state({**timer, "ActiveState": "inactive"}, ok, 26, NOW), ("inactive", "timer stopped, last run 5h ago"))
         self.assertEqual(timer_state({**timer, "ActiveState": "inactive", "LastTriggerUSec": stamp(3 * 86400)}, ok, 26, NOW),
                          ("failed", "stale: last run 3d ago"))
@@ -162,11 +187,27 @@ class BackupFreshnessTests(unittest.TestCase):
             rows = read_services.collect(parse_config({"services": [{"type": "file", "path": str(marker), "max_hours": 1.5, "label": "Offsite"}]}), now=NOW)
         self.assertEqual(rows, [("Offsite", "failed", "stale: updated 3h ago")])
 
+    def test_a_file_on_a_hung_mount_times_out(self):
+        calls = []
+
+        def hung(argv, **kwargs):  # stat() on a stale NFS or SMB mount never returns
+            calls.append(kwargs.get("timeout"))
+            raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+        self.assertEqual(file_state("/mnt/backup/last-success", 26, NOW, hung), ("unavailable", "timed out"))
+        self.assertEqual(calls, [read_services.COMMAND_TIMEOUT])
+        rows = read_services.collect(parse_config({"services": [{"type": "file", "path": "/mnt/nas/x", "max_hours": 1}]}), hung, now=NOW)
+        self.assertEqual(rows, [("/mnt/nas/x", "unavailable", "timed out")])
+
+    def test_a_long_path_gets_a_short_default_label(self):
+        path = "/mnt/" + "a" * 120 + "/last-success"
+        entry = parse_config({"services": [{"type": "file", "path": path, "max_hours": 1}]})["services"][0]
+        self.assertEqual((entry["name"], entry["label"]), (path, "last-success"))
+
     def test_backup_entries_are_validated(self):
         for bad in ({"type": "file", "path": "/srv/x"}, {"type": "file", "path": "relative", "max_hours": 1},
                     {"type": "file", "path": "/srv/../etc", "max_hours": 1}, {"type": "file", "path": "/x", "max_hours": 0},
                     {"type": "file", "path": "/x", "max_hours": True}, {"type": "timer", "unit": "x", "max_hours": "26"},
-                    {"type": "file", "path": "/x", "max_hours": 1, "scope": "user"}):
+                    {"type": "file", "path": "/x", "max_hours": 1, "scope": "user"}, {"type": "file", "path": "/mnt/my backup", "max_hours": 1}):
             with self.subTest(bad=bad), self.assertRaises(ServicesConfigError):
                 parse_config({"services": [bad]})
         parsed = parse_config({"services": [{"type": "timer", "unit": "backup.timer"}]})["services"][0]
@@ -229,7 +270,21 @@ class HypervisorTests(unittest.TestCase):
     def test_docker_health_shows_in_the_environments_list_too(self):
         lines = json.dumps({"Names": "db", "State": "running", "Status": "Up 3 hours (unhealthy)"}) + "\n"
         with patch.object(read_environments, "find_command", side_effect=lambda name: name):
-            self.assertEqual(read_environments.docker_environments("docker", FakeRunner({"docker": lines})), [("db", "unhealthy", None, "", "Docker")])
+            rows = read_environments.docker_environments("docker", FakeRunner({"docker": lines}))
+        self.assertEqual(rows, [("db", "running (unhealthy)", None, "", "Docker")])
+        # Still running: the capacity line and the hub's uptime records count it.
+        config = read_environments.parse_config({"environments": {"sources": ["docker"], "capacity": 2}})
+        text = read_environments.render(config, rows + [("web", "running", None, "", "Docker"), ("old", "exited", None, "", "Docker")])
+        self.assertIn("capacity|2|2", text.splitlines())
+        self.assertTrue(is_running("environment", "running (unhealthy)"))
+
+    def test_proxmox_says_when_no_guest_is_on_this_node(self):
+        guests = [{"id": "qemu/100", "type": "qemu", "name": "ha", "node": "pve1", "status": "running"}]
+        with patch.object(read_environments, "find_command", side_effect=lambda name: name), \
+             patch.object(read_environments.platform, "node", return_value="proxmox-host"), \
+             patch("sys.stderr", new_callable=io.StringIO) as err:
+            self.assertEqual(read_environments.proxmox_environments("pvesh", FakeRunner({"pvesh": json.dumps(guests)})), [])
+        self.assertIn("none on node 'proxmox-host'", err.getvalue())
 
     def test_suggest_finds_runtimes_it_can_read(self):
         present = {"incus", "podman", "pvesh", "virsh", "docker"}

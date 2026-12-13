@@ -149,8 +149,9 @@ def docker_environments(command, runner):
         if isinstance(name, str):
             state = str(item.get("State", "unknown")).lower()
             # The Status column carries the health check ("Up 2 hours (unhealthy)"), as the Services list does.
+            # It stays a "running" state: capacity, uptime and the running counts all count it as running.
             if state == "running" and "(unhealthy)" in str(item.get("Status", "")):
-                state = "unhealthy"
+                state = "running (unhealthy)"
             found.append((name.split(",")[0], state, None, "", "Docker"))
     return found
 
@@ -168,9 +169,12 @@ def proxmox_environments(command, runner):
     if rows is None:
         return None
     here = platform.node().split(".")[0]  # in a cluster the list has every node's guests
-    found = []
+    found, elsewhere = [], 0
     for item in rows if isinstance(rows, list) else []:
-        if not isinstance(item, dict) or item.get("template") or item.get("node") not in (None, here):
+        if not isinstance(item, dict) or item.get("template"):
+            continue
+        if item.get("node") not in (None, here):
+            elsewhere += 1
             continue
         name = item.get("name") or item.get("id")
         if not isinstance(name, str) or not name:
@@ -178,6 +182,9 @@ def proxmox_environments(command, runner):
         state = str(item.get("status", "unknown")).lower()
         memory = item.get("mem") if state == "running" and type(item.get("mem")) is int else None
         found.append((name, state, memory, _size(item.get("maxmem")), "Proxmox LXC" if item.get("type") == "lxc" else "Proxmox VM"))
+    if elsewhere and not found:
+        print(f"read_environments: pvesh lists {elsewhere} guests, none on node {here!r} (this host's short name); "
+              "if this is that node, its Proxmox node name differs from the host name", file=sys.stderr)
     return found
 
 
@@ -250,6 +257,11 @@ def collect(config, runner=None):
     return gather(config, runner)[0]
 
 
+def is_running(state):
+    """"running", or a running container with a note ("running (unhealthy)")."""
+    return str(state).startswith("running")
+
+
 def render_config_error(now=None):
     """What the hub reads when the environments block is invalid: "failed|config" and no list."""
     stamp = (now or dt.datetime.now(dt.timezone.utc)).isoformat(timespec="seconds")
@@ -263,7 +275,7 @@ def render(config, rows, now=None, failed=()):
         return "" if value is None else str(value).replace("|", "/").replace("\n", " ")[:200]
     lines = [f"checked_at|{stamp}"] + [f"failed|{source}" for source in failed]
     if config["capacity"]:
-        lines.append(f"capacity|{sum(state == 'running' for _, state, *_ in rows)}|{config['capacity']}")
+        lines.append(f"capacity|{sum(is_running(state) for _, state, *_ in rows)}|{config['capacity']}")
     for name, state, memory, limit, kind in rows:
         link = config["links"].get(name, "")
         shown = name[len(config["prefix"]):] if config.get("strip_prefix") and config["prefix"] else name

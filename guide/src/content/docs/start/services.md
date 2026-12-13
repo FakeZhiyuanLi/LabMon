@@ -63,10 +63,12 @@ that it still runs:
 
 - `timer` reads a systemd timer's last run and how the job ended. It fails
   when the last run failed, or (with `max_hours`) when the last run is
-  older than that.
+  older than that, or a run that hangs has gone on for longer than that.
 - `file` checks the age of a file the backup writes or touches when it
   succeeds, for jobs that no systemd timer on the node runs (a cron job, a
-  NAS task): `restic backup ... && touch /mnt/backup/last-success`.
+  NAS task): `restic backup ... && touch /mnt/backup/last-success`. The
+  path is absolute, without spaces. A network mount that stops answering
+  shows as "timed out".
 
 ```json
 {"type": "timer", "unit": "restic-backup.timer", "max_hours": 26, "label": "Backup"},

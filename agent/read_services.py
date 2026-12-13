@@ -80,9 +80,21 @@ def suggest(runner=subprocess.run):
                 entries.append(entry)
     # One entry for all containers, stopped ones included, so containers added later are watched too.
     docker = find_command("docker")
-    result = run([docker, "ps", "--all", "--format", "{{.Names}}"], runner) if docker else None
-    if any(NAME_RE.fullmatch(name) for name in (result.stdout if result and result.returncode == 0 else "").split()):
+    version = run([docker, "--version"], runner) if docker else None
+    if version and "podman" in (version.stdout or "").lower():
+        # podman-docker: "docker" is Podman, whose containers the environments list shows (source "podman").
+        print("read_services: docker is Podman here; its containers are not added (add a docker entry to watch them)", file=sys.stderr)
+        docker = None
+    result = run([docker, "ps", "--all", "--format", "{{.Names}}|{{.State}}|{{.Status}}"], runner) if docker else None
+    found = [line.split("|") for line in (result.stdout if result and result.returncode == 0 else "").splitlines()]
+    found = [row for row in found if NAME_RE.fullmatch(row[0].strip())]
+    if found:
         entries.append({"type": "docker", "container": "*", "label": "Docker"})
+        exited = [row[0].strip() for row in found if len(row) > 2 and row[1] == "exited" and not row[2].startswith("Exited (0)")]
+        if exited:
+            shown = ", ".join(exited[:5]) + (", ..." if len(exited) > 5 else "")
+            print(f"read_services: {len(exited)} stopped container(s) exited with an error and may show as failed: {shown}. "
+                  "Remove the ones you no longer need (docker rm NAME), or list containers by name instead of \"*\".", file=sys.stderr)
     pm2 = find_command("pm2")
     result = run([pm2, "jlist"], runner) if pm2 else None
     try:
@@ -187,6 +199,8 @@ def _entry(entry, index):
     scope = entry.get("scope", "system")
     if scope not in {"system", "user"} or (scope == "user" and entry["type"] not in SCOPED):
         raise ServicesConfigError(f"services[{index}].scope must be system or user (systemd, timer and launchd only)")
+    if key == "path" and "label" not in entry and len(name) > 120:  # labels are at most 120 characters
+        entry = {**entry, "label": os.path.basename(name.rstrip("/"))[:120]}
     parsed = {"type": entry["type"], "name": name, "label": _label(entry, key), "scope": scope}
     if entry["type"] in {"timer", "file"}:
         parsed["max_hours"] = _max_hours(entry, index, required=entry["type"] == "file")
@@ -495,9 +509,15 @@ def timer_state(timer, service, max_hours, now):
         return "unavailable", "systemctl unreachable"
     if timer.get("LoadState") == "not-found":
         return "not-found", "no such timer"
-    if service.get("ActiveState") in {"active", "activating", "deactivating", "reloading"}:
-        return "active", "running now"
     last = systemd_time(timer.get("LastTriggerUSec"))
+    if service.get("ActiveState") in {"active", "activating", "deactivating", "reloading"}:
+        # A job that hangs (a backup waiting on a lock or a stalled network) stays active: it goes stale too.
+        # A oneshot with RemainAfterExit stays active after it ran (sub-state "exited").
+        started = systemd_time(service.get("ExecMainStartTimestamp")) or last
+        done = service.get("SubState") == "exited"
+        if max_hours and started is not None and now - started > max_hours * 3600:
+            return "failed", f"stale: last run {age_text(now - started)} ago" if done else f"stale: running for {age_text(now - started)}"
+        return "active", f"last run {age_text(now - started)} ago" if done and started is not None else "running now"
     result = service.get("Result", "success") or "success"
     if last is not None and result != "success":
         code = service.get("ExecMainStatus", "")
@@ -531,20 +551,35 @@ def timer_states(entries, runner=subprocess.run, now=None):
         name = entry["name"] if entry["name"].endswith(".timer") else entry["name"] + ".timer"
         timer = show(name, "Id,LoadState,ActiveState,Unit,LastTriggerUSec,ActiveEnterTimestamp")
         unit = timer.get("Unit", "")
-        service = show(unit, "Id,ActiveState,Result,ExecMainStatus") if UNIT_RE.fullmatch(unit) and not unit.startswith("-") else {}
+        service = show(unit, "Id,ActiveState,SubState,Result,ExecMainStatus,ExecMainStartTimestamp") if UNIT_RE.fullmatch(unit) and not unit.startswith("-") else {}
         states[entry["name"]] = timer_state(timer, service, entry["max_hours"], now)
     return states
 
 
-def file_state(path, max_hours, now):
+# Run in a child process with run()'s timeout: a stale NFS or SMB mount can block stat() for ever.
+STAT_CODE = """import os, sys
+try:
+    print(os.stat(sys.argv[1]).st_mtime)
+except FileNotFoundError:
+    print("missing")
+except PermissionError:
+    print("denied")
+except OSError:
+    print("error")
+"""
+
+
+def file_state(path, max_hours, now, runner=subprocess.run):
     """(state, detail) for a file a backup job touches (or a folder it writes into): failed once it is older than max_hours."""
+    result = run([sys.executable or "python3", "-I", "-c", STAT_CODE, path], runner)
+    answer = (result.stdout or "").strip() if result and result.returncode == 0 else ""
+    if not answer:
+        return "unavailable", "timed out" if result is None else "cannot read"
+    if answer in {"missing", "denied", "error"}:
+        return {"missing": ("not-found", "no such file"), "denied": ("unavailable", "permission denied")}.get(answer, ("unavailable", "cannot read"))
     try:
-        modified = os.stat(path).st_mtime
-    except FileNotFoundError:
-        return "not-found", "no such file"
-    except PermissionError:
-        return "unavailable", "permission denied"
-    except OSError:
+        modified = float(answer)
+    except ValueError:
         return "unavailable", "cannot read"
     ago = age_text(now - modified) + " ago"
     return ("failed", f"stale: updated {ago}") if now - modified > max_hours * 3600 else ("active", f"updated {ago}")
@@ -581,7 +616,7 @@ def collect(config, runner=subprocess.run, now=None):
     for scope in ("system", "user"):
         states.update({("launchd", scope, k): v for k, v in launchd_states(of("launchd", scope), runner).items()})
         states.update({("timer", scope, k): v for k, v in timer_states(of("timer", scope), runner, now).items()})
-    states.update({("file", "system", e["name"]): file_state(e["name"], e["max_hours"], now) for e in of("file")})
+    states.update({("file", "system", e["name"]): file_state(e["name"], e["max_hours"], now, runner) for e in of("file")})
     for kind, reader in (("brew", brew_states), ("openrc", openrc_states), ("runit", runit_states), ("sysv", sysv_states)):
         states.update({(kind, "system", k): v for k, v in reader(of(kind), runner).items()})
     states.update({("docker", "system", k): v for k, v in docker_states(of("docker"), config["commands"]["docker"], runner).items()})

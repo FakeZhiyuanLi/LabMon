@@ -405,6 +405,8 @@ def default_services(reader=None):
     document = {"services": services}
     if reader is not None:
         found = run([sys.executable, str(reader), "--suggest"])
+        if found.returncode == 0 and found.stderr.strip():  # notes about what it found, e.g. old exited containers
+            print(found.stderr.strip(), file=sys.stderr)
         try:
             suggested = json.loads(found.stdout).get("services", []) if found.returncode == 0 else []
         except ValueError:
