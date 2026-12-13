@@ -380,6 +380,15 @@ distinct check URLs (`limits` in `describe`); a proposal with more is
 rejected. Agents cannot widen this list, because it is not part of
 the spec.
 
+**Groups of nodes.** `describe` lists each node's registry `tags`. For a
+page per rack or site, give a `node-grid` the tags (any of them matches) or a
+role text instead of a list of node ids, so new nodes with that tag appear
+without a new proposal:
+
+```json
+{"type": "node-grid", "title": "Rack A", "tags": ["rack-a"]}
+```
+
 Built-in pages (`nodes`, `services`, `projects`, `tasks`, `activity`) can be
 reordered in `nav` or removed from it. They stay reachable by link. Two
 widgets in a row with `"width": "half"` share a line.

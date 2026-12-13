@@ -24,6 +24,7 @@ import { renderBreakdown, TREND_KEY, PROCESS_SORT, TOTAL_KINDS } from "./breakdo
 import { defaultProcessView, nextProcessSort } from "./processes.js";
 import { renderMetric, METRIC_KINDS, METRIC_PROCESSES } from "./metric.js";
 import { createEditor } from "./editor.js";
+import { nodeFilters } from "./nodefilter.js";
 
 loadPrefs();
 applyPrefs();
@@ -948,6 +949,12 @@ document.addEventListener("click", (event) => {
     location.hash = row.dataset.href;
     return;
   }
+  const nodeStatus = event.target.closest("[data-node-filter=status]");
+  if (nodeStatus) {
+    nodeFilters(nodeStatus.dataset.nodeScope).status = nodeStatus.dataset.nodeValue;
+    render();
+    return;
+  }
   const serviceFilter = event.target.closest("[data-filter-service]");
   if (serviceFilter) {
     state.filters.services.status = serviceFilter.dataset.filterService;
@@ -971,11 +978,19 @@ const FILTER_INPUTS = {
   "activity-notes": ["activity", "notesOnly"],
   "service-search": ["services", "q"],
   "service-node": ["services", "node"],
+  "service-group": ["services", "group"],
   "catalog-search": ["catalog", "q"],
   "catalog-kind": ["catalog", "kind"],
 };
 
 function onFilter(event) {
+  const { nodeScope, nodeFilter } = event.target.dataset;
+  if (nodeScope && nodeFilter) {
+    // The node filters of the Nodes page or one node-grid widget (nodefilter.js).
+    nodeFilters(nodeScope)[nodeFilter] = event.target.value;
+    render();
+    return;
+  }
   const target = FILTER_INPUTS[event.target.id];
   if (!target) return;
   const [group, key] = target;

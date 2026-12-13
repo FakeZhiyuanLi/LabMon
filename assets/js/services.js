@@ -3,8 +3,10 @@
 import { esc, ago } from "./format.js";
 import { serviceLevel, serviceText, nodeLevel, NODE_TEXT, serviceCounts } from "./health.js";
 import { dot, pill, empty, NO_NODES_HINT, environmentRow, sortEnvironments, envLevel, lifeNote, historyAttrs } from "./ui.js";
+import { inGroup, groupSelect } from "./nodefilter.js";
 
-export const defaultServiceFilters = () => ({ q: "", node: "all", status: "all" });
+// group: "tag:x" or "role:x" narrows the nodes (nodefilter.js); "" is every node.
+export const defaultServiceFilters = () => ({ q: "", node: "all", status: "all", group: "" });
 
 const STATUS_FILTERS = [["all", "All"], ["problem", "Problems"], ["ok", "Running"], ["idle", "Not running"]];
 const ORDER = { problem: 0, unknown: 1, ok: 2, idle: 3 };
@@ -64,7 +66,7 @@ export function renderServices(data, filters) {
   const envRunning = nodes.flatMap((n) => n.environments || []).filter((e) => envLevel(e) === "ok").length;
   const problems = all.filter((s) => serviceLevel(s) === "problem").length;
   const running = all.filter((s) => serviceLevel(s) === "ok").length;
-  const shown = nodes.filter((n) => filters.node === "all" || n.id === filters.node);
+  const shown = nodes.filter((n) => (filters.node === "all" || n.id === filters.node) && inGroup(n, filters.group || ""));
   const sections = shown.map((n) => nodeSection(n, filters)).join("");
   const statusButtons = STATUS_FILTERS.map(
     ([id, text]) => `<button type="button" data-filter-service="${id}" aria-pressed="${filters.status === id}">${esc(text)}${id === "problem" && problems ? ` (${problems})` : ""}</button>`,
@@ -75,7 +77,7 @@ export function renderServices(data, filters) {
     `<div class="toolbar"><label class="search"><span aria-hidden="true">⌕</span><input id="service-search" type="search" placeholder="Search services…" aria-label="Search services" value="${esc(filters.q)}"></label>` +
     `<select id="service-node" aria-label="Filter by node"><option value="all">All nodes</option>` +
     nodes.map((n) => `<option value="${esc(n.id)}"${n.id === filters.node ? " selected" : ""}>${esc(n.name || n.id)}</option>`).join("") +
-    `</select><div class="segmented" role="group" aria-label="Filter by status">${statusButtons}</div></div>` +
+    `</select>${groupSelect(nodes, filters.group || "", 'id="service-group"')}<div class="segmented" role="group" aria-label="Filter by status">${statusButtons}</div></div>` +
     (sections
       ? `<div class="hosts">${sections}</div>`
       : filters.status === "problem" && !filters.q

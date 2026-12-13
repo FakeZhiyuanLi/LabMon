@@ -10,6 +10,7 @@ import { collapseRepeats, repeatBadge, activityTag, activityText, who } from "./
 import { clusterTotals, totalsStrip, nodeTable } from "./nodes.js";
 import { deviceTable, keyState } from "./tailnet.js";
 import { metricAttrs, METRIC_OF_KEY } from "./metric.js";
+import { selectNodes, problemsFirst, nodeFilters, filterNodes, nodeFilterBar, isFiltering, NODE_FILTER_MIN } from "./nodefilter.js";
 
 const PROJECT_ORDER = { active: 0, review: 1, blocked: 2, planned: 3, paused: 4, done: 5, archived: 6 };
 const PRIORITY_ORDER = { urgent: 0, high: 1, medium: 2, low: 3 };
@@ -102,11 +103,20 @@ function nodeCard(node) {
   );
 }
 
-function nodeGrid(data, w) {
-  const nodes = pickNodes(data, w.nodes);
+// Problems first; a long grid gets a filter bar (its filters are kept per widget while the page is open).
+function nodeGrid(data, w, ctx = {}) {
+  const nodes = problemsFirst(selectNodes(data.nodes || [], { ids: w.nodes, tags: w.tags, role: w.role }));
+  const scope = `grid-${ctx.slot ?? w.title ?? "nodes"}`;
+  const f = nodeFilters(scope);
+  const long = nodes.length > NODE_FILTER_MIN;
+  const shown = long ? filterNodes(nodes, f) : nodes;
+  const none = !(data.nodes || []).length
+    ? empty("No nodes registered", NO_NODES_HINT)
+    : empty("No nodes match", long && isFiltering(f) ? "Try another filter or clear the search." : "No registered node has these tags or this role.");
   return (
     `<section class="panel panel-flush">${sectionHead(w.title || "Nodes", { count: nodes.length, action: '<a class="text-link" href="#nodes">Details</a>' })}` +
-    `<div class="node-grid">${nodes.map(nodeCard).join("") || empty("No nodes registered", NO_NODES_HINT)}</div></section>`
+    (long ? nodeFilterBar(nodes, f, scope, shown.length) : "") +
+    `<div class="node-grid">${shown.map(nodeCard).join("") || none}</div></section>`
   );
 }
 

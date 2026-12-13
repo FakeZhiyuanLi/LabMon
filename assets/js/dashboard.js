@@ -33,7 +33,7 @@ export function navHTML(spec, hidden = []) {
 
 // Two "half" widgets in a row share a line; an empty or lone half spans the page.
 export function renderPage(page, data, ctx) {
-  const parts = (page.widgets || []).map((w) => ({ half: w.width === "half", html: renderWidget(w, data, ctx) }));
+  const parts = (page.widgets || []).map((w, i) => ({ half: w.width === "half", html: renderWidget(w, data, { ...ctx, slot: `${page.id}-${i}` }) }));
   let html = "";
   for (let i = 0; i < parts.length; i += 1) {
     const a = parts[i];

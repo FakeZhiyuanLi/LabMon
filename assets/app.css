@@ -486,6 +486,8 @@ th[aria-sort="ascending"], th[aria-sort="descending"] { color: var(--accent) !im
 .search input { flex: 1; min-width: 0; height: 100%; border: 0; background: transparent; outline: none; color: var(--text); }
 .search:focus-within { border-color: var(--accent); }
 select { height: 32px; padding: 0 9px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--bg); }
+.filter-count { color: var(--text-3); font-size: 12px; white-space: nowrap; }
+.node-filter select { max-width: 220px; }
 .check { display: inline-flex; align-items: center; gap: 6px; color: var(--text-2); font-size: 12.5px; }
 
 .group { margin-bottom: 20px; }

@@ -61,6 +61,8 @@ MAX_LINKS = 20
 PAGE_ID = re.compile(r"^[a-z][a-z0-9-]{0,31}$")
 NODE_ID = re.compile(r"^[a-z][a-z0-9-]{0,62}$")
 ITEM_ID = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
+TAG_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,31}$")  # the registry's node tags (node_registry.TAG_RE)
+MAX_TAGS = 16
 
 
 def _opt(kind, description, **rules):
@@ -69,6 +71,8 @@ def _opt(kind, description, **rules):
 
 LIMIT = _opt("int", "Maximum rows to show", minimum=1, maximum=MAX_LIST)
 NODES = _opt("node-list", "Node ids to include; omit for all nodes")
+TAGS = _opt("tag-list", "Only nodes with at least one of these tags (the registry's `tags` list); omit for any tags")
+ROLE = _opt("string", "Only nodes whose role contains this text (any case)")
 
 # Each widget: what it shows and the options it accepts. Every widget also
 # accepts "title" (text) and "width" ("full" or "half"; half widgets sit in
@@ -77,7 +81,10 @@ CATALOG = {
     "summary": {"description": "Headline: overall health, nodes online, services running, live projects", "options": {}},
     "attention": {"description": "Everything that needs a look: unreachable nodes, failed services, full disks, blocked projects, overdue tasks",
                   "options": {"limit": LIMIT}},
-    "node-grid": {"description": "A card per node with CPU, memory and disk bars and its service count", "options": {"nodes": NODES}},
+    "node-grid": {"description": "A card per node with CPU, memory and disk bars and its service count, problems first. "
+                                 "The nodes, tags and role options narrow it down (a node must match each one given), and "
+                                 "a filter box appears when it shows more than 8 nodes",
+                  "options": {"nodes": NODES, "tags": TAGS, "role": ROLE}},
     "node-table": {"description": "A table of nodes with status, CPU, memory, disk, network, services and uptime", "options": {"nodes": NODES}},
     "cluster-totals": {"description": "Totals across nodes: online count, CPU, memory, disk, network, services", "options": {"nodes": NODES}},
     "metric-chart": {"description": "One metric of one node: current value and a history chart",
@@ -222,6 +229,10 @@ class _Checker:
                 return self.error(path, f"must be a list of 1-{MAX_LIST} node ids")
             for index, item in enumerate(value):
                 self.node_ref(f"{path}[{index}]", item)
+        elif kind == "tag-list":
+            if (not isinstance(value, list) or not 1 <= len(value) <= MAX_TAGS or len(set(map(str, value))) != len(value)
+                    or not all(isinstance(tag, str) and TAG_RE.fullmatch(tag) for tag in value)):
+                self.error(path, f"must be a list of 1-{MAX_TAGS} distinct tags (lowercase letters, digits, dots, dashes, underscores)")
         elif kind == "item":
             if not isinstance(value, str) or not ITEM_ID.fullmatch(value):
                 self.error(path, "must be a project id")

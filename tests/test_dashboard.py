@@ -59,6 +59,21 @@ class SpecTests(unittest.TestCase):
                      "pages[0].widgets[6].body", "pages[0].widgets[7].width"):
             self.assertIn(path, found)
 
+    def test_node_grid_picks_nodes_by_tag_and_role(self):
+        import dashboard_spec
+        import node_registry
+        self.assertEqual(dashboard_spec.TAG_RE.pattern, node_registry.TAG_RE.pattern)
+        self.assertEqual(dashboard_spec.MAX_TAGS, node_registry.MAX_TAGS)
+        self.assertEqual(validate(spec_with({"type": "node-grid", "tags": ["rack-a", "gpu"], "role": "Storage"},
+                                            {"type": "node-grid", "nodes": ["alpha"], "tags": ["gpu"]}), known_nodes={"alpha"}), [])
+        found = problems(spec_with({"type": "node-grid", "tags": []}, {"type": "node-grid", "tags": ["GPU"]},
+                                   {"type": "node-grid", "tags": ["gpu", "gpu"]}, {"type": "node-grid", "tags": "gpu"},
+                                   {"type": "node-grid", "role": ""}, {"type": "node-table", "tags": ["gpu"]}))
+        for index in range(5):
+            self.assertIn(f"pages[0].widgets[{index}].{'role' if index == 4 else 'tags'}", found)
+        self.assertIn("pages[0].widgets[5].tags", found)  # only node-grid takes tags
+        self.assertEqual(describe()["widgets"]["node-grid"]["options"]["tags"]["type"], "tag-list")
+
     def test_page_and_nav_rules(self):
         spec = default_spec()
         spec["pages"].append({"id": "nodes", "title": "Clash", "widgets": []})
