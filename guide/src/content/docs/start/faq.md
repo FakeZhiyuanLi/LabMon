@@ -54,14 +54,18 @@ Raspberry Pi OS nothing is compiled. On 32-bit Raspberry Pi OS one package is
 compiled, so install `gcc` and `python3-dev` first; on a Pi Zero W or Pi 1,
 add the Pi as an [SSH node](/start/add-nodes/#add-an-ssh-node) instead: it
 needs only Python. `prepare_node.py check` tells you which case you are in.
-A hub on an SD card writes about 1 GB a day with 5 to 10 nodes; an SSD or a
-USB drive lasts longer.
+A hub on an SD card writes about 0.5 GB a day with 10 nodes; with more
+nodes, an SSD or a USB drive lasts longer.
 
 ### How much does it use?
 
 Little. On Linux the hub and the node collector are each limited to 256 MB of
-memory by their service units. History takes up to a few hundred MB of disk.
-**Settings → Health** shows the database size and free disk.
+memory by their service units. The hub reads at most 32 nodes at once, so its
+memory does not grow when many nodes hang. The database takes about 2 MB per
+node for the last 24 hours and about 4 MB per node after 90 days; the hub
+writes 40 to 55 MB a day per node at the default 15-second poll. See
+[Polling and disk use](/operations/running/#polling-and-disk-use) for a table
+by node count. **Settings → Health** shows the database size and free disk.
 
 ### Does it need the internet or a cloud account?
 

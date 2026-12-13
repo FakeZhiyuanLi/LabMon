@@ -362,8 +362,8 @@ The layout is stored as JSON, called the *spec*:
 ```
 
 **Health checks.** An `http-check` widget lists URLs that the hub probes
-after every poll. It shows up or down, the status code and the response time,
-and a failed check appears in the attention list:
+every poll interval. It shows up or down, the status code and the response
+time, and a failed check appears in the attention list:
 
 ```json
 {"type": "http-check", "title": "Sites", "checks": [
@@ -371,6 +371,12 @@ and a failed check appears in the attention list:
   {"label": "Jellyfin", "url": "http://nas:8096/health"}
 ]}
 ```
+
+A device with a self-signed certificate (a NAS or Proxmox web UI) fails an
+`https://` or `tls://` check with "TLS error". Pin its certificate with
+`"fingerprint": "sha256:<64 hex digits>"` (ask the user for the fingerprint,
+or for permission to use `"verify": false`, which accepts any certificate).
+Both still report the certificate's days left.
 
 The hub only probes registered nodes (by id, Tailscale name or address) and
 the hosts that the operator lists in `check_hosts` in the hub config.

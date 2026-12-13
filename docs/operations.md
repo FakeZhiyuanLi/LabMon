@@ -162,7 +162,7 @@ told when it stops, point another monitor at
 The **Settings** page (or <kbd>g</kbd> <kbd>m</kbd>) has three tabs:
 
 - **Health:** LabMon checks itself:
-  - whether polls run on schedule, and how long they take;
+  - whether polls run on schedule, and the slowest node read;
   - how many nodes report;
   - the database size and free disk;
   - the latest backup;
@@ -186,6 +186,50 @@ and port, the public endpoint, the SSH key and the paths are shown read-only.
 Change them in the config file on the hub, then restart the hub (see
 [Restart the hub](#restart-the-hub)). The Health tab says when the file was
 changed but not applied.
+
+## Polling and disk use
+
+The hub reads each node on its own schedule: a node's next read is due one
+poll interval after its last one began. At most 32 nodes are read at once. A
+node that is slow or down delays only itself; a read gives up after 10
+seconds, and a collector that accepts the connection but sends nothing for 6
+seconds is a timeout at once, without asking it for each part separately.
+Health checks run on their own timer, every poll interval, so slow nodes do
+not delay them. **Settings → Health** warns when one node's read takes longer
+than the interval, and names it. It also names nodes whose read is more than
+one interval late: a hung reader, or more slow nodes than the 32 readers.
+
+The hub writes each node's reading to the database soon after the read
+finishes, in one transaction with the other nodes read at the same time. To
+spare SD cards, the rest is written less often: a node's latest snapshot and
+each check's latest result when they change and otherwise once a minute (a
+snapshot sooner with a long `poll_seconds`, so that `labmon nodes` does not
+call it stale), and the hourly up/total counts (for uptime) every 10 minutes
+and when an hour ends. A normal stop or restart (SIGTERM from systemd or
+launchd, or Ctrl-C) writes them first; a crash or `kill -9` loses at most
+those 10 minutes of counts.
+
+What to expect, measured on a synthetic run (`poll_seconds` 15, each node
+reporting 10 services, 10 health checks, 25 simulated hours, SQLite with 4 KB
+pages; `python3 tests/bench_writes.py 10 6000` in the repository repeats it
+for 10 nodes). The rows for 10 and 200 nodes were measured; the others are estimated
+from them. Writes are the bytes SQLite wrote to its log (WAL); copying the log
+back into the database adds up to as much again, usually less.
+
+| Nodes | Log writes per day | Database after 24 hours | Database after 90 days (estimate) |
+|---|---|---|---|
+| 1 | about 50 MB | about 2 MB | about 4 MB |
+| 10 | about 0.55 GB | 18 MB | about 40 MB |
+| 50 | about 2 GB | about 90 MB | about 190 MB |
+| 200 | about 7.4 GB | 360 MB | about 760 MB |
+
+Most of the writes are the 24 hours of readings at every poll, so writes grow
+with the number of nodes and fall as `poll_seconds` grows (30 seconds halves
+them). The 90-day size adds the hourly averages (`history_days`) and the
+hourly record of each service and container; each extra service or container
+adds about 0.1 MB per node over 90 days. On an SD card with more than about
+10 nodes, put the hub's state on an SSD or a USB drive, or raise
+`poll_seconds`.
 
 ## Last activity and sunsetting
 
@@ -240,7 +284,7 @@ No HTTP role can approve, so an agent connected over the tailnet or a chat
 app cannot list its own card. An agent that runs `labmon` on the hub (for
 example through `ssh hub labmon mcp`) acts as you and can approve; tell it
 not to. Cards with a
-`health` URL are checked after each poll. The catalog holds at most 30
+`health` URL are checked every poll interval. The catalog holds at most 30
 distinct health URLs (cards that share a URL count once): a card that would
 add a 31st is refused when it is proposed or approved.
 A down check raises the usual `check_down_minutes` alert. Cards are readable by anyone
@@ -484,6 +528,9 @@ need the data (take a backup first).
 | "SSH host key changed" | The node presented a different host key than the registry records, and the hub stopped reading it. If you reinstalled the machine or rotated its keys, check the new fingerprint on the machine itself, then set `ssh_host_key` in the registry to the new key (`ssh-keyscan -t ed25519 host`, compared with the fingerprint). Otherwise treat it as an attack. |
 | A node's services say "Unknown" | The service list is older than 90 seconds. Run `python3 ~/.local/share/labmon-agent/read_services.py` on the node to see the reader's output. |
 | A node's page says its environments block is invalid | The `environments` block in the node's `services.json` has an error, so its containers and VMs are not read (the page keeps the last list, marked stale). Run `python3 ~/.local/share/labmon-agent/read_environments.py` on the node: it prints the reason. |
+| A health check of a NAS or Proxmox UI says "TLS error" | The device has a self-signed certificate. Pin it with `fingerprint`, or set `"verify": false`, on that check; see [Health checks](https://docs.labmon.betanine.dev/dashboard/layout/#health-checks). "certificate fingerprint mismatch" means the device has a new certificate: check it, then update the fingerprint. |
+| **Settings → Health** says a node takes longer than the interval | That node's reads are slow or time out. Other nodes and health checks keep their own schedule. Look at `labmon node <id>`, or raise `poll_seconds`. |
+| **Settings → Health** says nodes are read late | Their reads start more than one interval after they are due. Either more than 32 nodes are slow or down at the same time, or a reader is stuck. Fix or remove the dead nodes, or raise `poll_seconds`; restart the hub if it stays. |
 | A health check says "Not allowed" | The host is neither a registered node nor in `check_hosts` in the hub config. |
 | A health check says "Not checked" | The layout and the catalog together hold more checks than the hub runs (130), which only an older version could save. The hub runs the layout's checks first and the catalog's last, so the checks it skips are usually catalog cards. Remove health URLs from catalog cards (or retire cards) until 30 or fewer distinct URLs remain, and trim the layout to 100 or fewer distinct check URLs. The hub log says how many checks it skipped. |
 | No alerts arrive | `labmon alerts test` reports each target's result. Check that Settings → Health shows a target and the last delivery, that alerts are not turned off, and that the rule is on. Rules wait before they fire (for example 5 minutes for a node that stops reporting). |

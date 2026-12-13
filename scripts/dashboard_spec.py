@@ -23,6 +23,7 @@ from urllib.parse import urlsplit
 
 MAX_CHECKS_PER_WIDGET = 20
 MAX_CHECKS_PER_LAYOUT = 100  # distinct check URLs across all widgets; the hub runs no more (health_checks.py)
+FINGERPRINT = re.compile(r"(?i)sha256:(?:[0-9a-fA-F]{2}:?){31}[0-9a-fA-F]{2}")  # a certificate's SHA-256, with or without colons
 
 SCHEMA = 1
 BUILTIN_PAGES = {
@@ -104,12 +105,17 @@ CATALOG = {
                                      "limit": LIMIT}},
     "http-check": {"description": "Health checks the hub runs every poll: up/down, response time, uptime over 24 hours, 7 and "
                                   "30 days, and certificate days left. url is http(s)://... (a GET), tcp://host:port (the port "
-                                  "accepts connections) or tls://host:port (a verified TLS handshake). Targets must be "
+                                  "accepts connections) or tls://host:port (a verified TLS handshake). For a self-signed "
+                                  "certificate (a NAS or Proxmox web UI), set verify: false on an https or tls check, or pin "
+                                  "the certificate with fingerprint: \"sha256:<64 hex digits>\"; the days left are still "
+                                  "shown. Targets must be "
                                   "registered nodes or hosts listed in the hub's check_hosts (see describe). A widget holds at most "
                                   f"{MAX_CHECKS_PER_WIDGET} checks and a layout at most {MAX_CHECKS_PER_LAYOUT} distinct "
                                   "check URLs; a layout with more is rejected.",
-                   "options": {"checks": _opt("checks", "Checks: [{label, url, expect?}]; expect is the HTTP status that "
-                                                        "means up (default: any 2xx or 3xx; http(s) only)", required=True)}},
+                   "options": {"checks": _opt("checks", "Checks: [{label, url, expect?, verify?, fingerprint?}]; expect is the "
+                                                        "HTTP status that means up (default: any 2xx or 3xx; http(s) only); "
+                                                        "verify: false accepts any certificate and fingerprint accepts only "
+                                                        "the one with that SHA-256 (https and tls only)", required=True)}},
     "alert-list": {"description": "Alerts that are firing or waiting to fire, then recently resolved ones",
                    "options": {"limit": LIMIT}},
     "tailnet-devices": {"description": "Devices on the tailnet with online state, last seen and Tailscale key expiry",
@@ -237,8 +243,8 @@ class _Checker:
             return self.error(path, f"must be a list of 1-{MAX_CHECKS_PER_WIDGET} checks")
         for index, check in enumerate(value):
             where = f"{path}[{index}]"
-            if not isinstance(check, dict) or set(check) - {"label", "url", "expect"}:
-                self.error(where, "must be an object with label, url and optional expect")
+            if not isinstance(check, dict) or set(check) - {"label", "url", "expect", "verify", "fingerprint"}:
+                self.error(where, "must be an object with label, url and optional expect, verify and fingerprint")
                 continue
             if not _clean_text(check.get("label"), MAX_TITLE):
                 self.error(where + ".label", f"must be 1-{MAX_TITLE} characters of plain text")
@@ -252,6 +258,14 @@ class _Checker:
                 self.error(where + ".expect", "applies only to http(s) checks")
             elif expect is not None and (type(expect) is not int or not 100 <= expect <= 599):
                 self.error(where + ".expect", "must be an HTTP status code from 100 to 599")
+            secure = _check_url(url) and urlsplit(url).scheme in {"https", "tls"}
+            for name in ("verify", "fingerprint"):
+                if name in check and _check_url(url) and not secure:
+                    self.error(f"{where}.{name}", "applies only to https:// and tls:// checks")
+            if "verify" in check and type(check["verify"]) is not bool:
+                self.error(where + ".verify", "must be true or false")
+            if "fingerprint" in check and not (isinstance(check["fingerprint"], str) and FINGERPRINT.fullmatch(check["fingerprint"])):
+                self.error(where + ".fingerprint", "must be sha256: followed by the certificate's 64 hex digits (colons allowed)")
 
     def links(self, path, value):
         if not isinstance(value, list) or not 1 <= len(value) <= MAX_LINKS:

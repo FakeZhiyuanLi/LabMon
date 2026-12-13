@@ -684,6 +684,8 @@ The security of LabMon rests on these points. Read them before you install it.
    (HTTP, TCP and TLS) run only for the applied layout, which only you can
    apply, and only against registered nodes and hosts in `check_hosts`. Only
    the status, timing and certificate dates are kept; bodies are never read.
+   HTTPS and TLS checks verify the certificate unless the layout pins its
+   fingerprint or turns verification off for that check.
    The tailnet page comes from the hub's own `tailscale status`; LabMon needs
    no Tailscale API key and changes nothing.
 9. **Alert targets are secrets.** Topic URLs and bot tokens live only in the

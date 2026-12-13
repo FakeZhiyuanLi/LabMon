@@ -21,9 +21,10 @@ description: How the hub, the nodes and the dashboard fit together, and where ea
 ```
 
 - The **hub** is one Python process that uses only the standard library. It
-  serves the dashboard and a JSON API, polls every node in the registry every
-  `poll_seconds`, runs health checks and alert rules after each poll, and keeps
-  everything in one SQLite file.
+  serves the dashboard and a JSON API, reads every node in the registry every
+  `poll_seconds` (each node on its own schedule, at most 32 at once), runs
+  health checks and alert rules on their own timer, and keeps everything in
+  one SQLite file.
 - Each **Tailscale node** runs a pinned Glances bound to its Tailscale address,
   plus LabMon's read-only readers for services, facts (clocks, throttling,
   logins), containers and processes.
