@@ -340,6 +340,12 @@ changes. Without it, it uses your own SSH access once to:
 
 It then reads the node once through that key, shows the result and the host
 key fingerprint, and adds the node to the registry after you type its id.
+On an appliance whose home folder does not survive a reboot (Unraid), add
+`--agent-dir /boot/config/labmon` or another folder on a disk that persists.
+The guide's [NAS appliances](https://docs.labmon.betanine.dev/start/appliances/)
+page lists what works on Unraid, TrueNAS, Synology and OpenMediaVault. If a
+node's readers go missing, the hub shows `reader_missing`: run the same
+`ssh-add` again to reinstall them.
 The hub pins the host key: if the node ever presents a different one, the hub
 stops reading it, marks it "SSH host key changed" and alerts at once.
 

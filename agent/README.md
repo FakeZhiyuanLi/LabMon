@@ -182,10 +182,11 @@ The reader (`read_environments.py`, which Glances runs as `[amp_projects]`) is
 read-only. It runs `incus list`, `podman ps` and `docker ps`, and never starts
 or stops anything.
 
-**Rootless Podman.** The collector service is sandboxed
-(`ProtectHome=read-only`), and rootless `podman` cannot run inside that
-sandbox. On such nodes, run the reader from a user timer instead, and let
-Glances read its file:
+**Rootless Podman.** Collectors set up before the service unit dropped its
+sandbox (`ProtectHome=read-only`) cannot run rootless `podman`. Run
+`prepare_node.py update` from an update bundle to give the node the current
+unit. If you would rather keep the older unit, run the reader from a user
+timer instead, and let Glances read its file:
 
 ```ini
 # ~/.config/systemd/user/labmon-environments.service
@@ -233,3 +234,8 @@ included) or runs `top`, `vm_stat`, `netstat` and `sysctl` on macOS (turn on
 Remote Login), and runs the same service, process and container readers as
 Glances does on other nodes. To stop
 it, delete that line (or run `ssh-remove` on the hub).
+
+With `ssh-add --agent-dir DIR` the readers and `services.json` go in `DIR`
+instead, for appliances whose home folder is lost at reboot (on Unraid,
+`/boot/config/labmon`). If the readers go missing anyway, the hub shows the
+node as `reader_missing`; run `ssh-add` again on the hub to put them back.

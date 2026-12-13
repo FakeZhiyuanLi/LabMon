@@ -34,6 +34,7 @@ export default defineConfig({
 						{ label: 'Set it up with your agent', slug: 'start/with-an-agent' },
 						{ label: 'Install the hub', slug: 'start/install' },
 						{ label: 'Add nodes', slug: 'start/add-nodes' },
+						{ label: 'NAS appliances', slug: 'start/appliances' },
 						{ label: 'Choose services', slug: 'start/services' },
 						{ label: 'Questions and answers', slug: 'start/faq' },
 					],

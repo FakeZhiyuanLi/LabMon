@@ -66,3 +66,15 @@ test("repeated automatic entries collapse, notes never do", () => {
   ]);
   assert.deepEqual(feed.map((a) => a.repeat || 1), [2, 1, 1]);
 });
+
+test("an SSH node whose reader is gone says so and names the fix", () => {
+  const nodes = [
+    { id: "nas", name: "NAS", status: "stale", error: "reader_missing", lastSuccess: "2026-01-01T00:00:00Z" },
+    { id: "tower", name: "Tower", status: "offline", error: "reader_missing", lastSuccess: null },
+    { id: "pi", name: "Pi", status: "stale", error: "timeout", lastSuccess: "2026-01-01T00:00:00Z" },
+  ];
+  const texts = attentionItems({ nodes, services: {}, checks: {} }).map((i) => i.text);
+  assert.ok(texts.includes("NAS: its reader is missing (rebooted?) - run ssh-add again"));
+  assert.ok(texts.includes("Tower: its reader is missing (rebooted?) - run ssh-add again"));
+  assert.ok(texts.includes("Pi stopped reporting"));
+});

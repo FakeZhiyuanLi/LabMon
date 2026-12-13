@@ -96,6 +96,9 @@ export function nodeLevel(node) {
 
 export const NODE_TEXT = { ok: "Healthy", warn: "Needs a look", problem: "Problem", unknown: "Waiting", idle: "Idle" };
 
+// An SSH node whose forced command found no reader: an appliance lost it at reboot, or someone removed it.
+export const READER_MISSING = "its reader is missing (rebooted?) - run ssh-add again";
+
 // Everything that needs the user's attention, most severe first.
 export function attentionItems(data) {
   const items = [];
@@ -103,10 +106,12 @@ export function attentionItems(data) {
     const name = node.name || node.id;
     if (node.status === "offline") {
       const text = node.error === "host_key_changed" ? `${name}: SSH host key changed; LabMon will not connect until you check it`
-        : node.error === "password_refused" ? `${name}: its collector refused LabMon's password` : `${name} is unreachable`;
+        : node.error === "password_refused" ? `${name}: its collector refused LabMon's password`
+        : node.error === "reader_missing" ? `${name}: ${READER_MISSING}` : `${name} is unreachable`;
       items.push({ level: "problem", node: node.id, text, since: node.lastSuccess });
     } else if (node.status === "stale") {
-      items.push({ level: "warn", node: node.id, text: `${name} stopped reporting`, since: node.lastSuccess });
+      const text = node.error === "reader_missing" ? `${name}: ${READER_MISSING}` : `${name} stopped reporting`;
+      items.push({ level: "warn", node: node.id, text, since: node.lastSuccess });
     } else {
       for (const issue of nodeIssues(node)) items.push({ ...issue, node: node.id, text: `${name}: ${issue.text}` });
     }

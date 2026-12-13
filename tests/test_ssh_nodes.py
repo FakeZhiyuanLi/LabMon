@@ -18,7 +18,7 @@ import node_enroll
 import node_ssh
 import read_node
 import ssh_collector
-from ssh_collector import HostKeyChanged, SshReader, SshUnreachable, known_hosts_text, ssh_argv
+from ssh_collector import HostKeyChanged, ReaderMissing, SshReader, SshUnreachable, known_hosts_text, ssh_argv
 from tracker_backend import ClusterCollector, TrackerStore, build_node_config
 
 HOST_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOmHbtRuAI0gqkZ7Ex8ZfX4cWm1zVhw8ExampleOnlyKey"
@@ -100,6 +100,33 @@ class ReaderTests(unittest.TestCase):
             raise subprocess.TimeoutExpired(argv, 10)
         with self.assertRaises(TimeoutError):
             SshReader(self.temp.name, "/k", runner=slow)(self.nodes[0])
+
+    def test_a_missing_reader_is_named_and_alerted_with_its_fix(self):
+        outcomes = iter([
+            completed(2, stderr=b"/usr/bin/python3: can't open file '/root/.local/share/labmon-agent/read_node.py': "
+                                b"[Errno 2] No such file or directory"),
+            completed(127, stderr=b"sh: /usr/bin/python3: not found"),
+            completed(1, stderr=b"Traceback (most recent call last):\nValueError: x")])
+        reader = SshReader(self.temp.name, "/k", runner=lambda argv, **kw: next(outcomes))
+        reader.update(self.nodes)
+        for _ in range(2):
+            with self.assertRaises(ReaderMissing):
+                reader(self.nodes[0])
+        with self.assertRaises(ValueError) as caught:
+            reader(self.nodes[0])
+        self.assertNotIsInstance(caught.exception, ReaderMissing)  # a reader that ran and failed is not missing
+
+        store = TrackerStore(self.temp.name, node_ids={"nas", "pi"})
+
+        def missing(config):
+            raise ReaderMissing("gone")
+        collector = ClusterCollector(store, lambda url: self.fail("no HTTP"), node_config=self.nodes, ssh_reader=missing)
+        collector.collect_once()
+        samples = {n["id"]: n for n in collector.snapshot()}
+        self.assertEqual(samples["nas"]["error"], "reader_missing")
+        rules = {**alerts.DEFAULT_RULES, "node_offline_minutes": 5}
+        found = alerts.conditions(rules, list(samples.values()), {}, [], 0)
+        self.assertIn("reader is missing (rebooted?) - run ssh-add again", found["node:nas:down"]["text"])
 
     def test_collector_reads_ssh_nodes_through_the_reader(self):
         store = TrackerStore(self.temp.name, node_ids={"nas", "pi"})
@@ -214,6 +241,96 @@ class SshAddTests(unittest.TestCase):
         self.assertTrue(found["ok"])
         self.assertEqual((found["servicesExists"], found["readersInstalled"], found["hubKeyPresent"]), (False, False, True))
         self.assertEqual(found["python"], sys.version.split()[0])
+
+    def test_agent_dir_puts_readers_and_services_in_one_folder_that_survives_a_reboot(self):
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as flash:
+            agent = Path(flash) / "config/labmon"
+            script = node_ssh.installer_script("install", "ssh-ed25519 AAAAhub labmon-hub@hub", agent_dir=str(agent) + "/")
+            found = self.run_script(script, home, path="/usr/bin:/bin")
+            self.assertTrue(found["ok"], found)
+            self.assertEqual(found["agentDir"], str(agent))
+            self.assertTrue((agent / "read_node.py").is_file())
+            self.assertTrue((agent / "services.json").is_file())
+            self.assertFalse((Path(home) / ".local/share/labmon-agent").exists())
+            self.assertFalse((Path(home) / ".config/labmon-agent").exists())
+            line = (Path(home) / ".ssh/authorized_keys").read_text()
+            self.assertIn(f"-B {agent}/read_node.py --config {agent}/services.json\" ssh-ed25519 AAAAhub", line)
+            checked = self.run_script(node_ssh.installer_script("check", "ssh-ed25519 AAAAhub labmon-hub@hub", str(agent)),
+                                      home, path="/usr/bin:/bin")
+            self.assertEqual((checked["readersInstalled"], checked["agentDir"]), (True, str(agent)))
+            removed = self.run_script(node_ssh.installer_script("remove", "ssh-ed25519 AAAAhub labmon-hub@hub", str(agent)),
+                                      home, path="/usr/bin:/bin")
+            self.assertEqual(removed["keyLinesRemoved"], 1)
+            self.assertFalse((agent / "read_node.py").exists())
+            self.assertTrue((agent / "services.json").exists())  # an edited list stays
+
+    def test_agent_dir_must_be_a_plain_absolute_path(self):
+        for bad in ("boot/labmon", "/boot/my labmon", "/boot/../root", "/boot/x;rm", '/boot/"x', "/"):
+            with self.subTest(agent_dir=bad), self.assertRaises(node_ssh.SshAddError):
+                node_ssh.installer_script("install", "ssh-ed25519 AAAAhub labmon-hub@hub", agent_dir=bad)
+        self.assertEqual(node_ssh.check_agent_dir("/boot/config/labmon/"), "/boot/config/labmon")
+        args = node_enroll.parser().parse_args(["ssh-add", "nas", "--target", "a@nas.lan", "--agent-dir", "/boot/config/labmon"])
+        self.assertEqual((args.agent_dir, args.role), ("/boot/config/labmon", None))
+        args = node_enroll.parser().parse_args(["ssh-remove", "--target", "a@nas.lan", "--agent-dir", "/mnt/pool/labmon"])
+        self.assertEqual(args.agent_dir, "/mnt/pool/labmon")
+
+    def test_ssh_add_again_reinstalls_a_registered_node_and_keeps_its_record(self):
+        with tempfile.TemporaryDirectory() as temp:
+            config = types.SimpleNamespace(registry=Path(temp) / "nodes.json", ssh_key=Path(temp) / "key", hub_node="hub", state_dir=Path(temp))
+            Path(temp, "key").write_text("private")
+            Path(temp, "key.pub").write_text("ssh-ed25519 AAAAhub labmon-hub@hub\n")
+            payloads, known = [], [HOST_KEY]
+
+            def runner(argv, **kw):
+                if argv[:2] == ["ssh-keygen", "-F"]:
+                    return types.SimpleNamespace(returncode=0, stdout=f"nas.lan {known[0]}\n")
+                if argv[:2] == ["ssh-keygen", "-lf"]:
+                    return types.SimpleNamespace(returncode=0, stdout="256 SHA256:abc nas (ED25519)\n")
+                payloads.append(json.loads(__import__("base64").b64decode(payload_of(kw["input"]))))
+                return completed(stdout=json.dumps({"ok": True, "python": "3.12", "system": "Linux", "hostname": "nas",
+                                                    "servicesFile": "/boot/config/labmon/services.json",
+                                                    "agentDir": "/boot/config/labmon", "services": 1}).encode())
+
+            class FakeReader:
+                def __init__(self, state_dir, key):
+                    pass
+
+                def update(self, nodes):
+                    pass
+
+                def __call__(self, node):
+                    return READING
+
+            def write(path, doc):
+                raise AssertionError("reinstalling leaves the registry alone")
+            registered = {"schema": 1, "nodes": [ssh_node()]}
+            ops = (lambda path: registered, None, write)
+            result = node_ssh.ssh_add("nas", config=config, target="admin@nas.lan", role=None, agent_dir="/boot/config/labmon",
+                                      confirm=lambda n, t: self.fail("nothing to approve"), runner=runner,
+                                      reader_factory=FakeReader, registry_ops=ops)
+            self.assertTrue(result["ok"] and result["reinstalled"])
+            self.assertEqual((payloads[-1]["action"], payloads[-1]["agent_dir"]), ("install", "/boot/config/labmon"))
+            self.assertIn("readers:   /boot/config/labmon", "\n".join(result["summary"]))
+            checked = node_ssh.ssh_add("nas", config=config, target="admin@nas.lan", role=None, agent_dir="/boot/config/labmon",
+                                       runner=runner, registry_ops=ops, check_only=True)
+            self.assertIn("Would reinstall", checked["summary"][0])
+            self.assertIn("ssh-add nas --target admin@nas.lan --agent-dir /boot/config/labmon --yes", checked["next"])
+            # another target, a retired node or a host key the hub does not pin: refused, nothing sent
+            for nodes, target in (([ssh_node()], "root@nas.lan"), ([ssh_node(retired_at="2026-01-01T00:00:00+00:00", managed=False)], "admin@nas.lan"),
+                                  ([node("nas", 5)], "admin@nas.lan")):
+                with self.subTest(target=target, nodes=nodes), self.assertRaises(node_ssh.SshAddError) as caught:
+                    node_ssh.ssh_add("nas", config=config, target=target, role="r", runner=runner,
+                                     registry_ops=(lambda path: {"schema": 1, "nodes": nodes}, None, write))
+                self.assertIn("already in the registry", str(caught.exception))
+            known[0] = OTHER_KEY
+            sent = len(payloads)
+            with self.assertRaises(node_ssh.SshAddError) as caught:
+                node_ssh.ssh_add("nas", config=config, target="admin@nas.lan", role=None, runner=runner, registry_ops=ops)
+            self.assertIn("not the one the hub pins", str(caught.exception))
+            self.assertEqual(len(payloads), sent)
+            with self.assertRaises(node_ssh.SshAddError) as caught:
+                node_ssh.ssh_add("new", config=config, target="admin@other.lan", role=None, runner=runner, registry_ops=ops)
+            self.assertIn("--role is required", str(caught.exception))
 
     def test_operator_ssh_blames_ssh_only_when_ssh_failed(self):
         def failing(code, stderr):

@@ -270,10 +270,26 @@ python3 prepare_node.py update
 ```
 
 `update` reinstalls the readers, installs Glances from the pinned and hashed
-requirements (in a new venv if a newer Python is available), and rewrites
-`glances.conf` and the service unit, which hold the Host check and the
-no-update-check setting; then it restarts the collector. It does not touch
-SSH keys or your service list. Like an enrollment bundle, an update bundle
+requirements (in a new venv if a newer Python is available, or if the old
+venv no longer works), and rewrites `glances.conf` and the service unit,
+which hold the Host check and the no-update-check setting; then it restarts
+the collector. It does not touch SSH keys or your service list.
+
+**After a distro upgrade changes `python3`** (Arch, Fedora, openSUSE
+Tumbleweed and other rolling or twice-yearly releases), the collector's venv
+may no longer run, and the node stops reporting. The collector's log says so
+(`journalctl --user -u labmon-agent`). Run `update` from an update bundle: it
+finds the broken venv and builds a new one on the current Python. Collectors
+set up or updated since this check was added point their venv at the
+versioned interpreter (for example `python3.12`), so an upgrade leaves them
+on the old Python while it is still installed.
+
+**The service unit of older collectors** ran Glances in a systemd sandbox
+(`PrivateTmp`, `ProtectSystem`, `ProtectHome`). On systemd 254 and newer that
+sandbox shows every other user's processes as `nobody` in the process list,
+and rootless Podman cannot run in it. The current unit keeps
+`NoNewPrivileges` and the CPU, memory and task limits and drops the sandbox.
+Run `update` on a node to give it the current unit. Like an enrollment bundle, an update bundle
 expires after a day (`--ttl-hours` to change that).
 
 Glances releases without known vulnerabilities need **Python 3.10 or newer**
@@ -288,8 +304,11 @@ backup), or it was added before LabMon 0.4.1 and has no password, add
 when `update` has run there.
 
 **SSH nodes** have no collector to update. To replace their readers, run
-`node_enroll.py ssh-remove --target <user@host>` and then `ssh-add` again with
-the same id after removing its record (see below).
+`ssh-add` again with the same id and `--target` (and `--port` and
+`--agent-dir`, if you used them). For a node that is already registered it
+reinstalls the readers and the hub's key line and leaves the registry record
+as it is; `--role` is not needed. It refuses when the host key in your
+`known_hosts` is not the one the hub pins.
 
 ### Add a node again
 
@@ -426,6 +445,7 @@ need the data (take a backup first).
 | The hub stops after you log out (Linux) | Run `loginctl enable-linger "$(id -un)"` once on the hub. |
 | A node is "not reporting" | `labmon node <id>` shows the last error. `password_refused` means the node's collector has a password the hub does not have (for example after restoring an old backup): build an update bundle with `--rekey` and run `prepare_node.py update` on the node (see [Upgrade the readers and Glances on a node](#upgrade-the-readers-and-glances-on-a-node)). `timeout` or `unreachable` means the hub cannot reach the collector port: check your Tailscale ACLs, a firewall on the node, which must let the collector port in on the Tailscale interface (`prepare_node.py check` prints the command for the node's firewall; firewalld: `sudo firewall-cmd --permanent --add-port=61208/tcp && sudo firewall-cmd --reload`, with `--zone=<zone>` added when `firewall-cmd --get-zone-of-interface=tailscale0` names one; ufw: `sudo ufw allow in on tailscale0 to any port 61208 proto tcp`; NixOS: `networking.firewall.interfaces.tailscale0.allowedTCPPorts = [ 61208 ];`. To let the whole tailnet reach every port instead: `--zone=trusted --add-interface=tailscale0`, `ufw allow in on tailscale0` or `networking.firewall.trustedInterfaces = [ "tailscale0" ];`), and whether the node's collector (`labmon-agent`) runs: `systemctl --user status labmon-agent` on the node. On a Linux node, run `loginctl enable-linger "$(id -un)"` once so it keeps running after you log out. Its log: `journalctl --user -u labmon-agent` (Linux) or `~/.local/state/labmon-agent/glances.err.log` (macOS). |
 | An SSH node is "not reporting" | `labmon node <id>`: `unreachable` means SSH failed (is the machine up, is the hub's key still in its `authorized_keys`?). Run `ssh -i ~/.config/labmon/ssh/labmon_ed25519 user@host` from the hub: it should print one JSON reading. |
+| An SSH node shows `reader_missing` | The hub's key reached the node, but its forced command found no reader (or no `python3`). This happens on appliances whose home folder lives in memory, such as Unraid, after every reboot, or after an OS update replaced the system. Run `ssh-add` again for the node on the hub; on an appliance, add `--agent-dir` with a folder on a disk that survives a reboot (see [NAS appliances](https://docs.labmon.betanine.dev/start/appliances/)). |
 | "SSH host key changed" | The node presented a different host key than the registry records, and the hub stopped reading it. If you reinstalled the machine or rotated its keys, check the new fingerprint on the machine itself, then set `ssh_host_key` in the registry to the new key (`ssh-keyscan -t ed25519 host`, compared with the fingerprint). Otherwise treat it as an attack. |
 | A node's services say "Unknown" | The service list is older than 90 seconds. Run `python3 ~/.local/share/labmon-agent/read_services.py` on the node to see the reader's output. |
 | A health check says "Not allowed" | The host is neither a registered node nor in `check_hosts` in the hub config. |

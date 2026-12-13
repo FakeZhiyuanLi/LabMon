@@ -17,6 +17,14 @@
 machine's system and Python, and prints what ssh-add would install and
 register, with the host key fingerprint. Nothing changes on the node or the hub.
 
+``--agent-dir /boot/config/labmon`` puts the readers and ``services.json`` in
+that folder instead, for appliances whose home folder does not survive a
+reboot (Unraid keeps only ``/boot`` and its disks).
+
+Running ``ssh-add`` again for a node that is already registered, with the same
+id and target, reinstalls the readers and the key line and leaves the registry
+record as it is: the fix when a reboot or an OS update removed them.
+
 ``ssh-remove <id>`` takes the hub's key and the readers off the node again.
 """
 from __future__ import annotations
@@ -24,6 +32,7 @@ from __future__ import annotations
 import base64
 import json
 from pathlib import Path
+import re
 import shlex
 import subprocess
 import tempfile
@@ -38,6 +47,9 @@ except ImportError:  # pragma: no cover - imported as scripts.node_ssh
 
 ROOT = Path(__file__).resolve().parents[1]
 READERS = ("read_node.py", "read_services.py", "read_environments.py", "read_facts.py", "macos_sensors.py", "read_processes.py")
+# Where --agent-dir may point: an absolute path the forced command can hold without quoting.
+AGENT_DIR_RE = re.compile(r"^/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$")
+DEFAULT_AGENT_DIR = "~/.local/share/labmon-agent"
 KEY_PREFERENCE = ("ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521", "ssh-rsa")
 
 # Runs on the node with the operator's own SSH access, after BOOTSTRAP. Linux or macOS, Python 3.9+, standard library.
@@ -47,6 +59,8 @@ from pathlib import Path
 payload = json.loads(base64.b64decode(PAYLOAD))
 home = Path.home()
 agent, config_dir, ssh = home / ".local/share/labmon-agent", home / ".config/labmon-agent", home / ".ssh"
+if payload.get("agent_dir"):  # one folder that survives a reboot holds the readers and services.json
+    agent = config_dir = Path(payload["agent_dir"])
 if payload["action"] == "remove":
     keys = ssh / "authorized_keys"
     blob = payload["pubkey"].split()[1]
@@ -82,7 +96,7 @@ if payload["action"] == "check":  # read only: what an install would find and do
                       "services": len((document or {}).get("services", [])),
                       "environmentSources": ((document or {}).get("environments") or {}).get("sources", []) if document is not None
                       else [s for s in ("incus", "podman", "docker") if shutil.which(s)],
-                      "readersInstalled": (agent / "read_node.py").exists(),
+                      "readersInstalled": (agent / "read_node.py").exists(), "agentDir": str(agent),
                       "hubKeyPresent": bool(blob) and keys.exists() and any(blob in l.split() for l in keys.read_text().splitlines())}))
     sys.exit(0)
 os.umask(0o077)
@@ -91,7 +105,10 @@ config_dir.mkdir(parents=True, exist_ok=True)
 for name, data in payload["files"].items():
     target = agent / name
     target.write_bytes(base64.b64decode(data))
-    target.chmod(0o700)
+    try:
+        target.chmod(0o700)
+    except OSError:  # a FAT flash drive (Unraid's /boot) has no file modes; python3 still reads the file
+        pass
 services = config_dir / "services.json"
 created = False
 if not services.exists():
@@ -113,7 +130,7 @@ keys.write_text("".join(l + "\n" for l in kept + [line]))
 keys.chmod(0o600)
 document = json.loads(services.read_text())
 print(json.dumps({"ok": True, "python": sys.version.split()[0], "system": " ".join(os.uname()[i] for i in (0, 2, 4)),
-                  "hostname": os.uname()[1], "servicesFile": str(services), "servicesCreated": created,
+                  "hostname": os.uname()[1], "servicesFile": str(services), "servicesCreated": created, "agentDir": str(agent),
                   "services": len(document.get("services", [])), "environmentSources": (document.get("environments") or {}).get("sources", [])}))
 '''
 
@@ -214,10 +231,23 @@ def operator_ssh(target, port, script, runner=subprocess.run, timeout=120):
         raise SshAddError("The node's installer gave no result; is python3 (3.9+) installed there?") from error
 
 
-def installer_script(action, pubkey):
-    """``action``: install, remove or check (reads only). Sent to ``python3 -`` on the node."""
+def check_agent_dir(agent_dir):
+    """None (the default folder in the home directory) or a safe absolute path for the readers."""
+    if agent_dir is None:
+        return None
+    agent_dir = agent_dir.rstrip("/") or "/"
+    if not AGENT_DIR_RE.fullmatch(agent_dir) or any(part in (".", "..") for part in agent_dir.split("/")):
+        raise SshAddError("--agent-dir must be an absolute path of letters, digits, '.', '_', '-' and '/', with no "
+                          "spaces or '..', e.g. /boot/config/labmon")
+    return agent_dir
+
+
+def installer_script(action, pubkey, agent_dir=None):
+    """``action``: install, remove or check (reads only). Sent to ``python3 -`` on the node.
+    ``agent_dir``: the folder for the readers and services.json (default: in the home directory)."""
     files = {name: base64.b64encode((ROOT / "agent" / name).read_bytes()).decode() for name in READERS} if action == "install" else {}
-    payload = base64.b64encode(json.dumps({"action": action, "pubkey": pubkey, "files": files, "readers": READERS}).encode()).decode()
+    payload = base64.b64encode(json.dumps({"action": action, "pubkey": pubkey, "files": files, "readers": READERS,
+                                           "agent_dir": check_agent_dir(agent_dir)}).encode()).decode()
     script = f"PAYLOAD = {payload!r}\n" + INSTALLER
     return f"SCRIPT = {script!r}\n" + BOOTSTRAP
 
@@ -232,12 +262,14 @@ def first_reading(config, node, host_key, reader_factory=SshReader):
     return sanitize_glances(raw, time.time())
 
 
-def summary(node_id, target, port, role, host_print, installed, reading):
+def summary(node_id, target, port, role, host_print, installed, reading, again=False):
     metrics = reading["metrics"]
     def pct(value):
         return "-" if value is None else f"{value:.0f}%"
     return "\n".join([
-        f"Add SSH node {node_id} ({role})",
+        f"Reinstalled the readers on SSH node {node_id}; its registry record is unchanged" if again
+        else f"Add SSH node {node_id} ({role})",
+        f"  readers:   {installed.get('agentDir') or DEFAULT_AGENT_DIR}",
         f"  ssh:       {target}" + (f" port {port}" if port != 22 else ""),
         f"  host key:  {host_print} (from your known_hosts; the hub will accept no other)",
         f"  system:    {installed.get('system')} {installed.get('hostname')}, Python {installed.get('python')}",
@@ -249,60 +281,88 @@ def summary(node_id, target, port, role, host_print, installed, reading):
     ])
 
 
-def check_summary(node_id, target, port, role, host_print, found, key_path, key_exists):
+def check_summary(node_id, target, port, role, host_print, found, key_path, key_exists, again=False):
     services = (f"{found.get('services')} listed in {found.get('servicesFile')} (kept)" if found.get("servicesExists")
                 else f"a list suggested from the machine's services, in {found.get('servicesFile')}")
     return "\n".join([
-        f"Would add SSH node {node_id} ({role})",
+        f"Would reinstall the readers on SSH node {node_id} (already registered; its record stays as it is)" if again
+        else f"Would add SSH node {node_id} ({role})",
         f"  ssh:       {target}" + (f" port {port}" if port != 22 else ""),
         f"  host key:  {host_print} (from your known_hosts; the hub will accept no other)",
         f"  system:    {found.get('system')} {found.get('hostname')}, Python {found.get('python')}",
-        "  readers:   copied to ~/.local/share/labmon-agent" + (" (replacing the ones there)" if found.get("readersInstalled") else ""),
+        f"  readers:   copied to {found.get('agentDir') or DEFAULT_AGENT_DIR}" + (" (replacing the ones there)" if found.get("readersInstalled") else ""),
         f"  services:  {services}",
         f"  containers and VMs: from {', '.join(found.get('environmentSources') or []) or 'none found'}",
         f"  hub key:   {key_path}" + ("" if key_exists else " (created first)") + ", added to ~/.ssh/authorized_keys there"
         + (" (replacing its line)" if found.get("hubKeyPresent") else "") + " with restrict and a forced command: it runs only the reader.",
-        "  Then the hub reads the node once through that key and adds it to the registry.",
+        "  Then the hub reads the node once through that key" + ("." if again else " and adds it to the registry."),
         "  Nothing has been changed yet.",
     ])
 
 
-def add_command(node_id, target, port, role, name, config_file=None):
+def add_command(node_id, target, port, role, name, config_file=None, agent_dir=None):
     words = ["python3", "scripts/node_enroll.py"] + (["--config", str(config_file)] if config_file else [])
-    words += ["ssh-add", node_id, "--target", target, "--role", role]
+    words += ["ssh-add", node_id, "--target", target] + (["--role", role] if role else [])
     words += ["--port", str(port)] if port != 22 else []
     words += ["--name", name] if name else []
+    words += ["--agent-dir", agent_dir] if agent_dir else []
     return " ".join(shlex.quote(word) for word in words + ["--yes"])
 
 
+def registered_again(registry, node_id, target, port, host_key):
+    """The registry row when ``node_id`` is an SSH node with this target that ssh-add may reinstall, else None.
+    Refuses an id that is taken by anything else, and a host key that is not the one the hub pins."""
+    row = next((n for n in registry["nodes"] if n["id"] == node_id), None)
+    if row is None:
+        return None
+    if (row.get("transport") != "ssh" or row.get("ssh_target") != target or row.get("ssh_port", 22) != port
+            or row.get("retired_at") or row.get("managed", True) is not True):
+        raise SshAddError(f"{node_id} is already in the registry (running ssh-add again only reinstalls an SSH node that is "
+                          "monitored, with the same --target and --port)")
+    if host_key != row.get("ssh_host_key"):
+        raise SshAddError(f"The host key for {target} in your ~/.ssh/known_hosts is not the one the hub pins for {node_id}. "
+                          "Check the node's fingerprint first; if its key really changed, see \"SSH host key changed\" in "
+                          "the operations guide.")
+    return row
+
+
 def ssh_add(node_id, *, config, target, role, port=22, name=None, assume_yes=False, confirm=None, runner=subprocess.run,
-            reader_factory=SshReader, registry_ops=None, check_only=False, config_file=None):
+            reader_factory=SshReader, registry_ops=None, check_only=False, config_file=None, agent_dir=None):
     """Install the reader, read once, confirm, then register. ``registry_ops`` = (read, with_node, write) for tests.
     ``check_only``: only read the machine and say what would happen; nothing is installed, created or written.
-    ``config_file``: the --config the operator gave, kept in the command the check suggests next."""
+    ``config_file``: the --config the operator gave, kept in the command the check suggests next.
+    ``agent_dir``: where the readers go on the node (default: in its home folder).
+    For a node that is already registered with this target, it only reinstalls the readers and the key line."""
     _, host = split_target(target, port)
+    agent_dir = check_agent_dir(agent_dir)
     read_registry, registry_with_node, write_registry = registry_ops
     registry = read_registry(config.registry)
-    if any(n["id"] == node_id for n in registry["nodes"]):
-        raise SshAddError(f"{node_id} is already in the registry")
     host_key = known_host_key(host, port, runner)
+    again = registered_again(registry, node_id, target, port, host_key) is not None
+    if not again and not role:
+        raise SshAddError("--role is required to add a node: what it does, shown on the dashboard")
     if check_only:
         pubkey_path = Path(str(config.ssh_key) + ".pub")
         key_exists = pubkey_path.exists()
-        found = operator_ssh(target, port, installer_script("check", pubkey_path.read_text().strip() if key_exists else ""), runner)
+        found = operator_ssh(target, port, installer_script("check", pubkey_path.read_text().strip() if key_exists else "", agent_dir),
+                             runner)
         if not found.get("ok"):
             raise SshAddError(found.get("error") or "Reading the machine failed")
         host_print = fingerprint(host_key, runner)
-        text = check_summary(node_id, target, port, role, host_print, found, config.ssh_key, key_exists)
+        text = check_summary(node_id, target, port, role, host_print, found, config.ssh_key, key_exists, again)
+        command = add_command(node_id, target, port, None if again else role, None if again else name, config_file, agent_dir)
         return {"ok": True, "node": node_id, "checked": True, "hostKey": host_print, "summary": text.splitlines(),
-                "next": f"Show this summary to the owner. Only if they approve, run: {add_command(node_id, target, port, role, name, config_file)}"}
+                "next": f"Show this summary to the owner. Only if they approve, run: {command}"}
     pubkey = ensure_key(config.ssh_key, comment=f"labmon-hub@{config.hub_node}", runner=runner)
-    installed = operator_ssh(target, port, installer_script("install", pubkey), runner)
+    installed = operator_ssh(target, port, installer_script("install", pubkey, agent_dir), runner)
     if not installed.get("ok"):
         raise SshAddError(installed.get("error") or "Installing the reader failed")
     node = {"id": node_id, "transport": "ssh", "ssh_target": target, "ssh_port": port}
     reading = first_reading(config, node, host_key, reader_factory)
-    text = summary(node_id, target, port, role, fingerprint(host_key, runner), installed, reading)
+    text = summary(node_id, target, port, role, fingerprint(host_key, runner), installed, reading, again)
+    if again:
+        return {"ok": True, "node": node_id, "transport": "ssh", "reinstalled": True, "hostKey": fingerprint(host_key, runner),
+                "summary": text.splitlines(), "next": "The hub reads the node again at its next poll; no restart is needed."}
     if not (assume_yes or (confirm and confirm(node_id, text))):
         return {"ok": False, "node": node_id, "blocked": "not-approved",
                 "note": "The reader and the hub's restricted key stay on the node; remove them with ssh-remove."}
@@ -315,11 +375,12 @@ def ssh_add(node_id, *, config, target, role, port=22, name=None, assume_yes=Fal
             "next": "The hub starts collecting from the node within one poll; no restart is needed."}
 
 
-def ssh_remove(target, *, config, port=22, runner=subprocess.run):
+def ssh_remove(target, *, config, port=22, runner=subprocess.run, agent_dir=None):
     split_target(target, port)
+    agent_dir = check_agent_dir(agent_dir)
     pubkey_path = Path(str(config.ssh_key) + ".pub")
     if not pubkey_path.exists():
         raise SshAddError(f"{pubkey_path} not found; this hub has no SSH monitoring key")
-    result = operator_ssh(target, port, installer_script("remove", pubkey_path.read_text().strip()), runner)
+    result = operator_ssh(target, port, installer_script("remove", pubkey_path.read_text().strip(), agent_dir), runner)
     return {"ok": bool(result.get("ok")), "target": target, **result,
             "next": "Retire the node in the registry too: python3 scripts/node_registry.py retire <id> --apply"}

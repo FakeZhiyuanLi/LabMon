@@ -234,7 +234,9 @@ def conditions(rules, nodes, checks, devices, now, agents=(), projects=None):
             # Never wait: a changed host key may be an attack, and the hub has stopped reading the node.
             add(f"node:{node['id']}:hostkey", "problem", f"SSH host key of {name} changed; LabMon stopped reading it", 0)
         elif rules["node_offline_minutes"] and node.get("status") in {"offline", "stale"}:
-            add(f"node:{node['id']}:down", "problem", f"{name} is not reporting", rules["node_offline_minutes"] * 60)
+            missing = node.get("error") == "reader_missing"
+            add(f"node:{node['id']}:down", "problem", f"{name} is not reporting" + (
+                ": its reader is missing (rebooted?) - run ssh-add again" if missing else ""), rules["node_offline_minutes"] * 60)
         if node.get("status") != "online":
             continue
         memory = metrics.get("memoryPercent")

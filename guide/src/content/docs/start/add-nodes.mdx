@@ -180,7 +180,8 @@ Use `enroll nas --check` to see the result without registering anything.
 
 Use this for a Linux or macOS machine without Tailscale, or one where the
 Tailscale node setup cannot run (Alpine and other systems without systemd,
-appliance NAS systems, 32-bit Raspberry Pi OS). It needs Python 3.9 or newer
+appliance NAS systems, 32-bit Raspberry Pi OS). For Unraid, TrueNAS, Synology
+and OpenMediaVault, read [NAS appliances](/start/appliances/) first. It needs Python 3.9 or newer
 and an SSH server (on a Mac, turn on **Remote Login**). When `python3` there is
 older (Python 3.6 on Rocky and RHEL 8), it uses a `python3.9` to `python3.14`
 that is installed next to it, for example after `sudo dnf install python3.12`. The hub logs in with a
@@ -229,6 +230,16 @@ if you have no key yet).
    host key fingerprint. Type the node id to add it.
 
 </Steps>
+
+On an appliance whose home folder is lost at reboot, add `--agent-dir` with a
+folder on a disk that persists, for example
+`--agent-dir /boot/config/labmon` on Unraid. The readers and
+`services.json` then go in that folder.
+
+If the node later shows **reader missing** (`reader_missing`), the hub's key
+still works but the readers are gone, for example after a reboot or an OS
+update. Run the same `ssh-add` command again: for a node that is already
+registered it reinstalls the readers and the key line and keeps the record.
 
 To check a machine first, without changing anything, run
 `python3 scripts/labmon.py setup ssh-check admin@nas.lan`.

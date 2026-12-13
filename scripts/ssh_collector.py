@@ -6,7 +6,9 @@ can only fetch readings. The hub pins every node's SSH host key: it writes
 the keys recorded in the registry to its own known_hosts file and connects
 with ``StrictHostKeyChecking=yes``, ignoring the user's SSH config and
 known_hosts. A changed host key is reported as ``host_key_changed``, never
-accepted. Each poll opens one short connection (no shared master
+accepted. A forced command whose reader (or its Python) is gone, as after a
+reboot on an appliance whose home folder lives in memory, is reported as
+``reader_missing``. Each poll opens one short connection (no shared master
 connection: a background master would keep the captured output open).
 """
 from __future__ import annotations
@@ -31,6 +33,10 @@ class HostKeyChanged(OSError):
 
 class SshUnreachable(OSError):
     """SSH could not connect or log in."""
+
+
+class ReaderMissing(ValueError):
+    """The forced command could not start: read_node.py or the Python it names is no longer on the node."""
 
 
 def known_hosts_name(host, port=22):
@@ -86,6 +92,9 @@ class SshReader:
                 raise HostKeyChanged("SSH host key does not match the registry")
             raise SshUnreachable("SSH connection failed")
         output = result.stdout if isinstance(result.stdout, bytes) else str(result.stdout).encode()
+        # python3 says "can't open file" (exit 2) when the script is gone; the shell exits 127 when python3 is.
+        if (result.returncode == 2 and "can't open file" in stderr) or result.returncode == 127:
+            raise ReaderMissing("The node's reader is missing")
         if result.returncode != 0 or len(output) > MAX_OUTPUT:
             raise ValueError("Node reader failed")
         document = json.loads(output)

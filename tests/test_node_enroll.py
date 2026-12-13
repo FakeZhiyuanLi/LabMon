@@ -5,6 +5,7 @@ import datetime as dt
 import json
 import subprocess
 from pathlib import Path
+import shutil
 import tarfile
 import tempfile
 import unittest
@@ -261,7 +262,9 @@ class PrepareNodeTests(EnrollTestBase):
         plist = prepare_node.launchd_plist(argv)
         self.assertIn("<string>192.0.2.9</string>", plist)
         self.assertIn(prepare_node.LAUNCHD_LABEL, plist)
-        self.assertIn("ProtectHome=read-only", prepare_node.systemd_unit(argv))
+        unit = prepare_node.systemd_unit(argv)
+        self.assertIn("NoNewPrivileges=true", unit)
+        self.assertIn("MemoryMax=256M", unit)
         self.assertIn("--disable-check-update", argv)  # the node asks PyPI nothing
 
     def test_collector_answers_only_to_its_own_tailnet_address(self):
@@ -297,16 +300,21 @@ class PrepareNodeTests(EnrollTestBase):
         with patch.object(prepare_node.shutil, "which", return_value=None):
             self.assertEqual(prepare_node.collector_python((3, 9)), (prepare_node.sys.executable, (3, 9)))
 
-    def install_collector(self, venv_python, chosen):
-        """Run install_glances with a venv on ``venv_python`` (None: no venv) while ``chosen`` is the best interpreter."""
+    def install_collector(self, venv_python, chosen, lib=None, imports_fail=False):
+        """Run install_glances with a venv on ``venv_python`` (None: no venv) while ``chosen`` is the best interpreter.
+        ``lib``: the venv's lib/pythonX.Y (default: venv_python's); ``imports_fail``: its pip or Glances is broken."""
         agent, calls = self.root / "agent", []
+        shutil.rmtree(agent, ignore_errors=True)
         if venv_python:
             (agent / "venv/bin").mkdir(parents=True)
             (agent / "venv/bin/pip").write_text("")
+            (agent / "venv/bin/glances").write_text("")
+            (agent / "venv/lib" / ("python%d.%d" % (lib or venv_python))).mkdir(parents=True)
 
         def run(argv, timeout=None):
             calls.append([str(word) for word in argv])
-            return prepare_node.subprocess.CompletedProcess(argv, 0, "", "")
+            failed = imports_fail and argv[1:2] == ["-c"] and "import pip" in argv[2]
+            return prepare_node.subprocess.CompletedProcess(argv, 1 if failed else 0, "", "")
         with patch.object(prepare_node, "AGENT_DIR", agent), patch.object(prepare_node, "HOME", self.root), \
              patch.object(prepare_node, "run", run), patch.object(prepare_node, "is_macos", return_value=False), \
              patch.object(prepare_node, "python_version", return_value=venv_python), \
@@ -316,7 +324,7 @@ class PrepareNodeTests(EnrollTestBase):
 
     def test_an_old_collector_is_rebuilt_on_a_newer_python_and_restarted(self):
         result, calls = self.install_collector((3, 9), ("/opt/py/python3.12", (3, 12)))
-        self.assertEqual(calls[0][:4], ["/opt/py/python3.12", "-m", "venv", "--clear"])
+        self.assertIn(["/opt/py/python3.12", "-m", "venv", "--clear"], [call[:4] for call in calls])
         pip = next(call for call in calls if call[0].endswith("venv/bin/pip"))
         self.assertIn("--require-hashes", pip)
         self.assertIn(["systemctl", "--user", "restart", prepare_node.SYSTEMD_UNIT], calls)
@@ -328,6 +336,53 @@ class PrepareNodeTests(EnrollTestBase):
         self.assertFalse(any("venv" in call[:3] and "-m" in call for call in calls))  # no rebuild
         self.assertTrue(any(call[0].endswith("venv/bin/pip") for call in calls))
         self.assertEqual(result["python"], "3.12")
+
+    def test_a_venv_broken_by_a_python_upgrade_is_rebuilt(self):
+        # python3 went from 3.12 to 3.13 under the venv: its python runs, but its packages are in lib/python3.12.
+        result, calls = self.install_collector((3, 13), ("/usr/bin/python3.13", (3, 13)), lib=(3, 12))
+        self.assertEqual(calls[0][:4], ["/usr/bin/python3.13", "-m", "venv", "--clear"])
+        self.assertEqual(result["python"], "3.13")
+        # its interpreter imports neither pip nor Glances any more
+        result, calls = self.install_collector((3, 12), ("/usr/bin/python3.12", (3, 12)), imports_fail=True)
+        self.assertTrue(any(call[1:4] == ["-m", "venv", "--clear"] for call in calls))
+        # and the interpreter is gone altogether
+        result, calls = self.install_collector(None, ("/usr/bin/python3.13", (3, 13)))
+        self.assertEqual(calls[0][1:4], ["-m", "venv", "--clear"])
+
+    def test_a_working_venv_is_checked_by_importing_pip_and_glances(self):
+        result, calls = self.install_collector((3, 12), ("/usr/bin/python3.12", (3, 12)))
+        self.assertIn(["-c", "import pip, glances"], [call[1:3] for call in calls])
+        self.assertFalse(any(call[1:4] == ["-m", "venv", "--clear"] for call in calls))
+
+    def test_the_venv_points_at_the_versioned_interpreter(self):
+        with tempfile.TemporaryDirectory() as temp:
+            bin_dir = Path(temp) / "bin"
+            bin_dir.mkdir()
+            (bin_dir / "python3.12").write_text("")
+            (bin_dir / "python3").symlink_to("python3.12")
+            self.assertEqual(prepare_node.versioned_python(bin_dir / "python3", (3, 12)), str(bin_dir / "python3.12"))
+            self.assertEqual(prepare_node.versioned_python(bin_dir / "python3.12", (3, 12)), str(bin_dir / "python3.12"))
+            # a python3 with no versioned name next to it: its real file, when that has one
+            other = Path(temp) / "other"
+            other.mkdir()
+            (other / "python3").symlink_to(bin_dir / "python3.12")
+            self.assertEqual(prepare_node.versioned_python(other / "python3", (3, 13)), str((bin_dir / "python3.12").resolve()))
+            (other / "plain").write_text("")
+            self.assertEqual(prepare_node.versioned_python(other / "plain", (3, 12)), str(other / "plain"))
+
+    def test_the_service_unit_is_not_sandboxed_into_a_user_namespace(self):
+        # PrivateTmp, ProtectSystem and ProtectHome in a user unit put Glances in a user namespace, where other users'
+        # processes show as nobody and rootless Podman cannot run.
+        unit = prepare_node.systemd_unit(["/a/venv/bin/glances", "-w"])
+        for directive in ("PrivateTmp", "ProtectSystem", "ProtectHome", "PrivateUsers"):
+            self.assertNotIn(directive, unit)
+        self.assertIn("NoNewPrivileges=true", unit)
+        pre = next(line for line in unit.splitlines() if line.startswith("ExecStartPre="))
+        self.assertIn(f"{prepare_node.AGENT_DIR}/venv/bin/python -c \"import glances\" ||", pre)
+        self.assertIn("prepare_node.py update", pre)
+        message = pre.split("echo ", 1)[1]
+        for character in "$%'\\":
+            self.assertNotIn(character, message.rsplit("'", 1)[0])  # systemd would expand or unquote these
 
     def test_python_3_9_still_installs_but_says_what_is_wrong(self):
         result, calls = self.install_collector(None, (prepare_node.sys.executable, (3, 9)))
