@@ -257,10 +257,12 @@ the alert list (marked **Muted**) and in the activity feed; only their
 messages are held back. If an alert that fired while muted still holds when
 the mute ends, it is sent then; if it cleared meanwhile, nothing is sent.
 An alert that was sent before the mute and clears during it sends no
-resolve message either. A message about a muted alert that was held for
-quiet hours or waiting for another try is not sent while the mute lasts, and
-is dropped if the alert clears during the mute. `labmon alerts silence`, `silences` and
-`unsilence` are other names for these commands.
+resolve message either. A firing message that was held for quiet hours or
+waiting for another try when its alert was muted is dropped: if the alert
+still holds when the mute ends, it is sent then (to every target, so one
+that got it before the mute gets it again); if it clears during the mute,
+nothing is sent. `labmon alerts silence`, `silences` and `unsilence` are
+other names for these commands.
 The alert list shows the mutes in effect with an **Unmute** button, and the
 activity feed records who muted what. Muting needs the `write` role; without
 an access policy, only the hub machine can mute, as with Settings.

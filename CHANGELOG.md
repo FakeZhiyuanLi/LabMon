@@ -101,8 +101,10 @@ Alerts and notifications:
   ntfy, Home Assistant and Apprise.
 - **A storm is one line** in the activity feed, not one line per alert.
 - Messages for an alert that was muted, or that cleared while muted, are not
-  sent later from the quiet-hours hold or the retry queue, and a retry that
-  falls due during quiet hours waits for them to end.
+  sent later from the quiet-hours hold or the retry queue; a firing message
+  dropped this way is sent when the mute ends if the alert still holds. A
+  retry that falls due during quiet hours waits for them to end, and a
+  resolve held meanwhile still cancels it.
 
 Nodes:
 

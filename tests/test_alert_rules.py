@@ -401,6 +401,52 @@ class WithdrawTests(StoreCase):
         self.clock[0] = local(7, 1) + 86400
         notifier.flush(self.clock[0])
         self.assertEqual(sent, [])
+        # The target was never told: it still holds when the mute ends, so it is sent then, and its resolve after.
+        self.clock[0] = local(8, 31) + 86400
+        engine.step([online(diskPercent=95)], {}, [], now=self.clock[0])
+        notifier.flush(self.clock[0])
+        self.assertEqual(len(sent), 1)
+        self.assertNotIn(alerts.NOT_SENT, sent[0])
+        self.clock[0] += 600
+        engine.step([online(diskPercent=50)], {}, [], now=self.clock[0])
+        notifier.flush(self.clock[0])
+        self.assertEqual(len(sent), 2)
+        self.assertNotIn(alerts.NOT_SENT, sent[1])
+
+    def test_a_held_firing_dropped_while_muted_sends_nothing_if_it_cleared_when_the_mute_ends(self):
+        sent, start = [], local(23, 0)
+        engine, notifier = self.fire_held_message(sent, start)
+        self.clock[0] = start + 1800
+        self.alerts.add_mute(node="alpha", hours=9)  # until 08:30
+        self.clock[0] = local(7, 1) + 86400
+        notifier.flush(self.clock[0])
+        self.clock[0] = local(8, 31) + 86400
+        engine.step([online(diskPercent=50)], {}, [], now=self.clock[0])
+        notifier.flush(self.clock[0])
+        self.assertEqual(sent, [])
+
+    def test_a_retried_firing_dropped_while_muted_is_sent_when_the_mute_ends(self):
+        sent, fail = [], [True]
+
+        def sender(target, event):
+            if fail[0]:
+                raise OSError("down")
+            sent.append(event["text"])
+        engine, notifier = self.engine(sender)
+        for offset in (0, 200):
+            self.clock[0] = NOW + offset
+            engine.step([online(diskPercent=95)], {}, [], now=NOW + offset)
+            notifier.flush(NOW + offset)
+        self.alerts.add_mute(node="alpha", hours=1)
+        fail[0] = False
+        self.clock[0] = NOW + 400
+        notifier.flush(NOW + 400)  # the retry falls due while muted: dropped
+        self.assertEqual((sent, notifier.retrying[0]), ([], {}))
+        self.clock[0] = NOW + 200 + 3601
+        engine.step([online(diskPercent=95)], {}, [], now=self.clock[0])
+        notifier.flush(self.clock[0])
+        self.assertEqual(len(sent), 1)
+        self.assertNotIn(alerts.NOT_SENT, sent[0])
 
     def test_an_alert_that_resolves_while_muted_drops_its_retry(self):
         sent, fail = [], [True]

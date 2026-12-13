@@ -849,7 +849,9 @@ class Notifier:
 
     An alert that stops mattering before its message went out is withdrawn (withdraw()): an agent you answered, or
     an alert that resolved while muted. Its waiting, held and retried messages are dropped, and nothing is sent. A
-    firing message that is held or retried is also dropped while its alert is muted (``mute_check``)."""
+    firing message that is held or retried is also dropped while its alert is muted (``mute_check``); if it was the
+    first news of the alert, the alert counts as never told (``untold``), so it is sent when the mute ends if it
+    still holds, and nothing is sent if it cleared meanwhile."""
 
     def __init__(self, targets, sender=send, batch_seconds=BATCH_SECONDS):
         self.targets, self.sender, self.batch_seconds = tuple(targets), sender, batch_seconds
@@ -864,6 +866,7 @@ class Notifier:
         self.held = [OrderedDict() for _ in self.targets]  # quiet hours: key -> event, sent when they end
         self.withdrawn = set()  # keys to drop from every queue; filled by withdraw(), emptied by the sending thread
         self.mute_check = None  # () -> function(key) -> bool, whether an alert is muted now; set by AlertEngine
+        self.untold = None  # function(key): a first firing message was dropped while muted; set by AlertEngine
 
     def notify(self, event):
         if not self.targets:
@@ -902,6 +905,18 @@ class Notifier:
         except Exception as error:  # the database may be busy: send rather than lose the message
             print(f"labmon: could not read alert mutes ({type(error).__name__})", file=sys.stderr, flush=True)
             return None
+
+    def _not_told(self, index, key):
+        """A first firing message for this target was dropped because its alert is muted."""
+        unsent = self.unsent[index]  # if the alert is not marked untold below, a later resolve says it was not sent
+        unsent[key] = True
+        while len(unsent) > MAX_PENDING:
+            unsent.popitem(last=False)
+        try:
+            if self.untold:
+                self.untold(key)
+        except Exception as error:  # the database may be busy
+            print(f"labmon: could not mark a muted alert as not sent ({type(error).__name__})", file=sys.stderr, flush=True)
 
     def next_retry(self, now=None):
         """When the earliest failed message is due again, or the earliest held message can go out; or None."""
@@ -1006,7 +1021,14 @@ class Notifier:
                             _merge(held, newer, what)
             items = self._for_target(index, self._route(index, batch, now), now)
             if muted:  # muted after it was held or queued for a retry: not sent while the mute lasts
-                items = [item for item in items if not (item[0]["status"] == "firing" and muted(item[0]["key"]))]
+                kept = []
+                for item in items:
+                    event = item[0]
+                    if event["status"] != "firing" or not muted(event["key"]):
+                        kept.append(item)
+                    elif not event["text"].endswith(STILL):  # the target was never told: say it when the mute ends
+                        self._not_told(index, event["key"])
+                items = kept
             if not items:
                 continue
             attempted = True
@@ -1165,6 +1187,12 @@ class AlertStore:
             db.execute("DELETE FROM alert_mutes WHERE until <= ?", (now,))
         return events
 
+    def untold(self, key):
+        """A firing message about this alert was dropped while it was muted: it counts as never told, so it is sent
+        when its mute ends if it still holds (as for an alert that fired while muted)."""
+        with self.tracker.connection(True) as db:
+            db.execute("UPDATE alerts SET last_notified=NULL WHERE key=? AND fired_at IS NOT NULL AND resolved_at IS NULL", (key,))
+
     def active_keys(self):
         """Alerts that have fired and not resolved (not the ones still waiting to fire)."""
         with self.tracker.connection() as db:
@@ -1234,6 +1262,8 @@ class AlertEngine:
         self.notifier = notifier or Notifier(config.targets)
         if getattr(self.notifier, "mute_check", False) is None:
             self.notifier.mute_check = self.store.muted
+        if getattr(self.notifier, "untold", False) is None:
+            self.notifier.untold = self.store.untold
         self.last_step, self.usual_interval = None, None
 
     def _watching_gap(self, now):
