@@ -356,12 +356,17 @@ class HookTests(unittest.TestCase):
             sleep = lambda seconds: clock.__setitem__(0, clock[0] + seconds)
             self.assertTrue(hook.watch({}, {}, "Build 142 is underway.", "s1", dict(memory), [999999], cache, clock=lambda: clock[0], sleep=sleep))
             self.assertEqual(sent, [("stop", "Build 142 is underway.", 5, True)], "a numbered report, tried again if the hub is away")
+            # The background report did not reach the hub: the watcher sends it again while the shells run.
+            sent[:], running[:] = [], [True, False]
+            Path(cache).write_text(json.dumps({**memory, "unsent": True}))
+            self.assertTrue(hook.watch({}, {}, "Build 142 is underway.", "s1", dict(memory), [999999], cache, clock=lambda: clock[0], sleep=sleep))
+            self.assertEqual(sent, [("background", "Build 142 is underway.", 4, None), ("stop", "Build 142 is underway.", 5, True)])
             self.assertEqual(json.loads(Path(cache).read_text())["state"], "finished")
             # The agent picked up again (a tool call rewrote the cache): the watcher leaves it alone.
             Path(cache).write_text(json.dumps({"state": "working", "sent": 1200.0}))
-            running[:] = [True]
+            running[:], sent[:] = [True], []
             self.assertFalse(hook.watch({}, {}, "", "s1", dict(memory), [999999], cache, clock=lambda: clock[0], sleep=sleep))
-            self.assertEqual(len(sent), 1)
+            self.assertEqual(sent, [])
 
     def test_the_last_message_comes_from_a_claude_or_codex_transcript(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -376,13 +381,13 @@ class HookTests(unittest.TestCase):
             self.assertEqual(hook.last_message({"transcript_path": str(codex)}), "Tests pass.")
             self.assertEqual(hook.last_message({"transcript_path": str(Path(temp) / "missing")}), "")
 
-    def serve(self, reply=lambda message: {"jsonrpc": "2.0", "id": 1, "result": {}}):
+    def serve(self, reply=lambda message: {"jsonrpc": "2.0", "id": 1, "result": {}}, status=200):
         seen = []
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_POST(self):
                 seen.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
-                self.send_response(200)
+                self.send_response(status)
                 self.send_header("Content-Type", "application/json")
                 self.end_headers()
                 self.wfile.write(json.dumps(reply(seen[-1])).encode())
@@ -410,8 +415,8 @@ class HookTests(unittest.TestCase):
                              capture_output=True, text=True, check=True)
         self.assertEqual(out.stdout.strip(), "[]")
         self.assertEqual(hook.parse_args(["--tool", "codex", "--url=http://h/mcp", "--foreground"]),
-                         {"tool": "codex", "url": "http://h/mcp", "foreground": True, "child": False})
-        self.assertTrue(hook.parse_args(["--child"])["child"])
+                         {"tool": "codex", "url": "http://h/mcp", "foreground": True, "child": ""})
+        self.assertEqual(hook.parse_args(["--child", "/tmp/job-1.json"])["child"], "/tmp/job-1.json")
         self.assertEqual(hook.parse_args(["--tool", "gpt"])["tool"], "other")
 
     def test_a_finished_turn_without_its_message_reads_the_transcript(self):
@@ -497,11 +502,48 @@ class HookTests(unittest.TestCase):
                 self.assertTrue(json.loads(Path(cache).read_text())["unsent"])
                 self.assertEqual(len(tries), 1)
 
+    def test_a_refusal_is_not_tried_again(self):
+        # A login without the role (403) or a wrong address (404) will not change: one try, nothing marked unsent.
+        for status in (403, 404):
+            url, seen = self.serve(status=status)
+            with tempfile.TemporaryDirectory() as temp:
+                cache = os.path.join(temp, "claude-s1")
+                memory = {"state": "finished", "sent": 1000.0, "seq": 7}
+                Path(cache).write_text(json.dumps({**memory, "unsent": True}))
+                with mock.patch.object(hook, "CACHE", temp):
+                    self.assertFalse(hook.report({"url": url, "tool": "claude"}, {"cwd": temp}, "stop", "Done.", "s1", memory, cache,
+                                                 retry=True, sleep=lambda seconds: self.fail("tried again")))
+                self.assertEqual(len(seen), 1, status)
+                self.assertNotIn("unsent", json.loads(Path(cache).read_text()), status)
+        import urllib.error
+        for code, expected in ((403, False), (404, False), (400, False), (408, True), (429, True), (500, True), (503, True)):
+            self.assertEqual(hook.transient(urllib.error.HTTPError("u", code, "x", {}, None)), expected, code)
+        self.assertTrue(hook.transient(urllib.error.URLError("refused")))
+        self.assertTrue(hook.transient(TimeoutError()))
+        self.assertFalse(hook.transient(KeyError("x")))
+
     def test_an_older_hub_gets_the_report_without_its_time_and_number(self):
         refused = {"jsonrpc": "2.0", "id": 1, "result": {"isError": True, "content": [{"type": "text", "text": "{\"error\": \"invalid_request\", \"message\": \"unknown: at, seq\"}"}]}}
         url, seen = self.serve(lambda message: refused if "seq" in message["params"]["arguments"] else {"jsonrpc": "2.0", "id": 1, "result": {}})
-        hook.deliver(url, {"event": "prompt", "at": 1.0, "seq": 1})
-        self.assertEqual([sorted(m["params"]["arguments"]) for m in seen], [["at", "event", "seq"], ["event"]])
+        with tempfile.TemporaryDirectory() as temp, mock.patch.object(hook, "CACHE", temp):
+            hook.deliver(url, {"event": "prompt", "at": 1.0, "seq": 1})
+            self.assertEqual([sorted(m["params"]["arguments"]) for m in seen], [["at", "event", "seq"], ["event"]])
+            # That hub is remembered for a while: the next report goes out once, without them.
+            hook.deliver(url, {"event": "tool", "at": 2.0, "seq": 2})
+            self.assertEqual(sorted(seen[-1]["params"]["arguments"]), ["event"])
+            self.assertEqual(len(seen), 3)
+            # Another hub, or the same one after an hour, gets them again.
+            marker = os.path.join(temp, hook.OLD_HUB)
+            os.utime(marker, (0, 0))
+            hook.deliver(url, {"event": "tool", "at": 3.0, "seq": 3})
+            self.assertEqual(sorted(seen[3]["params"]["arguments"]), ["at", "event", "seq"])
+
+    def test_a_cache_that_cannot_be_replaced_leaves_no_temp_file(self):
+        with tempfile.TemporaryDirectory() as temp:
+            cache = os.path.join(temp, "claude-s1")
+            with mock.patch.object(hook.os, "replace", side_effect=PermissionError("in use")):
+                hook.save(cache, {"state": "working"})
+            self.assertEqual(os.listdir(temp), [])
 
     def test_without_fork_a_detached_copy_reports(self):
         # Windows has no fork: the hook hands the report to a detached copy of itself and returns at once.
@@ -515,6 +557,11 @@ class HookTests(unittest.TestCase):
                 if seen:
                     break
                 threading.Event().wait(0.1)
+            for _ in range(50):  # the copy deletes its job file once it has read it
+                if not [n for n in os.listdir(os.path.join(temp, "cache")) if n.startswith("job-")]:
+                    break
+                threading.Event().wait(0.1)
+            self.assertEqual(sorted(os.listdir(os.path.join(temp, "cache"))), ["claude-s7"])
         arguments = seen[0]["params"]["arguments"]
         self.assertEqual((arguments["event"], arguments["host"], arguments["session"], arguments["seq"]), ("prompt", "win1", "s7", 1))
 

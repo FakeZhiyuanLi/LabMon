@@ -457,7 +457,7 @@ the spec format and notes for each provider are in
 ### 5. Watch your coding agents
 
 Install the agent hooks for Claude Code or Codex on the machine where the
-agent runs, Windows included:
+agent runs, Windows included (experimental there):
 
 ```sh
 python3 scripts/labmon.py hooks install --claude --codex --url http://hub.<tailnet>:8187/mcp

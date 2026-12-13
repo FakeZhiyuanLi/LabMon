@@ -34,8 +34,8 @@ Tailscale.
 ### Does it work on Windows?
 
 Windows cannot be the hub or a node. WSL works only while Windows is on and
-WSL runs. The agent hooks do work on Windows, so Claude Code and Codex there
-show on the Agents page; see [Install the agent hooks](/agents/hooks/#windows). Windows machines still appear on the **Tailnet** page, and you can
+WSL runs. The agent hooks run on Windows (experimental), so Claude Code and
+Codex there show on the Agents page; see [Install the agent hooks](/agents/hooks/#windows). Windows machines still appear on the **Tailnet** page, and you can
 watch their services with an HTTP or TCP [health check](/dashboard/layout/#health-checks)
 after you add them to `check_hosts`. BSD, phones and TVs are the same.
 

@@ -34,18 +34,26 @@ Give `--claude`, `--codex` or both. The command:
 3. copies each file it changes to `<file>.labmon-backup-<time>` first.
 
 Your other hooks and settings stay as they are. A LabMon entry that is
-already there is updated where it is (a `VAR=value` before the command, such
-as `LABMON_HOST_NAMES=laptop`, is kept), and a second copy of it is removed.
-Running the command again changes nothing, so it is also how you move the
-hooks to a new hub address or update the scripts after you update LabMon.
+already there is updated where it is, and a second copy of it is removed. The
+update keeps a `VAR=value` before the command (such as
+`LABMON_HOST_NAMES=laptop`) and the Python the entry starts (such as
+`/usr/bin/python3`), unless you give `--python`; new entries start Python
+the same way. If the settings file is a
+link (from a dotfiles manager), the file it points to is changed and backed
+up, and the link stays.
+
+Running the command again with the same options changes nothing. Run it with
+a new `--url` to move the hooks to a new hub address, and again after you
+update LabMon to update the scripts. Codex asks you to trust each hook again
+when its command changes.
 
 Options:
 
 | Option | What it does |
 |---|---|
-| `--dry-run` | Print the changes and the resulting file, and change nothing |
+| `--dry-run` | Print the changes and the new hook lists (not the rest of the file, which can hold keys), and change nothing |
 | `--no-context` | Install only the agent state hook |
-| `--python CMD` | How the agent starts Python. Default `python3`, on Windows `py -3` |
+| `--python CMD` | How the agent starts Python. Default `python3`, on Windows `py -3`; without it, an existing LabMon entry keeps its own |
 | `--dir DIR` | Where the scripts go. Default `~/.local/share/labmon-agent` |
 
 `$LABMON_MCP_URL` can replace `--url`.
@@ -65,7 +73,9 @@ named `test` then shows on the Agents page.
 
 ## Windows
 
-The hooks work on Windows (Windows cannot be the hub or a node). Install
+The hooks run on Windows (Windows cannot be the hub or a node). Windows
+support is experimental: it has not been tested on a Windows machine yet, so
+please report what you find. Install
 Python from python.org, which includes the `py` launcher, and run in
 PowerShell, in the LabMon folder:
 
@@ -77,11 +87,14 @@ The scripts go to `%USERPROFILE%\.local\share\labmon-agent\`, and each hook
 command looks like this:
 
 ```
-py -3 "C:/Users/you/.local/share/labmon-agent/labmon_agent_state.py" --tool claude --url http://hub.<tailnet>:8187/mcp
+py -3 C:/Users/you/.local/share/labmon-agent/labmon_agent_state.py --tool claude --url http://hub.<tailnet>:8187/mcp
 ```
 
-Windows has no `fork`, so the hook starts a detached copy of itself to send
-the report and returns at once; the agent does not wait for the hub. To name
+The path is in double quotes when it has spaces.
+
+Windows has no `fork`, so the hook writes the report to a file in its cache
+folder and starts a detached copy of itself to send it, then returns at once;
+the agent does not wait for the hub. To name
 the machine on the page, set `LABMON_HOST_NAMES` for your user
 (`setx LABMON_HOST_NAMES laptop`) and restart the agent.
 
@@ -133,9 +146,20 @@ seconds and prints nothing. The agent state hook sends every report from a backg
 process; if the hub is asleep or restarting, it marks the report unsent and:
 
 - the background process tries again after 5 seconds, then less and less
-  often (at most every 2 minutes), for up to six hours;
-- the next hook call sends the session's current state at once.
+  often (at most every 2 minutes), for up to an hour;
+- the next hook call sends the session's current state. While the agent
+  works, that is the first tool call 5 seconds or more after the last try
+  (normally tool calls are sent at most every 15 seconds).
+
+Only a hub that cannot be reached, a timeout or a busy hub (HTTP 408, 429
+or 5xx) is tried again. A refusal that will not change, such as 403 (the
+machine's login does not have the role) or 404 (a wrong `--url`), is not:
+try the hook by hand with `--foreground` to see the error.
 
 Each report carries the time of the event and its number in the session, so
 the hub ignores one that arrives after a newer one. A report that was late
-cannot bring back a **Needs you** card the agent already moved past.
+cannot bring back a **Needs you** card the agent already moved past. The hub
+takes a report that is newer by either its time or its number, so a report
+still gets through after the hook's cache is cleared (the numbers start
+again) or the machine's clock steps back. The cost is that a late report can
+also get through in that moment; the next report puts the state right.

@@ -11,8 +11,8 @@ python3 scripts/labmon.py hooks install --claude --codex --url http://hub.<tailn
 
 It copies both scripts to `~/.local/share/labmon-agent/` and merges LabMon's
 entries into `~/.claude/settings.json` and `~/.codex/hooks.json`, with a
-backup and without touching your other hooks. `--dry-run` shows the changes
-first. The steps, the Windows commands and the JSON for installing by hand
+backup and without touching your other hooks. `--dry-run` shows the changed
+hook lists first. The steps, the Windows commands and the JSON for installing by hand
 are in [Install the agent hooks](../../docs/agent-hooks.md).
 
 ## Session-start hook: shared project context
@@ -53,7 +53,7 @@ model and effort, Git branch and number of changed files, context size (and
 window, for Codex), tokens used, tool calls and the last tool's name. It never
 sends the conversation. Tool calls are counted locally and sent at most every
 15 seconds while the agent works, and every report goes out from a background
-process (on Windows, a detached copy of the script), so the agent never waits
+process (on Windows, a detached copy of the script; experimental), so the agent never waits
 for the hub. A hook call costs the agent about 35 ms, essentially Python's
 start-up: Git, the transcript and the web client are only touched in the
 background process. The hub adds turns, a running clock for the current turn,
@@ -73,7 +73,8 @@ PermissionRequest, PostToolUse and Stop.
 
 When the hub cannot be reached, the report is marked unsent in the hook's
 cache (`~/.cache/labmon-agent-state`). The background process tries again for
-up to six hours, and the next hook call sends the current state at once. Each
+up to an hour, and the next hook call sends the current state (a refusal such
+as 403 or 404 is not tried again). Each
 report carries the event's time and its number in the session (`at`, `seq`),
 and the hub ignores a report older than the last one it applied, so a late
 report cannot bring back a stale **Needs you** card. A hub too old to know

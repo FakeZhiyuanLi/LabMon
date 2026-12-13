@@ -70,14 +70,51 @@ class HooksInstallTests(unittest.TestCase):
         settings = json.loads(self.codex.read_text())
         self.assertEqual(settings["model"], "o5")
         self.assertEqual(settings["hooks"]["PreCompact"], original["hooks"]["PreCompact"])
-        new = f"LABMON_HOST_NAMES=laptop python3 {self.scripts / 'labmon_agent_state.py'} --tool codex --url {URL}"
-        self.assertEqual(self.commands(self.codex, "SessionStart"), ["bash mine.sh", new], "updated in place, its variable kept")
+        new = f"LABMON_HOST_NAMES=laptop /usr/bin/python3 {self.scripts / 'labmon_agent_state.py'} --tool codex --url {URL}"
+        self.assertEqual(self.commands(self.codex, "SessionStart"), ["bash mine.sh", new], "updated in place, its variable and Python kept")
         self.assertEqual(self.commands(self.codex, "Stop"), [new, "notify-send done"], "the second LabMon entry is gone, the rest stays")
         self.assertEqual(sorted(settings["hooks"]), ["PermissionRequest", "PostToolUse", "PreCompact", "SessionStart", "Stop", "UserPromptSubmit"])
+        self.assertTrue(self.commands(self.codex, "PostToolUse")[0].startswith("/usr/bin/python3 "), "a new entry starts Python the same way")
         backups = list(self.codex.parent.glob("hooks.json.labmon-backup-*"))
         self.assertEqual([json.loads(b.read_text()) for b in backups], [original])
         self.assertIn("[features]\n    hooks = true", out)
         self.assertIn("trust each new or changed hook", out)
+        # --python replaces the interpreter; the variable before it stays.
+        self.assertEqual(self.run_cli("--codex", "--url", URL, "--no-context", "--python", "python3.12")[0], 0)
+        self.assertEqual(self.commands(self.codex, "Stop")[0], new.replace("/usr/bin/python3", "python3.12"))
+
+    def test_the_interpreter_of_an_existing_entry_is_read_from_its_command(self):
+        for existing, expected in (("/usr/bin/python3 /a/labmon_agent_state.py --tool claude", "/usr/bin/python3"),
+                                   ('py -3 "C:/Ann Lee/labmon_agent_state.py" --url x', "py -3"),
+                                   ("/a/labmon_agent_state.py --tool claude", ""),
+                                   ('bash -c "python3 /a/labmon_agent_state.py --tool claude"', ""),
+                                   ("python3 /a/labmon_agent_state.py.bak", "")):
+            self.assertEqual(labmon_hooks.interpreter(existing, "labmon_agent_state.py"), expected, existing)
+
+    def test_a_linked_settings_file_is_changed_where_it_points(self):
+        # Dotfiles managers (stow, chezmoi, home-manager) link the file: the link stays, its target changes.
+        target = self.home / "dotfiles" / "settings.json"
+        target.parent.mkdir()
+        target.write_text(json.dumps({"model": "opus"}))
+        self.claude.parent.mkdir()
+        self.claude.symlink_to(target)
+        self.assertEqual(self.run_cli("--claude", "--url", URL)[0], 0)
+        self.assertTrue(self.claude.is_symlink())
+        self.assertIn("Stop", json.loads(target.read_text())["hooks"])
+        self.assertEqual([json.loads(b.read_text()) for b in target.parent.glob("settings.json.labmon-backup-*")], [{"model": "opus"}])
+        self.assertEqual(list(self.claude.parent.glob("*labmon-backup*")), [])
+
+    def test_backups_in_the_same_second_are_all_kept_and_the_mode_stays(self):
+        self.claude.parent.mkdir()
+        self.claude.write_text("{}")
+        self.claude.chmod(0o600)
+        now = labmon_hooks.dt.datetime(2026, 12, 1, 9, 0, 0)
+        for value in ({"a": 1}, {"a": 2}):
+            labmon_hooks.write_settings(self.claude, value, now)
+        backups = sorted(self.claude.parent.glob("settings.json.labmon-backup-*"))
+        self.assertEqual([b.name for b in backups], ["settings.json.labmon-backup-20261201-090000", "settings.json.labmon-backup-20261201-090000-2"])
+        self.assertEqual([json.loads(b.read_text()) for b in backups], [{}, {"a": 1}])
+        self.assertEqual(self.claude.stat().st_mode & 0o777, 0o600)
 
     def test_a_dry_run_changes_nothing(self):
         code, out, _ = self.run_cli("--claude", "--codex", "--url", URL, "--dry-run")
@@ -86,6 +123,15 @@ class HooksInstallTests(unittest.TestCase):
         self.assertIn("would change", out)
         self.assertIn('"PermissionRequest"', out)
         self.assertIn("Dry run: nothing was written.", out)
+        # Only the changed hook lists are printed: settings often hold keys, and this output gets pasted.
+        self.claude.parent.mkdir()
+        self.claude.write_text(json.dumps({"env": {"ANTHROPIC_API_KEY": "sk-secret"}, "apiKeyHelper": "pass show key",
+                                           "hooks": {"PreCompact": [{"hooks": [{"type": "command", "command": "keep.sh"}]}]}}))
+        code, out, _ = self.run_cli("--claude", "--url", URL, "--dry-run")
+        self.assertEqual(code, 0)
+        for hidden in ("sk-secret", "pass show key", "keep.sh"):
+            self.assertNotIn(hidden, out)
+        self.assertIn('"UserPromptSubmit"', out)
 
     def test_bad_settings_or_address_stop_before_anything_is_written(self):
         self.claude.parent.mkdir()

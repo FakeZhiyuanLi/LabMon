@@ -6,9 +6,10 @@
 Run it on the machine where the agent runs, which need not be the hub. It copies the two hook
 scripts (integrations/hooks) to ~/.local/share/labmon-agent/ and merges LabMon's entries into
 ~/.claude/settings.json ($CLAUDE_CONFIG_DIR) or ~/.codex/hooks.json ($CODEX_HOME). Other hooks and
-settings stay as they are; a LabMon entry that is already there is updated where it is; the file is
-copied to <file>.labmon-backup-<time> before it changes. Running it again changes nothing.
---dry-run prints the result and changes nothing. Standard library only.
+settings stay as they are; a LabMon entry that is already there is updated where it is (keeping its
+Python and any VAR=value before it, unless --python is given); the file is copied to
+<file>.labmon-backup-<time> before it changes. Running it again with the same options changes nothing.
+--dry-run prints the changed hook lists and changes nothing. Standard library only.
 """
 from __future__ import annotations
 
@@ -63,31 +64,54 @@ def quote(text):
     return shlex.quote(text)
 
 
-def command(python, script, *args):
+def tail(script, *args):
+    """The command after the interpreter: the script and its arguments."""
     path = script.as_posix() if os.name == "nt" else str(script)
-    return " ".join([python, quote(path), *(quote(a) for a in args)])
+    return " ".join([quote(path), *(quote(a) for a in args)])
+
+
+def command(python, script, *args):
+    return f"{python} {tail(script, *args)}"
 
 
 def entries(agent, folder, url, python, context=True):
-    """(event, matcher, script name, command) for every hook LabMon wants in this agent's settings."""
-    state = command(python, folder / STATE, "--tool", agent, "--url", url)
-    out = [(event, matcher, STATE, state) for event, matcher in STATE_EVENTS[agent]]
+    """(event, matcher, script name, interpreter, script and arguments) for every hook LabMon wants."""
+    state = tail(folder / STATE, "--tool", agent, "--url", url)
+    out = [(event, matcher, STATE, python, state) for event, matcher in STATE_EVENTS[agent]]
     if context:
-        out.insert(0, (*CONTEXT_EVENT[agent], CONTEXT, command(python, folder / CONTEXT, "--url", url)))
+        out.insert(0, (*CONTEXT_EVENT[agent], CONTEXT, python, tail(folder / CONTEXT, "--url", url)))
     return out
 
 
-def merge(settings, wanted):
+def interpreter(existing, script):
+    """The interpreter an existing hook command starts the script with ("/usr/bin/python3"), or ""."""
+    name = re.escape(script)
+    found = re.match(rf"(.*?)(?:\"[^\"]*{name}\"|'[^']*{name}'|\S*{name})(?:\s|$)", existing)
+    kept = found.group(1).strip() if found else ""
+    return "" if kept.count(chr(34)) % 2 or kept.count(chr(39)) % 2 else kept  # half of a quoted command: not ours to keep
+
+
+def merge(settings, wanted, keep_python=True):
     """Add or update LabMon's hooks in a settings object, in place. Returns what changed, one line each.
 
     A LabMon hook is one whose command names the script. The first one on an event is updated where it
-    stands (keeping any VAR=value set before it); others on that event for the same script are removed;
-    if there is none, a new entry is added at the end. Nothing else is touched."""
+    stands (keeping any VAR=value set before it and, with ``keep_python``, the interpreter it uses);
+    others on that event for the same script are removed; if there is none, a new entry is added at the
+    end (with ``keep_python``, started like the LabMon entries already there). Nothing else is touched."""
     hooks = settings.setdefault("hooks", {})
     if not isinstance(hooks, dict):
         raise HooksError('"hooks" in the settings is not an object; nothing was changed')
     changes = []
-    for event, matcher, script, line in wanted:
+    if keep_python:  # a new entry starts Python the way the LabMon entries already there do
+        scripts = {w[2] for w in wanted}
+        found = [interpreter(h["command"][len((ENV_PREFIX.match(h["command"]) or [""])[0]):], name)
+                 for groups in hooks.values() if isinstance(groups, list)
+                 for group in groups if isinstance(group, dict) and isinstance(group.get("hooks"), list)
+                 for h in group["hooks"] if isinstance(h, dict) and isinstance(h.get("command"), str)
+                 for name in scripts if name in h["command"]]
+        usual = next((f for f in found if f), "")
+        wanted = [(e, m, name, usual or python, rest) for e, m, name, python, rest in wanted]
+    for event, matcher, script, python, rest in wanted:
         groups = hooks.setdefault(event, [])
         if not isinstance(groups, list):
             raise HooksError(f'"hooks"."{event}" in the settings is not a list; nothing was changed')
@@ -103,14 +127,16 @@ def merge(settings, wanted):
                     continue
                 found = True
                 prefix = ENV_PREFIX.match(hook["command"])
-                new = (prefix.group(1) if prefix else "") + line
+                env = prefix.group(1) if prefix else ""
+                kept = interpreter(hook["command"][len(env):], script) if keep_python else ""
+                new = f"{env}{kept or python} {rest}"
                 if hook["command"] != new:
                     hook["command"] = new
                     changes.append(f"{event}: updated {script}")
         hooks[event] = [g for g in groups if not any(g is e for e in emptied)]
         if not found:
             group = {"matcher": matcher} if matcher else {}
-            group["hooks"] = [{"type": "command", "command": line, "timeout": TIMEOUT}]
+            group["hooks"] = [{"type": "command", "command": f"{python} {rest}", "timeout": TIMEOUT}]
             hooks[event].append(group)
             changes.append(f"{event}: added {script}")
     return changes
@@ -129,14 +155,23 @@ def read_settings(path):
 
 
 def write_settings(path, value, now):
-    """Back up the old file, then write the new one whole."""
+    """Back up the old file, then write the new one whole. ``path`` is the real file, not a link to it."""
     path.parent.mkdir(parents=True, exist_ok=True)
     backup = None
     if path.exists():
-        backup = path.with_name(f"{path.name}.labmon-backup-{now:%Y%m%d-%H%M%S}")
+        stem, number = f"{path.name}.labmon-backup-{now:%Y%m%d-%H%M%S}", 1
+        backup = path.with_name(stem)
+        while backup.exists():  # two runs in one second keep both backups
+            number += 1
+            backup = path.with_name(f"{stem}-{number}")
         shutil.copy2(path, backup)
     temp = path.with_name(f".{path.name}.labmon-tmp")
-    temp.write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8")
+    if temp.exists():
+        temp.unlink()
+    # Created with the old file's mode, so a private settings file never has a readable copy.
+    mode = path.stat().st_mode & 0o777 if backup else 0o644
+    with os.fdopen(os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode), "w", encoding="utf-8") as handle:
+        handle.write(json.dumps(value, indent=2) + "\n")
     if backup:
         shutil.copymode(backup, temp)
     os.replace(temp, path)
@@ -183,14 +218,17 @@ def install(args, out=print, now=None):
     plans = []
     for agent in agents:  # read and merge everything first: a bad file stops the whole install before anything is written
         path = settings_file(agent)
+        if path.is_symlink():  # a dotfiles manager's link: change the file it points to, and keep the link
+            path = path.resolve()
         settings = read_settings(path)
-        before = json.dumps(settings, sort_keys=True)
-        changes = merge(settings, entries(agent, folder, url, python, context=not args.no_context))
-        plans.append((agent, path, settings, changes if json.dumps(settings, sort_keys=True) != before else []))
+        before = json.loads(json.dumps(settings.get("hooks", {})))
+        changes = merge(settings, entries(agent, folder, url, python, context=not args.no_context), keep_python=not args.python)
+        changed = {e: v for e, v in settings["hooks"].items() if not isinstance(before, dict) or before.get(e) != v}
+        plans.append((agent, path, settings, changes if changed else [], changed))
     copied = copy_scripts(folder, args.dry_run)
     verb = "would copy" if args.dry_run else "copied"
     out(f"Hook scripts in {folder}: " + (f"{verb} {', '.join(copied)}" if copied else "up to date"))
-    for agent, path, settings, changes in plans:
+    for agent, path, settings, changes, changed in plans:
         if not changes:
             out(f"{NAMES[agent]}: {path} already has LabMon's hooks; nothing to change")
             continue
@@ -198,7 +236,8 @@ def install(args, out=print, now=None):
             out(f"{NAMES[agent]}: would change {path}:")
             for change in changes:
                 out(f"  {change}")
-            out(json.dumps(settings, indent=2))
+            out("The changed hook lists (the rest of the file stays as it is):")
+            out(json.dumps({"hooks": changed}, indent=2))
             continue
         backup = write_settings(path, settings, now)
         out(f"{NAMES[agent]}: updated {path}" + (f" (the old file is {backup.name})" if backup else ""))
@@ -233,11 +272,12 @@ def build_parser():
     add.add_argument("--claude", action="store_true", help="Claude Code: ~/.claude/settings.json")
     add.add_argument("--codex", action="store_true", help="Codex: ~/.codex/hooks.json")
     add.add_argument("--url", help="the hub's MCP address, http://<hub>:8187/mcp (default: $LABMON_MCP_URL)")
-    add.add_argument("--dry-run", action="store_true", help="print what would change and change nothing")
+    add.add_argument("--dry-run", action="store_true", help="print the changed hook lists and change nothing")
     add.add_argument("--no-context", action="store_true", help="only the Agents page hook, not the session-start context hook")
     add.add_argument("--dir", default=str(Path.home() / ".local" / "share" / "labmon-agent"),
                      help="where the hook scripts go (default ~/.local/share/labmon-agent)")
-    add.add_argument("--python", help='how the agent starts Python (default "python3", on Windows "py -3")')
+    add.add_argument("--python", help='how the agent starts Python (default "python3", on Windows "py -3"; '
+                     'without it, a LabMon hook that is already there keeps its own)')
     return parser
 
 
