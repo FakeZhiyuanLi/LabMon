@@ -271,6 +271,17 @@ class FewerWritesTests(unittest.TestCase):
         latest = self.stored().latest()["alpha"]
         self.assertEqual((latest["storedAt"], latest["storage"]["pools"][0]["health"]), (iso(H + 40), "degraded"))
 
+    def test_a_tag_change_is_stored_at_once(self):
+        # Integration seam: the ui group's registry tags reach `labmon nodes` and the MCP tools without the minute's wait.
+        collector = ClusterCollector(self.store, lambda url: sample(self.now[0]), lambda: self.now[0], node_config=NODES)
+        collector.collect_once()
+        collector.replace_nodes([{**config, "tags": ["rack-a"]} if config["id"] == "alpha" else config for config in NODES])
+        self.now[0] += 15
+        collector.collect_once()
+        latest = self.stored().latest()
+        self.assertEqual((latest["alpha"]["storedAt"], latest["alpha"]["tags"]), (iso(H + 25), ["rack-a"]))
+        self.assertEqual(latest["beta"]["storedAt"], iso(H + 10))
+
     def test_with_slow_polls_unchanged_snapshots_stay_fresh_for_the_cli(self):
         for poll, written in ((30, [False, True]), (45, [True, True]), (80, [True, True])):
             with self.subTest(poll=poll), tempfile.TemporaryDirectory() as temp:

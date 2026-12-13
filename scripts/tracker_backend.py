@@ -1312,7 +1312,7 @@ class ClusterCollector:
         for node in self.snapshot():
             storage = node.get("storage") or {}
             signature = json.dumps([node.get("status"), node.get("error"), node.get("servicesStale"), node.get("environmentsStale"),
-                                    node.get("environmentsError"),
+                                    node.get("environmentsError"), node.get("tags"),
                                     [(s.get("name"), s.get("state"), s.get("subState")) for s in node.get("services") or []],
                                     [(e.get("name"), e.get("state")) for e in node.get("environments") or []],
                                     [(p.get("name"), p.get("health")) for p in storage.get("pools") or []],
