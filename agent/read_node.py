@@ -379,9 +379,23 @@ def collect(config_path, proc=Path("/proc"), sys_root=Path("/sys"), sleep=time.s
 # ---- macOS --------------------------------------------------------------------------
 
 def _run(argv):
+    """The command's output, or "" when it is missing, fails to start or does not finish in COMMAND_TIMEOUT. A
+    command still running then is killed and not waited for: one stuck on a hung pool (uninterruptible sleep)
+    cannot be reaped, and subprocess.run would wait for it forever (Python 3.9)."""
     try:
-        return subprocess.run(argv, capture_output=True, text=True, timeout=COMMAND_TIMEOUT, check=False).stdout
-    except (OSError, subprocess.TimeoutExpired):
+        process = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                                   text=True)
+    except OSError:
+        return ""
+    try:
+        return process.communicate(timeout=COMMAND_TIMEOUT)[0]
+    except subprocess.TimeoutExpired:
+        process.kill()
+        try:
+            process.wait(timeout=0.5)  # reaped if it dies; left behind if it cannot
+        except subprocess.TimeoutExpired:
+            pass
+        process.stdout.close()
         return ""
 
 

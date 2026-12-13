@@ -115,8 +115,9 @@ Nodes:
   temperatures and, if you turn it on in the node's `services.json`
   (`"storage": {"smart": true}`), SMART health. `smartctl` never wakes a
   sleeping drive, and a `zpool` or `smartctl` stuck on a failing pool or
-  drive is not started again on every refresh. A storage panel on the node
-  page; at most 32 pools and 32 drives per node.
+  drive is not started again on every refresh. On an SSH node, a `zfs list`
+  stuck on a suspended pool no longer holds up the whole read. A storage
+  panel on the node page; at most 32 pools and 32 drives per node.
 - **ZFS ARC** that the system can free counts as available memory, as Glances
   does, so a ZFS box no longer looks full.
 - **Logins on distributions without utmp** (Arch, openSUSE Tumbleweed) come

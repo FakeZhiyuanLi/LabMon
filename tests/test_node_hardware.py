@@ -69,6 +69,22 @@ class ZfsMemoryTests(unittest.TestCase):
             self.assertEqual(read_node.memory(proc)["percent"], 87.5)
 
 
+class BoundedCommandTests(unittest.TestCase):
+    def test_a_command_that_cannot_be_killed_does_not_hang_the_ssh_reader(self):
+        # `zfs list` stuck on a suspended pool sleeps uninterruptibly: SIGKILL does not end it, and on Python 3.9
+        # subprocess.run waits for it forever after its timeout. Here kill() does nothing, to act the same.
+        left = []
+        self.addCleanup(lambda: [(process.terminate(), process.wait()) for process in left])
+        with patch.object(read_node, "COMMAND_TIMEOUT", 0.3), \
+                patch.object(subprocess.Popen, "kill", lambda process: left.append(process)):
+            started = time.monotonic()
+            self.assertEqual(read_node._run(["/bin/sleep", "8"]), "")
+            self.assertLess(time.monotonic() - started, 3)
+        self.assertEqual(len(left), 1)  # it was asked to end
+        self.assertEqual(read_node._run(["/bin/echo", "tank\t1\t2"]), "tank\t1\t2\n")
+        self.assertEqual(read_node._run(["/nonexistent/zfs"]), "")
+
+
 class LoginFallbackTests(unittest.TestCase):
     LIST = ("     2 1000 alice seat0 tty2\n     5 1000 alice\n     7  967 gdm   seat0 tty1\n     8 1000 alice\n"
             "     9 1001 labmon\n    11 1000 alice\n")
