@@ -19,11 +19,17 @@ Only the state, one short line (the question, the permission asked for, or the f
 agent's last message) and a few numbers are sent, never the conversation: the model, Git branch and
 number of changed files, the context size, tokens used, tool calls so far and the last tool's name.
 While the agent works, tool calls are counted locally (~/.cache/labmon-agent-state) and sent at most
-every 15 seconds. The report goes out from a background process, so the agent never waits for the
-hub; problems are silent.
+every 15 seconds. The report goes out from a background process (forked, or on Windows a detached
+copy of this script), so the agent never waits for the hub; problems are silent.
+
+When the hub cannot be reached (asleep, restarting), the report is marked unsent in the cache. The
+background process tries again, less and less often, for up to six hours, and the next hook call sends
+the current state at once. Each report carries the event's time and its number in the session, so
+the hub ignores one that arrives after a newer one.
 
     labmon_agent_state.py --tool claude --url http://hub.<tailnet>:8187/mcp
     labmon_agent_state.py --tool codex  --url http://hub.<tailnet>:8187/mcp
+    labmon_agent_state.py ... --foreground   # report before returning, and print errors (to try it)
 
 $LABMON_MCP_URL can replace --url. $LABMON_HOST_NAMES (comma-separated) names this machine: the first
 name is shown on the page (for example ms1 instead of the macOS computer name). Standard library only.
@@ -45,6 +51,10 @@ WATCH_GRACE_SECONDS = 20  # after the last one exits, time for the agent to pick
 WATCH_LIMIT_SECONDS = 24 * 3600
 SHELL_MARK = "shell-snapshots"  # in the command line of every Bash shell Claude Code starts
 TAIL_BYTES = 400_000
+RETRY_FIRST_SECONDS = 5    # an unsent report is tried again after this, then twice as long each time
+RETRY_MAX_SECONDS = 120
+RETRY_LIMIT_SECONDS = 6 * 3600  # then the background process gives up; the next hook call sends again
+EVENT_KEYS = ("transcript_path", "cwd", "model", "last_assistant_message", "lastAssistantMessage", "last-assistant-message")
 SAFE_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._:@-")
 
 
@@ -227,14 +237,11 @@ def watch(args, event, detail, session, memory, shells, cache, clock=time.time, 
     sleep(WATCH_GRACE_SECONDS)
     if not unchanged():
         return False
-    memory.update(state="finished", sent=clock())
+    memory.update(state="finished", sent=clock(), seq=next_seq(memory))
     memory.pop("background", None)
-    try:
-        with open(cache, "w", encoding="utf-8") as handle:
-            json.dump(memory, handle)
-    except OSError:
-        pass
-    report(args, event, "stop", detail, session, memory)
+    memory.pop("unsent", None)
+    save(cache, memory)
+    report(args, event, "stop", detail, session, memory, cache, retry=True)
     return True
 
 
@@ -248,18 +255,80 @@ def git(folder, *args):
 
 
 def send(url, arguments):
+    """Call agent_report. Returns the hub's reply ({} if it is not JSON); raises when the hub cannot be reached."""
     import urllib.request
     body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                        "params": {"name": "agent_report", "arguments": arguments}}).encode()
     request = urllib.request.Request(url, data=body, method="POST", headers={
         "Content-Type": "application/json", "Accept": "application/json, text/event-stream", "MCP-Protocol-Version": "2025-06-18"})
     with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
-        response.read(65536)
+        text = response.read(65536).decode("utf-8", "replace")
+    if text.lstrip().startswith(("event:", "data:")):
+        text = "\n".join(line[5:].strip() for line in text.splitlines() if line.startswith("data:"))
+    try:
+        reply = json.loads(text)
+    except ValueError:
+        return {}
+    return reply if isinstance(reply, dict) else {}
+
+
+def deliver(url, arguments):
+    """Send a report. A hub older than the report's time and number refuses them: send it again without."""
+    reply = send(url, arguments)
+    result = reply.get("result") if isinstance(reply.get("result"), dict) else {}
+    if result.get("isError") and "unknown: at, seq" in json.dumps(result):
+        send(url, {k: v for k, v in arguments.items() if k not in ("at", "seq")})
+
+
+def load(cache):
+    try:
+        with open(cache, encoding="utf-8") as handle:
+            memory = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    return memory if isinstance(memory, dict) else None
+
+
+def save(cache, memory):
+    """Write the cache whole (a reader never sees half of it)."""
+    try:
+        os.makedirs(os.path.dirname(cache), mode=0o700, exist_ok=True)
+        temp = f"{cache}.{os.getpid()}.tmp"
+        with open(temp, "w", encoding="utf-8") as handle:
+            json.dump(memory, handle)
+        os.replace(temp, cache)
+    except OSError:
+        pass
+
+
+def next_seq(memory):
+    seq = memory.get("seq")
+    return seq + 1 if isinstance(seq, int) and not isinstance(seq, bool) and seq >= 0 else 1
+
+
+def mark(cache, seq, unsent):
+    """Note in the cache whether report ``seq`` reached the hub, unless a newer report took over."""
+    memory = load(cache)
+    if not memory or memory.get("seq") != seq or bool(memory.get("unsent")) == unsent:
+        return
+    if unsent:
+        memory["unsent"] = True
+    else:
+        memory.pop("unsent", None)
+    save(cache, memory)
+
+
+def superseded(cache, seq, kind):
+    """True once a newer report exists (or the session ended), so an unsent one need not be tried again."""
+    if not os.path.exists(cache):
+        return kind != "session_end"
+    memory = load(cache)
+    return memory is None or memory.get("seq") != seq
 
 
 def parse_args(argv):
     """--tool, --url and --foreground, without argparse: it costs time on every tool call."""
-    args = {"tool": "claude", "url": os.environ.get("LABMON_MCP_URL", ""), "foreground": False}
+    args = {"tool": "claude", "url": os.environ.get("LABMON_MCP_URL", ""), "foreground": False, "child": False}
     items = list(argv)
     if any(a in ("-h", "--help") for a in items):
         print(__doc__)
@@ -268,6 +337,8 @@ def parse_args(argv):
         item = items.pop(0)
         if item == "--foreground":
             args["foreground"] = True
+        elif item == "--child":  # internal: the detached background copy where there is no fork (Windows)
+            args["child"] = True
         elif item in ("--tool", "--url") and items:
             args[item[2:]] = items.pop(0)
         elif item.startswith(("--tool=", "--url=")):
@@ -285,6 +356,8 @@ def build(args, event, kind, detail, session, memory):
     if kind in ("stop", "background") and not detail:
         detail = last_message(event)
     arguments = {"event": kind, "tool": args["tool"], "host": names[0], "session": session, "detail": detail}
+    if isinstance(memory.get("sent"), (int, float)) and isinstance(memory.get("seq"), int):
+        arguments.update(at=round(float(memory["sent"]), 3), seq=memory["seq"])
     stats = transcript_stats(event.get("transcript_path"))
     if event.get("model") and isinstance(event.get("model"), str):
         stats.setdefault("model", event["model"])
@@ -310,16 +383,69 @@ def build(args, event, kind, detail, session, memory):
     return arguments
 
 
-def report(args, event, kind, detail, session, memory):
+def report(args, event, kind, detail, session, memory, cache=None, retry=False, clock=time.time, sleep=time.sleep):
+    """Send one report. If the hub cannot be reached, mark it unsent in the cache and, with ``retry``
+    (only in a background process), try again for a while unless a newer report takes over."""
+    seq, began, delay = memory.get("seq"), clock(), RETRY_FIRST_SECONDS
     try:
-        send(args["url"], build(args, event, kind, detail, session, memory))
+        arguments = build(args, event, kind, detail, session, memory)
     except Exception as error:  # noqa: BLE001 - never disturb the agent
-        if args["foreground"]:
+        if args.get("foreground"):
             print(f"labmon_agent_state: {error}", file=sys.stderr)
+        return False
+    while True:
+        try:
+            deliver(args["url"], arguments)
+        except Exception as error:  # noqa: BLE001 - never disturb the agent
+            if args.get("foreground"):
+                print(f"labmon_agent_state: {error}", file=sys.stderr)
+            if cache:
+                mark(cache, seq, True)
+            if not retry or not cache or clock() - began >= RETRY_LIMIT_SECONDS:
+                return False
+            sleep(delay)
+            delay = min(delay * 2, RETRY_MAX_SECONDS)
+            if superseded(cache, seq, kind):
+                return False
+        else:
+            if cache:
+                mark(cache, seq, False)
+            return True
+
+
+def forks():
+    return hasattr(os, "fork")
+
+
+def spawn(args, job):
+    """Where there is no fork (Windows): hand the report to a detached copy of this script, so the agent goes on."""
+    import subprocess
+    flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    command = [sys.executable, os.path.abspath(__file__), "--child", "--tool", args["tool"], "--url", args["url"]]
+    try:
+        child = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                 creationflags=flags, start_new_session=not flags, close_fds=True)
+        child.stdin.write(json.dumps(job).encode())
+        child.stdin.close()
+    except (OSError, ValueError):
+        return False
+    return True
+
+
+def run_child(args):
+    """The detached copy: read the job from stdin and report it, trying again while the hub is away."""
+    try:
+        job = json.loads(sys.stdin.read())
+        report(args, job["event"], job["kind"], job["detail"], job["session"], job["memory"], job["cache"], retry=True)
+    except Exception:  # noqa: BLE001 - nobody is listening
+        pass
+    return 0
 
 
 def main(argv=None):
     args = parse_args(sys.argv[1:] if argv is None else argv)
+    if args["child"]:
+        return run_child(args)
     try:
         raw = sys.stdin.read() if not sys.stdin.isatty() else ""
         event = json.loads(raw) if raw.strip() else {}
@@ -338,38 +464,38 @@ def main(argv=None):
     state = {"session_start": "idle", "prompt": "working", "tool": "working", "permission": "needs-you",
              "question": "needs-you", "stop": "finished", "background": "background", "session_end": "ended"}[kind]
     cache = os.path.join(CACHE, f"{args['tool']}-{session}")
-    try:
-        with open(cache, encoding="utf-8") as handle:
-            memory = json.load(handle)
-        memory = memory if isinstance(memory, dict) else {}
-    except (OSError, ValueError):
-        memory = {}
+    memory = load(cache) or {}
     now = time.time()
     if kind == "tool":
         memory["tools"] = int(memory.get("tools") or 0) + 1
         if event.get("tool_name"):
             memory["lastTool"] = str(event["tool_name"])[:64]
-    quiet = kind == "tool" and memory.get("state") == "working" and now - float(memory.get("sent") or 0) < HEARTBEAT_SECONDS
+    # An unsent report is sent again by the next tool call, a little sooner than the heartbeat.
+    wait = RETRY_FIRST_SECONDS if memory.get("unsent") else HEARTBEAT_SECONDS
+    quiet = kind == "tool" and memory.get("state") == "working" and now - float(memory.get("sent") or 0) < wait
     memory["state"] = state
     if shells:
         memory["background"] = shells
     else:
         memory.pop("background", None)
     if not quiet:
-        memory["sent"] = now
-    try:
-        os.makedirs(CACHE, mode=0o700, exist_ok=True)
-        if kind == "session_end":
-            if os.path.exists(cache):
-                os.unlink(cache)
-        else:
-            with open(cache, "w", encoding="utf-8") as handle:
-                json.dump(memory, handle)
-    except OSError:
-        pass
+        memory.update(sent=now, seq=next_seq(memory))
+        memory.pop("unsent", None)  # this report carries the current state; it is marked again if it fails too
+    if kind == "session_end":
+        try:
+            os.unlink(cache)
+        except OSError:
+            pass
+    else:
+        save(cache, memory)
     if quiet:
         return 0  # counted; the next heartbeat carries it
-    if not args["foreground"] and hasattr(os, "fork"):
+    if not args["foreground"] and not forks():
+        job = {"event": {k: event[k][:2000] if isinstance(event[k], str) else event[k] for k in EVENT_KEYS if k in event},
+               "kind": kind, "detail": detail, "session": session, "memory": memory, "cache": cache}
+        if spawn(args, job):
+            return 0
+    if not args["foreground"] and forks():
         try:
             if os.fork() != 0:
                 return 0  # the agent goes on; the child gathers the numbers and reports
@@ -381,11 +507,11 @@ def main(argv=None):
         except OSError:
             pass
         else:
-            report(args, event, kind, detail, session, memory)
+            report(args, event, kind, detail, session, memory, cache, retry=True)
             if shells:
                 watch(args, event, detail, session, memory, shells, cache)
             os._exit(0)
-    report(args, event, kind, detail, session, memory)
+    report(args, event, kind, detail, session, memory, cache)
     return 0
 
 
