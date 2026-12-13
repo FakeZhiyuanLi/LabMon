@@ -19,7 +19,7 @@ import tarfile
 import tempfile
 import time
 
-from alerts import AlertConfigError, AlertStore, Notifier, describe_targets
+from alerts import AlertConfigError, AlertStore, Notifier, describe_targets, mark_asleep
 from catalog_store import KINDS, TRUST_NOTE, CatalogError, CatalogStore, summary as card_summary
 from dashboard_spec import SpecError, describe as describe_catalog, validate
 from health_checks import check_hosts as allowed_check_hosts
@@ -381,7 +381,9 @@ def _age(node, now):
 
 
 def nodes_status(ctx):
-    """One line per node: reachable or not, key metrics, failed services. From the hub's last poll."""
+    """One line per node: reachable or not, key metrics, failed services. From the hub's last poll. A node that may
+    sleep (offline_alert in the registry) and is not reporting, with no down alert firing, is "asleep", as on the
+    dashboard."""
     latest, now, rows = ctx.store.latest(), time.time(), []
     for config in ctx.nodes:
         node = latest.get(config["id"])
@@ -409,6 +411,14 @@ def nodes_status(ctx):
                      "servicesStale": node.get("servicesStale"),
                      "environments": {"running": sum(str(e.get("state") or "").startswith("running") for e in node.get("environments") or []),
                                       "total": len(node.get("environments") or [])}})
+        offline_alert = config.get("offline_alert", node.get("offlineAlert", True))
+        if offline_alert is not True:
+            rows[-1]["offlineAlert"] = offline_alert
+    if any("offlineAlert" in row for row in rows):
+        mark_asleep(rows, [{"key": key} for key in AlertStore(ctx.store).active_keys()])
+        for row in rows:
+            if row.pop("asleep", False):
+                row["status"] = "asleep"
     return {"nodes": rows, "checkedAt": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")}
 
 

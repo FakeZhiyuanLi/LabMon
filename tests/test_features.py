@@ -442,6 +442,20 @@ class OpsTests(unittest.TestCase):
         listed = ops.alerts_list(self.ctx)
         self.assertNotIn("secret", json.dumps(listed))
 
+    def test_status_reports_a_sleeping_node_as_asleep_like_the_dashboard(self):
+        base = Path(self.temp.name)
+        (base / "nodes.json").write_text(json.dumps(registry(node("alpha", 1, offline_alert=False), node("beta", 2))))
+        ctx = ops.Context(self.config, "tester")
+        nodes = build_node_config(registry(node("alpha", 1, offline_alert=False), node("beta", 2)), TAILNET, 61208)
+        ClusterCollector(ctx.store, lambda url: glances(checked=time.time()), node_config=nodes, clock=lambda: time.time() - 600).collect_once()
+        rows = {r["id"]: r for r in ops.nodes_status(ctx)["nodes"]}
+        self.assertEqual((rows["alpha"]["status"], rows["alpha"]["offlineAlert"]), ("asleep", False))
+        self.assertEqual(rows["beta"]["status"], "stale")
+        self.assertNotIn("offlineAlert", rows["beta"])
+        # A down alert that fires (for an offline_alert in minutes, say) makes it a real outage again.
+        AlertStore(ctx.store).evaluate({"node:alpha:down": {"severity": "problem", "text": "alpha is not reporting", "hold": 0}}, time.time())
+        self.assertEqual({r["id"]: r for r in ops.nodes_status(ctx)["nodes"]}["alpha"]["status"], "stale")
+
     def test_backup_is_private_and_complete_and_export_has_projects(self):
         self.ctx.store.create_project({"name": "Keep me"})
         target = Path(self.temp.name) / "out.tar.gz"
