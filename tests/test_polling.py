@@ -45,20 +45,70 @@ class HungCollectorTests(unittest.TestCase):
                 tracker_backend.fetch_fixed_json(url, (url,), deadline_seconds=0.5)
             self.assertLess(time.monotonic() - started, 3)
 
-    def test_a_silent_collector_gets_no_plugin_fallback_and_reads_as_a_timeout(self):
+    def test_a_hung_collector_is_asked_for_one_plugin_only_and_reads_as_a_timeout(self):
         seen = []
 
         def fake(url, allowed, deadline_seconds=None):
             seen.append(url)
             raise CollectorSilent("nothing")
-        with patch("tracker_backend.fetch_fixed_json", side_effect=fake), self.assertRaises(TimeoutError):
+        with patch("tracker_backend.fetch_fixed_json", side_effect=fake), self.assertRaises(CollectorSilent):
             fetch_glances(NODES[0]["collector_url"], NODES)
-        self.assertEqual(len(seen), 1)
+        self.assertEqual([url.rsplit("/", 1)[-1] for url in seen], ["all", "cpu"])  # cpu silent too: hung
         with tempfile.TemporaryDirectory() as temp:
             collector = ClusterCollector(TrackerStore(temp, node_ids={"alpha", "beta"}), lambda url: (_ for _ in ()).throw(CollectorSilent()),
                                          node_config=NODES)
             collector.collect_once()
             self.assertEqual({n["error"] for n in collector.snapshot()}, {"timeout"})
+
+    def test_a_slow_all_does_not_take_a_live_node_offline(self):
+        payload = sample()
+
+        def fake(url, allowed, deadline_seconds=None):
+            name = url.rsplit("/", 1)[-1]
+            if name == "all":
+                raise CollectorSilent("still refreshing")
+            return payload[name]
+        with patch("tracker_backend.fetch_fixed_json", side_effect=fake):
+            result = fetch_glances(NODES[0]["collector_url"], NODES)
+        self.assertEqual(result["_sourceMode"], "plugins")
+        self.assertEqual(result["_missingSources"], [])
+
+    def test_a_real_collector_slow_on_all_but_quick_on_plugins_stays_online(self):
+        import http.server
+        payload = sample()
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                name = self.path.rsplit("/", 1)[-1]
+                if name == "all":
+                    time.sleep(1.5)  # Glances answers /all only when its refresh is done
+                body = json.dumps(payload.get(name, {})).encode()
+                try:
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                except OSError:
+                    pass
+
+            def log_message(self, *args):
+                pass
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            url = f"http://127.0.0.1:{server.server_address[1]}/api/4/all"
+            config = [{"id": "slow", "url": url}]
+            with patch("tracker_backend.COLLECTOR_DEADLINE_SECONDS", 0.5), patch("tracker_backend.NODE_DEADLINE_SECONDS", 3):
+                started = time.monotonic()
+                result = fetch_glances(url, config)
+                self.assertLess(time.monotonic() - started, 3)
+            self.assertEqual(result["_sourceMode"], "plugins")
+            self.assertEqual(result["cpu"], payload["cpu"])
+        finally:
+            server.shutdown()
+            server.server_close()
 
     def test_the_plugin_fallback_starts_no_threads(self):
         threads = set()

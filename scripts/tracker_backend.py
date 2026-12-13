@@ -59,9 +59,10 @@ except ImportError:  # pragma: no cover - imported as scripts.tracker_backend
 POLL_SECONDS = 15
 STALE_SECONDS = 90
 # Glances refreshes several sources on a five-second cadence. Allow one normal
-# update window for /all. A collector that sends nothing in that time is a
-# timeout, with no per-plugin fallback (it would only wait again); one that
-# answers /all with an error or bad data is asked for each plugin instead.
+# update window for /all. Glances sends no headers until its refresh is done, so
+# a busy collector can be silent on /all and still answer each plugin at once:
+# when /all fails (silent, an error or bad data) each plugin is asked instead,
+# one after another, until one of them is silent too (a hung collector).
 COLLECTOR_DEADLINE_SECONDS = 6
 # All the time one node may take in a poll, including the per-plugin fallback.
 # Each node is read on its own schedule, so a slow node delays only itself.
@@ -717,9 +718,10 @@ class CollectorRefused(PermissionError):
 
 
 class CollectorSilent(TimeoutError):
-    """The node accepted the connection but sent nothing before the deadline: a hung collector.
+    """The node accepted the connection but sent nothing before the deadline.
 
-    Asking it for each plugin would only wait again, so there is no fallback."""
+    On /all this can be a collector that is slow to refresh, so the plugins are still asked; a plugin that is
+    silent too means the collector is hung, and no more are asked."""
 
 
 def fetch_fixed_json(url, allowed_urls, deadline_seconds=COLLECTOR_DEADLINE_SECONDS, authorization=None):
@@ -784,32 +786,41 @@ def fetch_glances(url, node_config, passwords=None):
     auth = {"authorization": authorization} if authorization else {}
     started = time.monotonic()
     try:
-        result = fetch_fixed_json(url, allowed, **auth)
+        result = fetch_fixed_json(url, allowed, deadline_seconds=COLLECTOR_DEADLINE_SECONDS, **auth)
         if not isinstance(result, dict) or not isinstance(result.get("cpu"), dict) or not isinstance(result.get("mem"), dict):
             raise ValueError("Missing core collector data")
         result["_sourceMode"] = "all"
         return result
-    except (CollectorUnreachable, CollectorRefused, CollectorSilent):
-        raise  # a node that is down, locked or hung: asking for each plugin would only wait longer
-    except Exception:
-        # A blocked or slow /all route must not make a reachable node appear offline.
+    except (CollectorUnreachable, CollectorRefused):
+        raise  # a node that is down or locked: asking for each plugin would fail the same way
+    except Exception as error:
+        # A blocked or slow /all route must not make a reachable node appear offline. Glances sends no
+        # headers until its refresh is done, so a busy collector is silent on /all but answers each plugin.
         # Fixed plugin paths, one after another on this node's reader (no more threads), within what is
-        # left of the node's deadline. The core plugins come first.
+        # left of the node's deadline. The core plugins come first. A plugin that is silent too means the
+        # collector is hung: no more are asked, so a hung node costs at most the node's deadline.
         stop = started + NODE_DEADLINE_SECONDS
         if stop - time.monotonic() < 1:
-            raise TimeoutError("Collector deadline exceeded")
+            if isinstance(error, CollectorSilent):
+                raise
+            raise TimeoutError("Collector deadline exceeded") from error
         base = url.rsplit("/", 1)[0]
-        result, missing = {}, []
+        result, missing, hung = {}, [], False
         for plugin in PLUGIN_NAMES:
             budget = min(COLLECTOR_DEADLINE_SECONDS, stop - time.monotonic())
             try:
-                if budget <= 0:
+                if hung or budget <= 0:
                     raise TimeoutError("Collector deadline exceeded")
                 result[plugin] = fetch_fixed_json(base + "/" + plugin, allowed, deadline_seconds=budget, **auth)
+            except CollectorSilent:
+                hung = True
+                missing.append(plugin)
             except Exception:
                 missing.append(plugin)
         if not isinstance(result.get("cpu"), dict) and not isinstance(result.get("mem"), dict):
-            raise TimeoutError("Core collectors unavailable")
+            if hung or isinstance(error, CollectorSilent):
+                raise CollectorSilent("Collector sent nothing") from error
+            raise TimeoutError("Core collectors unavailable") from error
         result["_sourceMode"], result["_missingSources"] = "plugins", missing
         return result
 
