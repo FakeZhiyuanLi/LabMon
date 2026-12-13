@@ -8,16 +8,18 @@ tailnet, using the hub's full Tailscale name. The top bar has search and
 **Customize**; the sidebar on the left lists the pages.
 
 On your phone, connect the Tailscale app and open the same address in its
-browser. The layout adapts to narrow screens.
+browser. The layout adapts to narrow screens: the page bar under the top bar
+scrolls sideways (a glow at its edge shows there is more), and the process
+table keeps only the program, user, CPU and memory columns.
 
 ## The pages
 
 | Page | Shortcut | What it shows |
 |---|---|---|
-| **Home** | <kbd>g</kbd> <kbd>h</kbd> | The overall status, cluster totals (each opens its breakdown), what needs attention, firing alerts, charts and node cards. Its widgets are yours to change. |
+| **Home** | <kbd>g</kbd> <kbd>h</kbd> | The overall status, cluster totals (each opens its breakdown), what needs attention, firing alerts, charts and node cards (problems first). Its widgets are yours to change. |
 | **Agents** | | Every Claude Code and Codex session on your machines: which need you, which work, which finished. See [Watch your coding agents](/dashboard/agents/). |
-| **Nodes** | <kbd>g</kbd> <kbd>n</kbd> | Every node with live metrics. Click a heading to sort; open a node for its history, services and containers. |
-| **Services** | <kbd>g</kbd> <kbd>s</kbd> | Every listed service on every node, with filters. Each shows how long it has been running or when it last ran. |
+| **Nodes** | <kbd>g</kbd> <kbd>n</kbd> | Every node with live metrics. Filter by name, role or tag, by status, or by one tag or role; click a heading to sort; open a node for its history, services and containers. |
+| **Services** | <kbd>g</kbd> <kbd>s</kbd> | Every listed service on every node, with filters by name, node, tag or role, and status. Each shows how long it has been running or when it last ran. |
 | **Catalog** | <kbd>g</kbd> <kbd>c</kbd> | What runs in the homelab and how to use it, with each service's health, and cards waiting for your approval. |
 | **Projects** | <kbd>g</kbd> <kbd>p</kbd> | The project tracker, with last activity and sunset candidates. See [Projects and tasks](/dashboard/projects/). |
 | **Tasks** | <kbd>g</kbd> <kbd>t</kbd> | A task board across projects. |
@@ -27,6 +29,22 @@ browser. The layout adapts to narrow screens.
 
 Your layout can add pages of its own and reorder or hide these; hidden pages
 stay reachable by link. See [Edit the layout](/dashboard/layout/).
+
+## Many nodes
+
+Give nodes `tags` in the registry (see
+[Other files](/reference/configuration/#other-files)), for example `rack-a`,
+`gpu` or `office`. Then:
+
+- the **Nodes** and **Services** pages can show one tag, or one role that
+  several nodes share, and the text filter also matches tags;
+- a node-grid widget can show only nodes with some tags or a role (`tags` and
+  `role` in [the widget's options](/reference/widgets/#node-grid)), so a page
+  per rack or site needs no list of node ids;
+- a node grid with more than 8 nodes gets its own filter box.
+
+Node cards always show nodes with a problem first, then those that need a
+look. Filters last until you reload the page.
 
 ## What makes up a total
 
@@ -60,6 +78,11 @@ the value at that moment. On a phone, drag along the chart. The readout shows:
 - **highest in view** or **lowest in view** at the peak and the low.
 
 ![A node's CPU chart in the side panel, with range buttons from 1 hour to 90 days; the pointer rests on the chart and the readout shows CPU 61.9%, about 5 of 8 cores busy, the temperature and clock speed, and the time](../../../assets/screens/chart.jpg)
+
+A chart spans its whole range up to now, and each point sits at the time it
+was read. Where the hub has no readings (the node was asleep, down or
+unreachable) the line stops and starts again after the gap, so an outage
+shows as an empty stretch instead of a line drawn across it.
 
 On the 7-, 30- and 90-day ranges each point is an hourly average, and the
 readout says which hour. Each 24-hour chart in a breakdown has a line under

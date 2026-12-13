@@ -84,13 +84,14 @@ PENDING_CARD = {"id": "site-deploy", "name": "Website deploy", "summary": "Build
 
 
 SSH_NODES = {"vps"}  # reached over SSH instead of Tailscale, to show both kinds
+TAGS = {"nas": ["rack", "storage"], "media": ["rack"], "pi": ["home"], "gpu": ["rack", "gpu"], "vps": ["cloud"]}
 DEMO_HOST_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDemoHostKeyForMadeUpNodesOnlyNotARealKey000"
 
 
 def registry():
     nodes = []
     for n, role, octet, *_ in NODES:
-        entry = {"id": n, "hostname": n, "role": role, "managed": True, "monitoring": {"enabled": True}}
+        entry = {"id": n, "hostname": n, "role": role, "tags": TAGS.get(n, []), "managed": True, "monitoring": {"enabled": True}}
         if n in SSH_NODES:
             entry.update(transport="ssh", ssh_target=f"deploy@{n}.example.com", ssh_host_key=DEMO_HOST_KEY)
         else:

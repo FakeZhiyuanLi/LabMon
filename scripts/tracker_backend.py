@@ -130,6 +130,7 @@ def build_node_config(document, tailnet_domain, collector_port):
                 "id": node["id"],
                 "name": str(node.get("name") or node["hostname"]),
                 "role": str(node.get("role") or "Node"),
+                "tags": list(node.get("tags") or []),
                 "runtime": str(node.get("runtime") or "host"),
                 "transport": "ssh",
                 "ssh_target": node["ssh_target"],
@@ -146,6 +147,7 @@ def build_node_config(document, tailnet_domain, collector_port):
             "id": node["id"],
             "name": str(node.get("name") or node["hostname"]),
             "role": str(node.get("role") or "Node"),
+            "tags": list(node.get("tags") or []),
             "runtime": str(node.get("runtime") or "host"),
             "url": f"http://{host}:{collector_port}/api/4/all",
             "collector_url": f"http://{address}:{collector_port}/api/4/all",
@@ -1164,7 +1166,7 @@ class ClusterCollector:
 
     @staticmethod
     def _new_sample(config):
-        return {"id": config["id"], "name": config["name"], "role": config["role"], "transport": config.get("transport", "tailscale"), "status": "loading", "checkedAt": None, "lastSuccess": None, "latencyMs": None, "error": None, "metrics": dict.fromkeys(METRIC_KEYS), "disks": [], "services": [], "source": {"url": config["url"], "lastCheckedAt": None}, "servicesStale": True, "environments": [], "environmentsStale": True, "capacity": None}
+        return {"id": config["id"], "name": config["name"], "role": config["role"], "tags": list(config.get("tags") or []), "transport": config.get("transport", "tailscale"), "status": "loading", "checkedAt": None, "lastSuccess": None, "latencyMs": None, "error": None, "metrics": dict.fromkeys(METRIC_KEYS), "disks": [], "services": [], "source": {"url": config["url"], "lastCheckedAt": None}, "servicesStale": True, "environments": [], "environmentsStale": True, "capacity": None}
 
     def replace_nodes(self, node_config):
         """Switch to a new node list; nodes that stay keep their last sample."""
@@ -1172,7 +1174,8 @@ class ClusterCollector:
             self.node_config = tuple(node_config)
             old = self.samples
             self.samples = {
-                config["id"]: {**old[config["id"]], "name": config["name"], "role": config["role"], "transport": config.get("transport", "tailscale")}
+                config["id"]: {**old[config["id"]], "name": config["name"], "role": config["role"], "tags": list(config.get("tags") or []),
+                               "transport": config.get("transport", "tailscale")}
                 if config["id"] in old else self._new_sample(config)
                 for config in self.node_config
             }

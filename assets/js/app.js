@@ -5,7 +5,7 @@ import { ago, esc, pct, rate, temp, num, isNum } from "./format.js";
 import { icon } from "./icons.js";
 import { searchEntities, resultsHTML } from "./jump.js";
 import { attentionItems } from "./health.js";
-import { $, $$, sparkReadout } from "./ui.js";
+import { $, $$, sparkReadout, sparkIndexAt } from "./ui.js";
 import { BUILTIN_PAGES, resolveRoute, pageOf, pageTitle, navHTML, renderPage, historyNeeds, previewBanner, landingId } from "./dashboard.js";
 import { renderNodes, selectedNodeId } from "./nodes.js";
 import { renderProjectList, renderProjectDetail, renderProjectPanel, defaultProjectFilters } from "./projects.js";
@@ -24,6 +24,7 @@ import { renderBreakdown, TREND_KEY, PROCESS_SORT, TOTAL_KINDS } from "./breakdo
 import { defaultProcessView, nextProcessSort } from "./processes.js";
 import { renderMetric, METRIC_KINDS, METRIC_PROCESSES } from "./metric.js";
 import { createEditor } from "./editor.js";
+import { nodeFilters } from "./nodefilter.js";
 
 loadPrefs();
 applyPrefs();
@@ -974,6 +975,12 @@ document.addEventListener("click", (event) => {
     location.hash = row.dataset.href;
     return;
   }
+  const nodeStatus = event.target.closest("[data-node-filter=status]");
+  if (nodeStatus) {
+    nodeFilters(nodeStatus.dataset.nodeScope).status = nodeStatus.dataset.nodeValue;
+    render();
+    return;
+  }
   const serviceFilter = event.target.closest("[data-filter-service]");
   if (serviceFilter) {
     state.filters.services.status = serviceFilter.dataset.filterService;
@@ -997,11 +1004,19 @@ const FILTER_INPUTS = {
   "activity-notes": ["activity", "notesOnly"],
   "service-search": ["services", "q"],
   "service-node": ["services", "node"],
+  "service-group": ["services", "group"],
   "catalog-search": ["catalog", "q"],
   "catalog-kind": ["catalog", "kind"],
 };
 
 function onFilter(event) {
+  const { nodeScope, nodeFilter } = event.target.dataset;
+  if (nodeScope && nodeFilter) {
+    // The node filters of the Nodes page or one node-grid widget (nodefilter.js).
+    nodeFilters(nodeScope)[nodeFilter] = event.target.value;
+    render();
+    return;
+  }
   const target = FILTER_INPUTS[event.target.id];
   if (!target) return;
   const [group, key] = target;
@@ -1385,13 +1400,16 @@ document.addEventListener("pointermove", (event) => {
   const count = wrap.dataset.values.split(",").length;
   const box = wrap.getBoundingClientRect();
   const fraction = Math.min(1, Math.max(0, (event.clientX - box.left) / box.width));
-  const i = Math.round(fraction * (count - 1));
+  // Points sit by their time (ui.js sparkLayout), so the nearest one is found by position.
+  const xs = (wrap.dataset.x || "").split(",").map(Number);
+  const placed = xs.length === count && xs.every(Number.isFinite);
+  const i = placed ? sparkIndexAt(xs, fraction) : Math.round(fraction * (count - 1));
   const html = sparkReadout(wrap.dataset, i);
   if (!html) return;
   const cursor = wrap.querySelector(".spark-cursor");
   const dot = wrap.querySelector(".spark-dot");
   const tip = wrap.querySelector(".spark-tip");
-  const x = (i / (count - 1)) * box.width;
+  const x = (placed ? xs[i] : i / (count - 1)) * box.width;
   const value = Number(wrap.dataset.values.split(",")[i]);
   const top = Number(wrap.dataset.top) || 1;
   const height = Number(wrap.dataset.height) || 44;

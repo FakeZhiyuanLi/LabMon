@@ -3,7 +3,7 @@
 // behind it, related charts, and the programs that use it. Opens in the side panel.
 
 import { esc, isNum, num, pct, bytes, rate, temp, dateTime } from "./format.js";
-import { dot, meter, sparkline, isHourlyRange, SPARK_FORMATS, SPARK_TEXT } from "./ui.js";
+import { dot, meter, sparkline, sparkSpan, isHourlyRange, SPARK_FORMATS, SPARK_TEXT } from "./ui.js";
 import { temperatureLevel, nodeLevel, nodeDisks, TEMPERATURE_WARM, TEMPERATURE_WARN, DISK_WARN, DISK_PROBLEM } from "./health.js";
 import { groupByName } from "./processes.js";
 
@@ -43,8 +43,8 @@ const section = (title, body) => `<section class="detail-section"><h3 class="sub
 
 const SHORT = { hour: "2-digit", minute: "2-digit", hour12: false };
 const DAY = { weekday: "short", month: "short", day: "numeric" };
-function axisTime(iso, range) {
-  const at = new Date(iso);
+function axisTime(when, range) {
+  const at = new Date(when);
   if (Number.isNaN(at.getTime())) return "";
   return isHourlyRange(range) ? at.toLocaleDateString([], DAY) : range === "24h" ? at.toLocaleString([], { weekday: "short", ...SHORT }) : at.toLocaleTimeString([], SHORT);
 }
@@ -62,7 +62,7 @@ export function niceTop(value) {
  * optional reference lines. The line itself is the shared sparkline, so it has the same
  * hover readout as every other chart.
  */
-export function bigChart(points, key, { range, node, max = null, height = 160, marks = [], label = "" } = {}) {
+export function bigChart(points, key, { range, node, max = null, height = 160, marks = [], label = "", now = Date.now() } = {}) {
   const kept = points.filter((p) => isNum(p[key]));
   if (kept.length < 2) return `<div class="spark-empty mchart-empty">Collecting history for this range…</div>`;
   const values = kept.map((p) => p[key]);
@@ -74,12 +74,14 @@ export function bigChart(points, key, { range, node, max = null, height = 160, m
     .filter((mk) => isNum(mk.value) && mk.value <= top)
     .map((mk) => `<span class="mchart-mark mchart-mark-${esc(mk.level || "warn")}" style="top:${y(mk.value)}"><em>${esc(mk.label)}</em></span>`)
     .join("");
-  const middle = kept[Math.floor(kept.length / 2)];
+  // The time axis is the chart's span (the whole range), so a gap sits where it happened.
+  const span = sparkSpan(points, range, now);
+  const axis = span ? [span.start, (span.start + span.end) / 2, span.end] : [];
   return (
     `<figure class="mchart"${label ? ` aria-label="${esc(label)}"` : ""}><div class="mchart-y" aria-hidden="true">${ticks}</div>` +
     `<div class="mchart-plot" style="height:${height}px"><span class="mchart-grid" style="top:0"></span><span class="mchart-grid" style="top:50%"></span><span class="mchart-grid" style="top:100%"></span>${lines}` +
-    sparkline(kept, key, { height, max: top, node, hourly: isHourlyRange(range) }) +
-    `</div><div class="mchart-x" aria-hidden="true"><span>${esc(axisTime(kept[0].at, range))}</span><span>${esc(axisTime(middle.at, range))}</span><span>${esc(axisTime(kept[kept.length - 1].at, range))}</span></div></figure>`
+    sparkline(points, key, { height, max: top, node, hourly: isHourlyRange(range), range, now }) +
+    `</div><div class="mchart-x" aria-hidden="true">${axis.map((t) => `<span>${esc(axisTime(t, range))}</span>`).join("")}</div></figure>`
   );
 }
 

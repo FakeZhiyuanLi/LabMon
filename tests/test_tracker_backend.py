@@ -397,6 +397,10 @@ class RegistryReloadTests(unittest.TestCase):
             self.write(path, registry(node("beta", 2)), 30)
             self.assertTrue(app.reload_nodes())
             self.assertEqual([n["id"] for n in app.collector.snapshot()], ["beta"])
+            self.assertEqual(app.collector.snapshot()[0]["tags"], [])
+            self.write(path, registry(node("beta", 2, tags=["rack-a", "gpu"])), 40)  # tags change without a restart too
+            self.assertTrue(app.reload_nodes())
+            self.assertEqual(app.collector.snapshot()[0]["tags"], ["rack-a", "gpu"])
             with self.assertRaises(APIError):
                 app.store.history("alpha", "1h")
 

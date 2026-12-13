@@ -143,3 +143,13 @@ test("breakdown trends and named nodes open that node's chart", () => {
   assert.match(html, /data-metric="temperature" data-metric-node="nas"/);
   assert.match(renderBreakdown("disk", [node], { history: () => points }), /Most room.*data-metric="disk"/s);
 });
+
+test("the big chart's time axis is the whole range, so a gap sits where it happened", () => {
+  const now = Date.parse("2026-12-03T11:00:00Z");
+  const points = [0, 1, 2, 40, 41].map((m) => ({ at: new Date(now - 3600000 + m * 60000).toISOString(), cpuPercent: 10 + m }));
+  const html = bigChart(points, "cpuPercent", { range: "1h", max: 100, now });
+  const label = (t) => new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+  const axis = [...html.match(/class="mchart-x"[^>]*>(.*?)<\/div>/)[1].matchAll(/<span>([^<]*)<\/span>/g)].map((m) => m[1]);
+  assert.deepEqual(axis, [label(now - 3600000), label(now - 1800000), label(now)]);
+  assert.equal((html.match(/class="spark-line" d="([^"]*)"/)[1].match(/M/g) || []).length, 2);
+});

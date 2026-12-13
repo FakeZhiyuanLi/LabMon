@@ -41,6 +41,9 @@ TRANSPORTS = ("tailscale", "ssh")
 SSH_USER_AT_HOST_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}@[A-Za-z0-9][A-Za-z0-9.-]{0,252}$")
 HOST_KEY_RE = re.compile(r"^(ssh-ed25519|ecdsa-sha2-nistp(?:256|384|521)|ssh-rsa) [A-Za-z0-9+/]{40,1000}={0,3}$")
 RUNTIMES = ("host", "macos", "docker", "incus", "podman")
+# Optional labels for grouping and filtering nodes on the dashboard. dashboard_spec.TAG_RE must match.
+TAG_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,31}$")
+MAX_TAGS = 16
 EMPTY_REGISTRY = {"schema": 1, "nodes": []}
 OFFLINE_ALERT_MAX_MINUTES = 10080  # a week; the same limit as alerts.OFFLINE_ALERT_MAX_MINUTES
 
@@ -128,6 +131,7 @@ def _validate_node(node: Any, prefix: str, seen: dict[str, set]) -> None:
         raise RegistryError(f"{prefix}.runtime must be one of {', '.join(RUNTIMES)}")
     _text(node, "role", prefix, 240)
     _text(node, "name", prefix, 120, required=False)
+    _validate_tags(node.get("tags"), prefix)
     monitoring = node.get("monitoring", {"enabled": True})
     if not isinstance(monitoring, dict) or type(monitoring.get("enabled")) is not bool:
         raise RegistryError(f"{prefix}.monitoring.enabled must be boolean")
@@ -142,6 +146,16 @@ def _validate_node(node: Any, prefix: str, seen: dict[str, set]) -> None:
         if node.get("tailscale_ipv4") is None and node.get("tailscale_public_key") is None:
             return  # an SSH node needs no Tailscale identity
     _validate_identity(node, prefix, seen)
+
+
+def _validate_tags(tags: Any, prefix: str) -> None:
+    """Optional tags: distinct lowercase labels such as "rack-a" or "gpu"."""
+    if tags is None:
+        return
+    if (not isinstance(tags, list) or len(tags) > MAX_TAGS or len(set(map(str, tags))) != len(tags)
+            or not all(isinstance(tag, str) and TAG_RE.fullmatch(tag) for tag in tags)):
+        raise RegistryError(f"{prefix}.tags must be a list of at most {MAX_TAGS} distinct tags, each 1-32 lowercase "
+                            "letters, digits, dots, dashes or underscores, starting with a letter or digit")
 
 
 def is_ssh(node: dict) -> bool:

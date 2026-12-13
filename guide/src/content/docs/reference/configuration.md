@@ -71,6 +71,12 @@ launchctl kickstart -k gui/$(id -u)/local.labmon.hub
   enrollment scripts write it, and the hub reloads it within one poll. A
   node's record may set `offline_alert` (`false`, or minutes) for a machine
   that sleeps; see [A node that sleeps](/operations/running/#a-node-that-sleeps).
+  Each node may also have an optional `tags` list for grouping and filtering
+  on the dashboard, for example `"tags": ["rack-a", "gpu"]`: at most 16 tags,
+  each 1-32 lowercase letters, digits, dots, dashes or underscores, starting
+  with a letter or digit. Add them by editing the file; a node without `tags`
+  has none. A bad tag makes the registry invalid, and a running hub then keeps
+  the last good one.
 - `~/.config/labmon/ssh/labmon_ed25519`: the hub's read-only key for SSH
   nodes. Backups do not include it, so copy it yourself.
 - `~/.local/state/labmon/tracker.sqlite3`: projects, tasks, activity, metric

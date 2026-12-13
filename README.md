@@ -41,6 +41,9 @@ and the change goes live only when you approve it.
   VMs (Incus, Podman, Docker, Proxmox VE, libvirt).
 - **Health checks.** HTTP(S), TCP and TLS checks with uptime over 24 hours,
   7 and 30 days, and certificate expiry.
+- **Many nodes.** Optional tags in the registry; the Nodes and Services pages
+  filter by name, status, tag or role, and a page of node cards can show one
+  rack or site. Nodes with a problem come first.
 - **Your whole tailnet.** Every device Tailscale knows: online, last seen, key
   expiry, tags, exit nodes, and which ones LabMon monitors.
 - **Projects and tasks.** A shared tracker for what runs where, linked to the

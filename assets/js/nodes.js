@@ -5,6 +5,7 @@ import { nodeLevel, NODE_TEXT, serviceLevel, serviceText, nodeIssues, serviceCou
 import { prefs, NODE_COLUMNS } from "./prefs.js";
 import { renderProcesses } from "./processes.js";
 import { metricAttrs } from "./metric.js";
+import { nodeFilters, filterNodes, nodeFilterBar, isFiltering } from "./nodefilter.js";
 import { dot, pill, meter, sparkline, isHourlyRange, empty, sectionHead, linkButtons, projectPill, NO_NODES_HINT, environmentRow, sortEnvironments, envLevel, lifeNote, historyAttrs } from "./ui.js";
 
 export const RANGES = [["1h", "1 hour"], ["6h", "6 hours"], ["24h", "24 hours"], ["7d", "7 days"], ["30d", "30 days"], ["90d", "90 days"]];
@@ -58,7 +59,7 @@ function tile(title, value, sub, chart, open = null) {
 
 function metrics(node, points, range) {
   const m = node.metrics || {};
-  const chart = { node, hourly: isHourlyRange(range) }; // for the hover readout
+  const chart = { node, hourly: isHourlyRange(range), range }; // for the hover readout, and to span the whole range
   const toggle =
     `<div class="segmented" role="group" aria-label="History range">` +
     RANGES.map(([id, text]) => `<button type="button" data-range="${id}" aria-pressed="${id === range}">${text}</button>`).join("") +
@@ -387,13 +388,16 @@ function renderOverview(data) {
   const nodes = data.nodes || [];
   const t = clusterTotals(nodes);
   const issues = nodes.flatMap((n) => (n.status === "online" ? nodeIssues(n).map((i) => ({ ...i, node: n })) : []));
+  const f = nodeFilters("nodes");
+  const shown = filterNodes(nodes, f);
   return (
     `<header class="page-head"><div><h1>All nodes</h1><p class="lede">Live totals across your nodes. Select a node for its history and services.</p></div></header>` +
     totalsStrip(t) +
     (issues.length
       ? `<div class="callout callout-${issues.some((i) => i.level === "problem") ? "problem" : "warn"}">${dot(issues.some((i) => i.level === "problem") ? "problem" : "warn")}<span class="callout-links">${issues.map((i) => issueLink(i, i.node, `${i.node.name || i.node.id}: ${i.text}`)).join(" · ")}</span></div>`
       : "") +
-    nodeTable(nodes)
+    nodeFilterBar(nodes, f, "nodes", shown.length) +
+    (shown.length ? nodeTable(shown) : empty("No nodes match", isFiltering(f) ? "Try another filter or clear the search." : ""))
   );
 }
 
