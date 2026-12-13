@@ -1,4 +1,4 @@
-"""Alert rules, alert state and notifications (ntfy, webhook, Telegram).
+"""Alert rules, alert state and notifications (ntfy, webhook, Telegram, email).
 
 After every poll the hub turns what it observed into a set of conditions
 (a node is unreachable, a disk is full, a service failed, a health check is
@@ -20,25 +20,36 @@ Config (all optional; alerts are on with these defaults and no targets)::
       "repeat_hours": 0,
       "notify": [{"type": "ntfy", "url": "https://ntfy.sh/your-topic"},
                  {"type": "webhook", "url": "https://example.com/hook"},
-                 {"type": "telegram", "bot_token": "123:ABC...", "chat_id": "42"}]
+                 {"type": "webhook", "format": "discord", "url": "https://discord.com/api/webhooks/..."},
+                 {"type": "telegram", "bot_token": "123:ABC...", "chat_id": "42"},
+                 {"type": "email", "host": "smtp.example.com", "username": "me@example.com",
+                  "password_file": "~/.config/labmon/smtp-password", "to": "me@example.com"}]
     }
 
 A rule set to null (or false) is off. Notification targets hold secrets
-(topic URLs, bot tokens): keep the config file private (mode 0600). They are
-never logged or shown in the dashboard.
+(topic URLs, bot tokens, an SMTP password): keep the config file private (mode
+0600), or keep the SMTP password in its own file or an environment variable.
+They are never logged or shown in the dashboard.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 import datetime as dt
+from email.message import EmailMessage
+from email.utils import formatdate, make_msgid
 import http.client
+import ipaddress
 from collections import OrderedDict
 import json
+import os
+from pathlib import Path
 import re
+import smtplib
+import ssl
 import sys
 import threading
 import time
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 DEFAULT_RULES = {
     "node_offline_minutes": 5,
@@ -77,6 +88,17 @@ RESOURCE_HOLD_SECONDS = 120
 MAX_TARGETS = 5
 SEND_TIMEOUT_SECONDS = 10
 TELEGRAM_TOKEN = re.compile(r"^\d{3,20}:[A-Za-z0-9_-]{20,100}$")
+# A webhook's body: LabMon's own JSON (the default), or what Discord, Slack (and Mattermost), Gotify or an Apprise API
+# server expect.
+WEBHOOK_FORMATS = ("json", "discord", "slack", "gotify", "apprise")
+# Email: the default port for each kind of connection. "none" is for a relay on the hub or the LAN, without a login.
+EMAIL_SECURITY = {"starttls": 587, "ssl": 465, "none": 25}
+EMAIL_SECRETS = ("password", "password_file", "password_env")
+EMAIL_ADDRESS = re.compile(r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@[A-Za-z0-9-]{1,63}(\.[A-Za-z0-9-]{1,63})*$")
+HOST_NAME = re.compile(r"^(?=.{1,253}$)[A-Za-z0-9]([A-Za-z0-9-]{0,62})(\.[A-Za-z0-9]([A-Za-z0-9-]{0,62}))*\.?$")
+MAX_RECIPIENTS = 10
+# Keys that every type of target takes; each type adds its own.
+COMMON_TARGET_KEYS = ("type",)
 RECENT_LIMIT = 50
 # Notifications: this many events or more at once (a switch or the hub's uplink failing) go out as one digest.
 DIGEST_AT = 4
@@ -151,18 +173,18 @@ def parse_alerts(value):
         where = f"alerts.notify[{index}]"
         kind = target.get("type") if isinstance(target, dict) else None
         if kind == "ntfy":
-            if set(target) - {"type", "url", "token"}:
+            if set(target) - {*COMMON_TARGET_KEYS, "url", "token"}:
                 raise AlertConfigError(f"{where}: ntfy takes url and optional token")
             token = target.get("token")
             if token is not None and (not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,200}", token)):
                 raise AlertConfigError(f"{where}.token must be an ntfy access token")
             checked.append({"type": "ntfy", "url": _https_url(target.get("url"), where + ".url", allow_http=True), "token": token})
         elif kind == "webhook":
-            if set(target) - {"type", "url"}:
-                raise AlertConfigError(f"{where}: webhook takes url")
-            checked.append({"type": "webhook", "url": _https_url(target.get("url"), where + ".url", allow_http=True)})
+            if set(target) - {*COMMON_TARGET_KEYS, "url", "format"}:
+                raise AlertConfigError(f"{where}: webhook takes url and optional format")
+            checked.append(_webhook_target(target, where))
         elif kind == "telegram":
-            if set(target) != {"type", "bot_token", "chat_id"}:
+            if set(target) - set(COMMON_TARGET_KEYS) != {"bot_token", "chat_id"}:
                 raise AlertConfigError(f"{where}: telegram needs bot_token and chat_id")
             if not isinstance(target["bot_token"], str) or not TELEGRAM_TOKEN.fullmatch(target["bot_token"]):
                 raise AlertConfigError(f"{where}.bot_token is not a Telegram bot token")
@@ -170,9 +192,76 @@ def parse_alerts(value):
             if isinstance(chat, bool) or not isinstance(chat, (int, str)) or not re.fullmatch(r"-?\d{1,20}|@[A-Za-z0-9_]{5,32}", str(chat)):
                 raise AlertConfigError(f"{where}.chat_id must be a chat id or @channel")
             checked.append({"type": "telegram", "bot_token": target["bot_token"], "chat_id": str(chat)})
+        elif kind == "email":
+            checked.append(_email_target(target, where))
         else:
-            raise AlertConfigError(f"{where}.type must be ntfy, webhook or telegram")
+            raise AlertConfigError(f"{where}.type must be ntfy, webhook, telegram or email")
     return AlertConfig(enabled, rules, repeat, tuple(checked))
+
+
+def _webhook_target(target, where):
+    url = _https_url(target.get("url"), where + ".url", allow_http=True)
+    kind = target.get("format", "json")
+    if kind not in WEBHOOK_FORMATS:
+        raise AlertConfigError(f"{where}.format must be " + ", ".join(WEBHOOK_FORMATS[:-1]) + " or " + WEBHOOK_FORMATS[-1])
+    if kind == "gotify" and not parse_qs(urlsplit(url).query).get("token"):
+        raise AlertConfigError(f"{where}.url for gotify must be https://<your Gotify>/message?token=<app token>")
+    return {"type": "webhook", "url": url, **({"format": kind} if kind != "json" else {})}
+
+
+def _host_name(value):
+    if not isinstance(value, str):
+        return False
+    try:
+        ipaddress.ip_address(value)
+        return True
+    except ValueError:
+        return bool(HOST_NAME.fullmatch(value))
+
+
+def _email_target(target, where):
+    """An SMTP target. The password is read when a message is sent, so a password file or variable can change."""
+    if set(target) - {*COMMON_TARGET_KEYS, "host", "port", "security", "username", "from", "to", *EMAIL_SECRETS}:
+        raise AlertConfigError(f"{where}: email takes host, port, security, username, password, password_file, "
+                               "password_env, from and to")
+    host = target.get("host")
+    if not _host_name(host):
+        raise AlertConfigError(f"{where}.host must be the SMTP server's host name or address")
+    security = target.get("security", "starttls")
+    if security not in EMAIL_SECURITY:
+        raise AlertConfigError(f"{where}.security must be starttls, ssl or none")
+    port = target.get("port", EMAIL_SECURITY[security])
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise AlertConfigError(f"{where}.port must be an integer from 1 to 65535")
+    username, secrets = target.get("username"), [key for key in EMAIL_SECRETS if key in target]
+    checked = {"type": "email", "host": host, "port": port, "security": security, "username": username}
+    if username is None:
+        if secrets:
+            raise AlertConfigError(f"{where}: a password needs a username")
+    else:
+        if not isinstance(username, str) or not 1 <= len(username) <= 254 or re.search(r"[\x00-\x1f]", username):
+            raise AlertConfigError(f"{where}.username must be the SMTP login")
+        if len(secrets) != 1:
+            raise AlertConfigError(f"{where}: with a username, give one of password, password_file or password_env")
+        if security == "none":
+            raise AlertConfigError(f"{where}: a login needs security starttls or ssl, so the password is not sent in the clear")
+        key, secret = secrets[0], target[secrets[0]]
+        if key == "password" and (not isinstance(secret, str) or not 1 <= len(secret) <= 1000 or re.search(r"[\r\n]", secret)):
+            raise AlertConfigError(f"{where}.password must be a non-empty string")
+        if key == "password_file" and (not isinstance(secret, str) or not secret.strip() or not Path(secret).expanduser().is_absolute()):
+            raise AlertConfigError(f"{where}.password_file must be an absolute path (or start with ~)")
+        if key == "password_env" and (not isinstance(secret, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,99}", secret)):
+            raise AlertConfigError(f"{where}.password_env must be the name of an environment variable")
+        checked[key] = secret
+    sender = target.get("from", username if isinstance(username, str) and EMAIL_ADDRESS.fullmatch(username) else None)
+    if not isinstance(sender, str) or not EMAIL_ADDRESS.fullmatch(sender):
+        raise AlertConfigError(f"{where}.from must be an email address (without it, the username is used if it is one)")
+    to = target.get("to")
+    to = [to] if isinstance(to, str) else to
+    if not isinstance(to, list) or not 1 <= len(to) <= MAX_RECIPIENTS or not all(
+            isinstance(address, str) and EMAIL_ADDRESS.fullmatch(address) for address in to):
+        raise AlertConfigError(f"{where}.to must be an email address or a list of 1 to {MAX_RECIPIENTS}")
+    return {**checked, "from": sender, "to": tuple(to)}
 
 
 def describe_targets(config):
@@ -181,8 +270,11 @@ def describe_targets(config):
     for target in config.targets:
         if target["type"] == "telegram":
             shown.append({"type": "telegram", "to": "chat " + target["chat_id"]})
+        elif target["type"] == "email":  # the server, not the addresses
+            shown.append({"type": "email", "to": target["host"]})
         else:
-            shown.append({"type": target["type"], "to": urlsplit(target["url"]).hostname})
+            shown.append({"type": target["type"], "to": urlsplit(target["url"]).hostname,
+                          **({"format": target["format"]} if target.get("format") else {})})
     return shown
 
 
@@ -370,6 +462,39 @@ class SendRejected(OSError):
         return 400 <= self.status < 500 and self.status not in (408, 429)
 
 
+class SmtpRejected(SendRejected):
+    """The mail server answered with an error code; 5xx (a wrong password or address) fails the same way again."""
+
+    def __init__(self, code):
+        OSError.__init__(self, f"SMTP {code}")
+        self.status = code
+
+    @property
+    def permanent(self):
+        return 500 <= self.status < 600
+
+
+class SmtpPartlyRefused(SmtpRejected):
+    """The message went to some recipients but the server refused others. Not tried again: the rest would get it twice."""
+
+    def __init__(self, code, refused, total):
+        OSError.__init__(self, f"SMTP {code} for {refused} of {total} recipients")
+        self.status = code
+
+    @property
+    def permanent(self):
+        return True
+
+
+def _smtp_code(refused):
+    """The lowest code in smtplib's {address: (code, text)}, so a 4xx among them is tried again. Drops the addresses."""
+    return min((answer[0] for answer in refused.values() if isinstance(answer, tuple) and type(answer[0]) is int), default=550)
+
+
+class PasswordNotFound(OSError):
+    """The email target's password file or environment variable gave nothing. Says which, never the password."""
+
+
 def _post(url, body, headers):
     """One POST with a timeout; redirects are not followed."""
     parsed = urlsplit(url)
@@ -398,6 +523,78 @@ def digest(events):
             "hub": events[-1].get("hub", ""), "text": f"{len(events)} alerts ({counts})\n" + "\n".join(lines), "events": events}
 
 
+def _clip(text, limit):
+    return text if len(text) <= limit else text[:limit - 1] + "\u2026"
+
+
+def _webhook_body(kind, title, line, event, firing):
+    """The JSON body for a webhook in the given format."""
+    if kind == "discord":  # plain text, no pings: node names must not mention @everyone
+        escape = lambda text: re.sub(r"([\\*_~`|>#\[\]])", r"\\\1", text)
+        return {"content": _clip(f"**{escape(title)}**\n{escape(line)}", 2000), "allowed_mentions": {"parse": []}}
+    if kind == "slack":
+        escape = lambda text: text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        return {"text": _clip(f"*{escape(title)}*\n{escape(line)}", 3000)}
+    if kind == "gotify":
+        return {"title": title, "message": line, "priority": 8 if firing and event["severity"] == "problem" else 5}
+    if kind == "apprise":
+        level = ("failure" if event["severity"] == "problem" else "warning") if firing else "success"
+        return {"title": title, "body": line, "type": level}
+    return {"title": title, **event}
+
+
+def _email_password(target):
+    if target.get("password_env"):
+        password = os.environ.get(target["password_env"], "")
+        if not password:
+            raise PasswordNotFound(f"environment variable {target['password_env']} is not set")
+        return password
+    if target.get("password_file"):
+        try:
+            password = Path(target["password_file"]).expanduser().read_text(encoding="utf-8").strip("\r\n")
+        except (OSError, UnicodeError):
+            raise PasswordNotFound("password_file cannot be read") from None
+        if not password:
+            raise PasswordNotFound("password_file is empty")
+        return password
+    return target.get("password")
+
+
+def _send_email(target, subject, body):
+    """One message over SMTP, with STARTTLS or TLS that checks the server's certificate."""
+    password = _email_password(target) if target.get("username") else None
+    message = EmailMessage()
+    message["Subject"] = _clip(" ".join(subject.split()), 200)
+    message["From"] = target["from"]
+    message["To"] = ", ".join(target["to"])
+    message["Date"] = formatdate(localtime=True)
+    message["Message-ID"] = make_msgid(domain=target["from"].rsplit("@", 1)[1])
+    message.set_content(body + "\n\nSent by LabMon.\n")
+    context = ssl.create_default_context()
+    try:
+        if target["security"] == "ssl":
+            client = smtplib.SMTP_SSL(target["host"], target["port"], timeout=SEND_TIMEOUT_SECONDS, context=context)
+        else:
+            client = smtplib.SMTP(target["host"], target["port"], timeout=SEND_TIMEOUT_SECONDS)
+        try:
+            if target["security"] == "starttls":
+                client.starttls(context=context)  # a server without STARTTLS fails here; nothing is sent in the clear
+            if password is not None:
+                client.login(target["username"], password)
+            refused = client.send_message(message)
+            if refused:
+                raise SmtpPartlyRefused(_smtp_code(refused), len(refused), len(target["to"]))
+        finally:
+            try:
+                client.quit()
+            except (OSError, smtplib.SMTPException):
+                client.close()
+    except smtplib.SMTPResponseException as error:  # its text may repeat the login or addresses: keep only the code
+        raise SmtpRejected(error.smtp_code) from None
+    except smtplib.SMTPRecipientsRefused as error:  # every address was refused; it lists them, so keep only a code
+        raise SmtpRejected(_smtp_code(error.recipients)) from None
+
+
 def send(target, event):
     """Deliver one event ({"status", "severity", "text", "key", "at", "hub"}, or a digest) to one target."""
     firing = event["status"] == "firing"
@@ -412,11 +609,14 @@ def send(target, event):
             headers["Authorization"] = "Bearer " + target["token"]
         _post(target["url"], line.encode(), headers)
     elif target["type"] == "webhook":
-        _post(target["url"], json.dumps({"title": title, **event}).encode(), {"Content-Type": "application/json"})
+        body = _webhook_body(target.get("format", "json"), title, line, event, firing)
+        _post(target["url"], json.dumps(body).encode(), {"Content-Type": "application/json"})
     elif target["type"] == "telegram":
         _post(f"https://api.telegram.org/bot{target['bot_token']}/sendMessage",
               json.dumps({"chat_id": target["chat_id"], "text": f"{title}\n{line}", "disable_web_page_preview": True}).encode(),
               {"Content-Type": "application/json"})
+    elif target["type"] == "email":
+        _send_email(target, title if count else f"{title}: {(event['text'].splitlines() or [''])[0]}", line)
 
 
 class Notifier:
@@ -567,7 +767,8 @@ class Notifier:
                 self.sender(target, event)
                 results.append({**shown, "ok": True})
             except Exception as error:
-                results.append({**shown, "ok": False, "error": type(error).__name__ + (f": {error}" if str(error).startswith("HTTP") else "")})
+                safe = isinstance(error, (SendRejected, PasswordNotFound))  # their text holds no URL, token or password
+                results.append({**shown, "ok": False, "error": type(error).__name__ + (f": {error}" if safe else "")})
         return results
 
 

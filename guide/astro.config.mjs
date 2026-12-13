@@ -58,7 +58,10 @@ export default defineConfig({
 				},
 				{
 					label: 'Run it',
-					items: [{ label: 'Keep it running', slug: 'operations/running' }],
+					items: [
+						{ label: 'Keep it running', slug: 'operations/running' },
+						{ label: 'Notification targets', slug: 'operations/notifications' },
+					],
 				},
 				{
 					label: 'Reference',

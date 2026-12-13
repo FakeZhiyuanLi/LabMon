@@ -101,7 +101,10 @@ told on your phone, add notification targets to the hub config:
   "notify": [
     {"type": "ntfy", "url": "https://ntfy.sh/pick-a-long-random-topic"},
     {"type": "webhook", "url": "https://example.com/labmon-hook"},
-    {"type": "telegram", "bot_token": "123456:ABC...", "chat_id": "123456789"}
+    {"type": "webhook", "format": "discord", "url": "https://discord.com/api/webhooks/..."},
+    {"type": "telegram", "bot_token": "123456:ABC...", "chat_id": "123456789"},
+    {"type": "email", "host": "smtp.example.com", "username": "me@example.com",
+     "password_file": "~/.config/labmon/smtp-password", "to": "me@example.com"}
   ]
 }
 ```
@@ -110,8 +113,17 @@ told on your phone, add notification targets to the hub config:
   the topic). Anyone who knows a public ntfy.sh topic can read it, so use a
   long random name, your own ntfy server, or `"token"` for an access token.
 - **webhook** POSTs JSON: `title`, `status` (`firing` or `resolved`),
-  `severity`, `text`, `key`, `at` and `hub`.
+  `severity`, `text`, `key`, `at` and `hub`. With `"format"` set to
+  `discord`, `slack`, `gotify` or `apprise`, it sends the body that service
+  expects instead.
 - **telegram** sends a message from your bot to a chat.
+- **email** sends a message over SMTP, with STARTTLS (the default) or TLS.
+  Keep the password in its own file or an environment variable.
+
+At most 5 targets. Every field of every target, and how to reach other
+services (Pushover, Matrix, Signal, Home Assistant and many more) through
+ntfy, Home Assistant or Apprise, is in
+[Notification targets](notifications.md).
 
 A rule set to `null` is off; `"enabled": false` turns alerts off. Rules
 apply to every node; there are no rules for one node. Restart the hub after
@@ -122,8 +134,9 @@ labmon alerts test
 ```
 
 > [!CAUTION]
-> The config now holds secrets (topic URLs, bot tokens). Keep it at mode 0600.
-> LabMon never logs targets or shows them in the dashboard.
+> The config now holds secrets (topic URLs, bot tokens, maybe an SMTP
+> password). Keep it at mode 0600. LabMon never logs targets or shows them in
+> the dashboard.
 
 ### Quiet a noisy alert
 

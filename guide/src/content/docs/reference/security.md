@@ -73,7 +73,7 @@ but `"local"` is ever identified, so a login or `"*"` never matches, and an
 | 8190 | Only on `127.0.0.1` | `labmon demo` |
 
 The hub needs no other network access, except to send alerts to ntfy,
-Telegram or your webhook.
+Telegram, your webhook or your mail server.
 
 ## The dashboard binds only to the Tailscale IP
 
@@ -87,7 +87,7 @@ the supported setup.
 Traffic is plain HTTP inside the tailnet; WireGuard encrypts it between
 devices. LabMon does not terminate TLS itself. Every connection that leaves
 the tailnet has its own encryption: SSH to SSH nodes, HTTPS to ntfy, Telegram
-and webhooks, and TLS from Tailscale Funnel for the optional public endpoint.
+and webhooks, STARTTLS or TLS to a mail server, and TLS from Tailscale Funnel for the optional public endpoint.
 
 ## Write requests need a matching Origin
 

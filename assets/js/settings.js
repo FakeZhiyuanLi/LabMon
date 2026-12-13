@@ -9,6 +9,9 @@ const LEVEL_TEXT = { ok: "Healthy", warn: "Needs a look", problem: "Problem", un
 
 export const cloneValues = (values) => JSON.parse(JSON.stringify(values));
 
+// A notification target's name: "webhook (discord)" for a webhook in another format.
+export const targetLabel = (t) => (t.format ? `${t.type} (${t.format})` : t.type);
+
 // Lines like "poll_seconds 15 → 30" for the save bar; matches the hub's own wording.
 export function pendingChanges(saved, draft) {
   const flat = (o, prefix = "", out = {}) => {
@@ -101,10 +104,10 @@ function configTab(s, view) {
     (s.canEdit ? `<button type="button" class="btn ghost" data-settings-action="discard">Discard</button><button type="button" class="btn primary" data-settings-action="save"${view.saving ? " disabled" : ""}>${view.saving ? "Saving…" : "Save changes"}</button>` : "") +
     `</div>`;
   const notify = L.notify.length
-    ? `<ul class="svc-rows">${L.notify.map((t) => `<li class="svc-row">${dot("ok")}<span class="svc-name">${esc(t.type)}<small>${esc(t.to || "")}</small></span></li>`).join("")}</ul>`
+    ? `<ul class="svc-rows">${L.notify.map((t) => `<li class="svc-row">${dot("ok")}<span class="svc-name">${esc(targetLabel(t))}<small>${esc(t.to || "")}</small></span></li>`).join("")}</ul>`
     : `<p class="muted-note">No notification targets. Alerts appear in the activity feed only.</p>`;
   const testResult = view.testResult
-    ? `<ul class="svc-rows">${view.testResult.sent.map((r) => `<li class="svc-row level-${r.ok ? "ok" : "problem"}">${dot(r.ok ? "ok" : "problem")}<span class="svc-name">${esc(r.type)}</span><span class="svc-state">${r.ok ? "Sent" : esc(r.error || "Failed")}</span></li>`).join("")}</ul>`
+    ? `<ul class="svc-rows">${view.testResult.sent.map((r) => `<li class="svc-row level-${r.ok ? "ok" : "problem"}">${dot(r.ok ? "ok" : "problem")}<span class="svc-name">${esc(targetLabel(r))}</span><span class="svc-state">${r.ok ? "Sent" : esc(r.error || "Failed")}</span></li>`).join("")}</ul>`
     : "";
   const access = L.access.enabled
     ? L.access.users.length

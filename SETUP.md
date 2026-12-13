@@ -25,7 +25,8 @@ LabMon has two parts:
    touch each node.
 3. **Secrets stay secret.** Notification targets (an ntfy topic URL, a
    webhook URL, a Telegram token) go only into `~/.config/labmon/config.json`
-   (mode 0600). Never print them, echo them back, put them in a command line
+   (mode 0600), and an SMTP password only into its own file (mode 0600).
+   Never print them, echo them back, put them in a command line
    that is shown, or commit them.
 4. **Do not change Tailscale settings** (ACLs, tags, DNS, device names). If
    one must change, tell the owner what and why, and let them do it.
@@ -105,7 +106,10 @@ each. You need answers to these before installing:
   3.9+, or not Linux or macOS). An older `python3` (3.6 on Rocky and RHEL 8)
   is enough when a `python3.9` to `python3.14` is installed next to it:
   ssh-check then names the one `ssh-add` will use.
-- **Alerts:** ntfy, a webhook, Telegram, or none for now.
+- **Alerts:** ntfy, Discord, Slack, Gotify, Telegram, email, a webhook, or
+  none for now (see [docs/notifications.md](docs/notifications.md)). For
+  email, the owner writes the SMTP password into a file themselves
+  (`password_file`); you never type it.
 - **Other people:** who else may view or change the dashboard. By default
   only the owner's Tailscale login can change things.
 

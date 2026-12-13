@@ -36,7 +36,8 @@ description: How the hub, the nodes and the dashboard fit together, and where ea
   MCP tools over stdio (`labmon mcp`) or over HTTP at `/mcp` inside the
   tailnet. Chat apps can use an optional, separate endpoint on
   `127.0.0.1:8188`, reached through Tailscale Funnel.
-- **Alerts** go out through ntfy, a webhook or Telegram after each poll.
+- **Alerts** go out through ntfy, a webhook (plain, Discord, Slack, Gotify or
+  Apprise), Telegram or email after each poll.
 
 The hub collects **only** the nodes in the registry. It connects to the IPv4
 address recorded at enrollment, never to an address it discovers. A peer that

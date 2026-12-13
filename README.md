@@ -31,9 +31,10 @@ and the change goes live only when you approve it.
 - **Who is logged in.** If you turn it on for a node: current sessions,
   recent logins and failed SSH logins, with optional alerts.
 - **Alerts.** A node stops reporting, a disk fills up, a service fails, a
-  ZFS pool or RAID array degrades, a drive fails SMART, a health check goes down, a certificate or a Tailscale key is about to
-  expire: LabMon tells you through ntfy, a webhook or Telegram, and keeps the
-  history.
+  ZFS pool or RAID array degrades, a drive fails SMART, a health check goes
+  down, a certificate or a Tailscale key is about to expire: LabMon tells you
+  through ntfy, Discord, Slack, Gotify, Telegram, email or a webhook, and
+  keeps the history.
 - **Services and environments.** The systemd units, Docker containers, pm2
   apps and backup jobs on each node (found for you at install, except
   backups), and each node's containers and
@@ -141,7 +142,7 @@ python3 ~/LabMon/scripts/labmon.py demo     # then open http://127.0.0.1:8190/
 |---|---|---|---|---|
 | Host metrics | Yes, every 15 s | Yes | Yes, every second | No |
 | Uptime and certificate checks | HTTP, TCP, TLS | No | Some | Yes, many kinds |
-| Alerts to your phone | ntfy, webhook, Telegram | Yes | Yes | Yes, many services |
+| Alerts to your phone | ntfy, Discord, Slack, Gotify, Telegram, email, webhook | Yes | Yes | Yes, many services |
 | Built for Tailscale | Binds to the tailnet only (or `127.0.0.1` without Tailscale); logins come from Tailscale; device list | No | No | No |
 | Project and task tracker | Yes | No | No | No |
 | Changed by AI agents, with your approval | Yes (MCP and CLI) | No | No | No |
@@ -203,7 +204,7 @@ this:
 | `check_hosts` | Optional. Extra hosts that `http-check` widgets may probe, besides registered nodes (for example `["nas.lan"]`). At most 50. |
 | `public_mcp` | Optional, off by default. `{"base_url": "https://hub.<tailnet>.ts.net", "port": 8188}` starts a separate listener for chat apps (OAuth, read and propose only). See [docs/providers.md](docs/providers.md#chat-apps-chatgpt-claudeai-grok-and-others). |
 | `access` | Gives Tailscale logins (`user@example.com`, or a plain user name with Headscale) a role (`read`, `propose` or `write`) and turns on remote MCP at `/mcp`. `write` also changes Settings, alerts included. The installer sets your own login to `write` (on a hub without Tailscale, `"local"`: the hub machine itself, on `127.0.0.1`). Logins and `"*"` need Tailscale. Without `access`, anyone who can reach the hub can edit projects and tasks, and only the hub itself can change settings (the header then says "Open to your tailnet", or "Open to your network" on a hub without Tailscale). See [the agent guide](docs/agent-guide.md#remote-mcp-inside-your-tailnet). |
-| `alerts` | Optional. Alert rules and notification targets (ntfy, webhook, Telegram). Alerts are on with sensible defaults. See [docs/operations.md](docs/operations.md#alerts-and-notifications). |
+| `alerts` | Optional. Alert rules and notification targets (ntfy, a webhook in JSON, Discord, Slack, Gotify or Apprise format, Telegram, email over SMTP). Alerts are on with sensible defaults. See [docs/operations.md](docs/operations.md#alerts-and-notifications) and every target's fields in [docs/notifications.md](docs/notifications.md). |
 | `history_days` | How long hourly averages are kept for the 7-, 30- and 90-day charts (default `90`). |
 | `ssh_key` | The hub's key for SSH nodes (default `ssh/labmon_ed25519` next to the config; created by `ssh-add`). |
 | `collector_passwords` | Each node collector's password (default `collector-passwords.json` next to the config; written by `bundle`, mode 0600). |
@@ -630,7 +631,7 @@ The security of LabMon rests on these points. Read them before you install it.
 4. **Plain HTTP inside the tailnet.** Traffic is encrypted by WireGuard between
    tailnet devices. LabMon does not terminate TLS itself. Every connection that
    leaves the tailnet has its own encryption: SSH to SSH nodes, HTTPS to ntfy,
-   Telegram and webhooks, and TLS from Tailscale Funnel for the optional
+   Telegram and webhooks, STARTTLS or TLS to a mail server, and TLS from Tailscale Funnel for the optional
    public endpoint.
 5. **Nodes are read-only and opt-in.** A node exposes only the Glances
    endpoints that LabMon requests (no web UI, no history), the service states
