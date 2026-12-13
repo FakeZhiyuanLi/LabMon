@@ -34,9 +34,10 @@ and the change goes live only when you approve it.
   health check goes down, a certificate or a Tailscale key is about to
   expire: LabMon tells you through ntfy, a webhook or Telegram, and keeps the
   history.
-- **Services and environments.** The systemd units, Docker containers and pm2
-  apps on each node (found for you at install), and each node's containers and
-  VMs (Incus, Podman, Docker).
+- **Services and environments.** The systemd units, Docker containers, pm2
+  apps and backup jobs on each node (found for you at install, except
+  backups), and each node's containers and
+  VMs (Incus, Podman, Docker, Proxmox VE, libvirt).
 - **Health checks.** HTTP(S), TCP and TLS checks with uptime over 24 hours,
   7 and 30 days, and certificate expiry.
 - **Your whole tailnet.** Every device Tailscale knows: online, last seen, key
@@ -329,10 +330,11 @@ With `--check` it only reads the node and prints what it would do; nothing
 changes. Without it, it uses your own SSH access once to:
 
 - copy three read-only readers to `~/.local/share/labmon-agent` on the node;
-- suggest a service list in `~/.config/labmon-agent/services.json`, with an
-  `environments` block when Incus, Podman or Docker is there, so the node's
-  containers and VMs show up too (rootless Podman included, because the
-  reader runs in a normal SSH login session);
+- suggest a service list in `~/.config/labmon-agent/services.json` (Docker
+  containers included), with an `environments` block when Incus, Podman,
+  Proxmox VE or libvirt is there, so the node's containers and VMs show up
+  too (rootless Podman included, because the reader runs in a normal SSH
+  login session);
 - add the hub's own monitoring key (`~/.config/labmon/ssh/labmon_ed25519`,
   created on first use) to the node's `authorized_keys` with `restrict` and a
   forced command, so that key can only print readings: no shell, no
@@ -355,8 +357,8 @@ python3 scripts/node_registry.py retire nas --apply
 ### 3. Choose which services appear
 
 On first install, each node's service list is filled with what is running
-there: systemd services (without the ones every machine runs), Docker
-containers and pm2 apps. Review it in `~/.config/labmon-agent/services.json`.
+there: systemd services (without the ones every machine runs), pm2 apps
+and all Docker containers. Review it in `~/.config/labmon-agent/services.json`.
 Only the services listed in this file are reported:
 
 ```json
@@ -365,10 +367,17 @@ Only the services listed in this file are reported:
     {"type": "systemd", "unit": "ssh.service", "label": "SSH"},
     {"type": "systemd", "unit": "labmon-agent.service", "scope": "user", "label": "LabMon agent"},
     {"type": "docker", "container": "web", "label": "Website"},
+    {"type": "docker", "container": "*", "label": "Docker"},
+    {"type": "timer", "unit": "restic-backup.timer", "max_hours": 26, "label": "Backup"},
     {"type": "pm2", "app": "api", "label": "API"}
   ]
 }
 ```
+
+`"container": "*"` watches every container, including ones added later
+(`"compose_project": "media"` watches one Compose project). A `timer` entry
+fails when the backup it runs failed or is older than `max_hours`; a `file`
+entry does the same for a file the backup touches.
 
 Glances runs [`agent/read_services.py`](agent/read_services.py) about every
 30 seconds (`read_services.py --suggest` prints a fresh suggestion). The reader only queries state (`systemctl show`, `docker inspect`,
@@ -377,7 +386,7 @@ Glances runs [`agent/read_services.py`](agent/read_services.py) about every
 installed through nvm).
 
 The same file can list the node's containers and VMs (an `environments`
-block for Incus, Podman and Docker) and tools to report as installed (a
+block for Incus, Podman, Docker, Proxmox VE and libvirt) and tools to report as installed (a
 `command` entry). See the [agent README](agent/README.md#containers-and-vms).
 
 ### 4. Customize it with an agent

@@ -34,6 +34,18 @@ decides this, so on a node set up with an older LabMon it shows only after
 the node's readers are updated; see
 [Upgrade the readers and Glances on a node](#upgrade-the-readers-and-glances-on-a-node).
 
+The same goes for Docker containers: one that you stopped (`docker stop`,
+with a restart policy) shows as not running and raises nothing, while one
+that ran out of memory or whose `on-failure:N` policy gave up raises
+`service_failed`. Backup checks (`timer` and `file` entries in
+`services.json`) raise `service_failed` when the last run failed or is older
+than its `max_hours`. All of these need updated readers on the node too.
+Updating the readers keeps the node's `services.json`: to watch every
+container, replace the per-container entries with
+`{"type": "docker", "container": "*", "label": "Docker"}`, and remove
+`docker` from the `environments` sources if you do not want each container
+listed twice.
+
 Which disks are watched: every file system that holds data, such as ext4,
 XFS, btrfs, ZFS, APFS, and the mergerfs and Unraid (shfs) pools. An Incus or
 LXD storage pool (for example `/var/lib/incus/storage-pools/default`) is
@@ -428,6 +440,7 @@ need the data (take a backup first).
 | An SSH node is "not reporting" | `labmon node <id>`: `unreachable` means SSH failed (is the machine up, is the hub's key still in its `authorized_keys`?). Run `ssh -i ~/.config/labmon/ssh/labmon_ed25519 user@host` from the hub: it should print one JSON reading. |
 | "SSH host key changed" | The node presented a different host key than the registry records, and the hub stopped reading it. If you reinstalled the machine or rotated its keys, check the new fingerprint on the machine itself, then set `ssh_host_key` in the registry to the new key (`ssh-keyscan -t ed25519 host`, compared with the fingerprint). Otherwise treat it as an attack. |
 | A node's services say "Unknown" | The service list is older than 90 seconds. Run `python3 ~/.local/share/labmon-agent/read_services.py` on the node to see the reader's output. |
+| A node's page says its environments block is invalid | The `environments` block in the node's `services.json` has an error, so its containers and VMs are not read (the page keeps the last list, marked stale). Run `python3 ~/.local/share/labmon-agent/read_environments.py` on the node: it prints the reason. |
 | A health check says "Not allowed" | The host is neither a registered node nor in `check_hosts` in the hub config. |
 | A health check says "Not checked" | The layout and the catalog together hold more checks than the hub runs (130), which only an older version could save. The hub runs the layout's checks first and the catalog's last, so the checks it skips are usually catalog cards. Remove health URLs from catalog cards (or retire cards) until 30 or fewer distinct URLs remain, and trim the layout to 100 or fewer distinct check URLs. The hub log says how many checks it skipped. |
 | No alerts arrive | `labmon alerts test` reports each target's result. Check that Settings → Health shows a target and the last delivery, that alerts are not turned off, and that the rule is on. Rules wait before they fire (for example 5 minutes for a node that stops reporting). |
