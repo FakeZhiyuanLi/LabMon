@@ -79,6 +79,9 @@ LATEST_MARGIN_SECONDS = 15
 # Points are stored as soon as no read is running, or this long after the first one is ready, so a slow node
 # does not hold back the others' points.
 STORE_DELAY_SECONDS = 2
+# At shutdown, how long to wait for a round of health checks to finish before the counts are written (a round
+# can outlast a node read; launchd allows 20 s for a stop, systemd 90 s).
+STOP_WAIT_SECONDS = 15
 # Points kept in memory while the database cannot be written, per node.
 MAX_PENDING_POLLS = 20
 MAX_RESPONSE = 2 * 1024 * 1024
@@ -1410,9 +1413,16 @@ class ClusterCollector:
         self.stop_event.set()
         self.wake.set()
         self.first_poll.set()
-        for thread in (self.thread, self.side_thread):
-            if thread is not None:
-                thread.join(timeout=5)
+        deadline = time.monotonic() + STOP_WAIT_SECONDS
+        if self.thread is not None:
+            self.thread.join(timeout=5)
+        if self.side_thread is not None:
+            # A round of checks that is still running records its results and counts when it ends: wait for it, so
+            # those are in memory before they are written below.
+            self.side_thread.join(timeout=max(0.1, deadline - time.monotonic()))
+            if self.side_thread.is_alive():
+                print("labmon: health checks were still running at shutdown; their results are not saved",
+                      file=sys.stderr, flush=True)
         if self.pool is not None:
             self.pool.shutdown(wait=False, cancel_futures=True)
         if self.thread is not None:  # write what is kept in memory, so a restart loses nothing
@@ -1534,9 +1544,13 @@ class TrackerApp:
         return self.lifecycle.record(self.collector.snapshot(), self.clock())
 
     def flush(self):
-        """Write the uptime counts and times kept in memory (when the hub stops)."""
-        self.store.flush_counts()
-        self.lifecycle.flush()
+        """Write the uptime counts and times kept in memory (when the hub stops). Each is written even when the
+        other fails (the database busy, say)."""
+        for name, step in (("check counts", self.store.flush_counts), ("service times", self.lifecycle.flush)):
+            try:
+                step()
+            except Exception as failure:
+                print(f"labmon: saving {name} at shutdown failed: {type(failure).__name__}", file=sys.stderr, flush=True)
 
     def nodes_view(self):
         """The snapshot with each service's and container's first-seen, state-since and last-running times."""

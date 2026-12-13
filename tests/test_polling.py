@@ -195,6 +195,35 @@ class StopTests(unittest.TestCase):
             self.assertEqual(Lifecycle(again).history("service", "alpha", "web", now)["uptime"]["24h"], 100.0)
             self.assertIn(iso(now + 1), [p["at"] for p in again.history("alpha", "1h")["points"]])
 
+    def test_service_times_are_written_even_when_the_check_counts_fail(self):
+        with tempfile.TemporaryDirectory() as temp:
+            app = TrackerApp(temp, node_config=NODES, fetcher=lambda url: sample(time.time()), poll_seconds=60)
+            now = time.time()
+            app.lifecycle.record([{"id": "alpha", "status": "online", "servicesStale": False, "environmentsStale": False,
+                                   "services": [{"name": "web", "state": "active", "subState": "running"}], "environments": []}], now)
+            with patch.object(app.store, "flush_counts", side_effect=sqlite3.OperationalError("database is locked")):
+                app.flush()
+            again = TrackerStore(temp, node_ids={"alpha", "beta"})
+            self.assertEqual(Lifecycle(again).history("service", "alpha", "web", now)["uptime"]["24h"], 100.0)
+
+    def test_stopping_waits_for_a_running_round_of_checks_before_writing(self):
+        with tempfile.TemporaryDirectory() as temp:
+            order, release = [], threading.Event()
+            collector = ClusterCollector(TrackerStore(temp, node_ids={"alpha", "beta"}), lambda url: sample(time.time()),
+                                         poll_seconds=60, node_config=NODES)
+
+            def checks():
+                order.append("checks started")
+                release.wait(5)
+                order.append("checks done")
+            collector.after_cycle = checks
+            collector.after_stop = lambda: order.append("written")
+            collector.start()
+            self.assertTrue(wait_until(lambda: order == ["checks started"]))
+            threading.Timer(0.3, release.set).start()
+            collector.stop()
+            self.assertEqual(order, ["checks started", "checks done", "written"])
+
 
 DRIVER = """
 import sys, time
