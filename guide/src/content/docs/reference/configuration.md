@@ -37,7 +37,7 @@ notification targets it holds secrets.
 | `check_hosts` | Optional. Extra hosts that health checks may probe, besides registered nodes (for example `["nas.lan"]`). At most 50. |
 | `history_days` | How long hourly averages are kept for the 7-, 30- and 90-day charts (default `90`). |
 | `access` | Gives Tailscale logins (`user@example.com`, or a plain user name with Headscale) a role (`read`, `propose` or `write`) and turns on remote MCP at `/mcp`. `write` also changes Settings, alerts included. The installer sets your own login to `write` (on a hub without Tailscale, `"local"`: the hub machine itself, on `127.0.0.1`). Logins and `"*"` need Tailscale. Without `access`, anyone who can reach the hub can edit projects and tasks, and only the hub itself can change settings (the header then says "Open to your tailnet", or "Open to your network" on a hub without Tailscale). See [Give other people access](/reference/security/#give-other-people-access). |
-| `alerts` | Optional. Alert rules and notification targets (ntfy, webhook, Telegram). Alerts are on with sensible defaults. See [Alerts and notifications](/operations/running/#alerts-and-notifications). |
+| `alerts` | Optional. Alert rules and notification targets (ntfy, webhook, Telegram). Alerts are on with sensible defaults. Optional `quiet_hours` (`{"from": "22:00", "to": "07:00"}`), and per target `min_severity`, `kinds`, `quiet_hours` and `agent_detail`; see [Send each alert where it belongs](/operations/running/#send-each-alert-where-it-belongs). See [Alerts and notifications](/operations/running/#alerts-and-notifications). |
 | `lifecycle` | Optional. `{"quiet_days": 30, "sunset_days": 90}`: when projects get a Quiet tag and when things become sunset candidates. See [Last activity and sunsetting](/operations/running/#last-activity-and-sunsetting). |
 | `public_mcp` | Optional, off by default. `{"base_url": "https://hub.<tailnet>.ts.net", "port": 8188}` starts a separate listener for chat apps (OAuth, read and propose only). See [Chat apps](/agents/providers/#chat-apps-chatgpt-claudeai-grok-and-others). |
 | `ssh_key` | The hub's key for SSH nodes (default `ssh/labmon_ed25519` next to the config; created by `ssh-add`). |
@@ -67,7 +67,9 @@ launchctl kickstart -k gui/$(id -u)/local.labmon.hub
 ## Other files
 
 - `~/.config/labmon/nodes.json`: the node registry (mode `0600`). The
-  enrollment scripts write it, and the hub reloads it within one poll.
+  enrollment scripts write it, and the hub reloads it within one poll. A
+  node's record may set `offline_alert` (`false`, or minutes) for a machine
+  that sleeps; see [A node that sleeps](/operations/running/#a-node-that-sleeps).
 - `~/.config/labmon/ssh/labmon_ed25519`: the hub's read-only key for SSH
   nodes. Backups do not include it, so copy it yourself.
 - `~/.local/state/labmon/tracker.sqlite3`: projects, tasks, activity, metric

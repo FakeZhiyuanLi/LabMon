@@ -571,7 +571,7 @@ The security of LabMon rests on these points. Read them before you install it.
    the policy names (`read`, `propose` or `write`). Nothing the client sends
    can change who it is. The installer writes a policy that gives only your
    own login `write`, and on a tagged machine it stops until you name one.
-   The `write` role can also change Settings: turn alerts off, loosen alert
+   The `write` role can also mute alerts and change Settings: turn alerts off, loosen alert
    rules and how often they repeat, change the poll interval and history
    retention (lowering it deletes history, after a confirmation), add extra
    health-check hosts (`check_hosts`) and change the quiet and archive
@@ -707,6 +707,7 @@ shell:
 ```sh
 labmon status          # every node: reachable, CPU, memory, disk, failed services
 labmon alerts list     # firing, waiting and recently resolved alerts
+labmon alerts mute --node nas --hours 4   # hold a node's alert messages back for a while
 labmon checks          # health checks with uptime
 labmon tailnet         # every device on the tailnet
 ```

@@ -11,8 +11,8 @@ LabMon has no passwords or user accounts of its own.
 
 - **Without an access policy**, anyone who can reach the hub's port on your
   tailnet can read every page and can create or edit projects, tasks and
-  notes. Settings (alerts, polling, history) can then be changed only on the
-  hub itself. The header says **Open to your tailnet** (**Open to your
+  notes. Settings (alerts, polling, history) and alert mutes can then be
+  changed only on the hub itself. The header says **Open to your tailnet** (**Open to your
   network** on a hub without Tailscale) and the hub warns in its log. The
   installer never starts a hub this way by accident: on a tagged machine it
   stops until you name the owner with `--owner`.
@@ -39,7 +39,7 @@ Add their Tailscale logins to `access` in the
 |---|---|
 | `read` | See every page, and use the read-only agent tools. |
 | `propose` | Also propose layout changes and catalog cards. |
-| `write` | Also edit projects, tasks and notes, and change Settings: alerts on or off, alert rules and how often they repeat, the poll interval, history retention (lowering it deletes history, after a confirmation), the extra health-check hosts (`check_hosts`) and the quiet and archive thresholds (see [What you can change in the browser](/reference/configuration/#what-you-can-change-in-the-browser)). |
+| `write` | Also edit projects, tasks and notes, mute alerts, and change Settings: alerts on or off, alert rules and how often they repeat, the poll interval, history retention (lowering it deletes history, after a confirmation), the extra health-check hosts (`check_hosts`) and the quiet and archive thresholds (see [What you can change in the browser](/reference/configuration/#what-you-can-change-in-the-browser)). |
 
 Give `write` only to people you would trust to turn alerts off. Every
 settings change is in the activity feed with who made it, and the old config
