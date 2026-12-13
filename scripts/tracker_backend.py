@@ -38,7 +38,7 @@ try:
     from node_registry import is_monitored, load_registry
     from project_context import WorkspaceError, checked_workspaces
     from agent_sessions import AgentError, AgentStore
-    from ssh_collector import DEFAULT_KEY as DEFAULT_SSH_KEY, HostKeyChanged, SshReader
+    from ssh_collector import DEFAULT_KEY as DEFAULT_SSH_KEY, HostKeyChanged, ReaderMissing, SshReader
 except ImportError:  # pragma: no cover - imported as scripts.tracker_backend
     from scripts.alerts import AlertConfig, AlertEngine, describe_targets
     from scripts.catalog_store import CatalogStore, summary as catalog_summary
@@ -51,7 +51,7 @@ except ImportError:  # pragma: no cover - imported as scripts.tracker_backend
     from scripts.node_registry import is_monitored, load_registry
     from scripts.project_context import WorkspaceError, checked_workspaces
     from scripts.agent_sessions import AgentError, AgentStore
-    from scripts.ssh_collector import DEFAULT_KEY as DEFAULT_SSH_KEY, HostKeyChanged, SshReader
+    from scripts.ssh_collector import DEFAULT_KEY as DEFAULT_SSH_KEY, HostKeyChanged, ReaderMissing, SshReader
 
 
 POLL_SECONDS = 15
@@ -1080,7 +1080,7 @@ class ClusterCollector:
         except Exception as error:
             # Error types only: library messages may contain destinations/headers.
             category = ("host_key_changed" if isinstance(error, HostKeyChanged) else "password_refused" if isinstance(error, CollectorRefused)
-                        else "timeout" if isinstance(error, TimeoutError)
+                        else "reader_missing" if isinstance(error, ReaderMissing) else "timeout" if isinstance(error, TimeoutError)
                         else "unreachable" if isinstance(error, OSError) else "invalid_response")
             with self.lock:
                 old = self.samples[config["id"]]

@@ -25,7 +25,9 @@ Read-only: it runs ``incus list``, ``podman ps`` and ``docker ps`` with fixed
 arguments, never through a shell, and never starts or stops anything.
 
 Rootless Podman cannot run inside a sandboxed collector (ProtectHome makes
-/run/user read-only). On such nodes run this from a user timer with
+/run/user read-only), as collectors set up before the unit dropped its
+sandbox are; prepare_node.py update installs the current unit. Or run this
+from a user timer with
 ``--output FILE`` and let Glances read the file (``command=cat FILE``); if the
 timer stops, the file's checked_at ages and the hub marks the list stale.
 """

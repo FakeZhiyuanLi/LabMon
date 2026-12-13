@@ -127,6 +127,18 @@ devices reach the port:
 Collectors added before LabMon 0.4.1 have no password until you add the node
 again. The Settings page lists them.
 
+The collector runs as a systemd user service with `NoNewPrivileges` and CPU,
+memory and task limits, but without a file-system sandbox (`ProtectHome`,
+`ProtectSystem`, `PrivateTmp`). In a user service that sandbox needs a user
+namespace, and inside one every other user's processes show as `nobody` and
+rootless Podman cannot run. So Glances can write wherever the node's user
+can, including `~/.ssh/authorized_keys` and `~/.config/systemd/user`: a
+compromised Glances could stay on the node as that user. The collector
+password, the tailnet-only port and the pinned Glances versions keep others
+from reaching it. Run the node setup as a user that has nothing else to
+protect if that matters to you, and keep Python 3.10 or newer there so the
+node gets the Glances release without known vulnerabilities.
+
 Glances responses are reduced to a fixed set of fields before they are stored
 or served. Command output is never forwarded. The process list is kept only in
 the hub's memory and never written to the database.

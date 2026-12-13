@@ -263,6 +263,12 @@ the hub's own monitoring key to `authorized_keys` with `restrict` and a
 forced command (that key can only print readings). Show the owner the
 `summary` from the output.
 
+On a NAS appliance (Unraid, TrueNAS, Synology), read
+`guide/src/content/docs/start/appliances.md` first: Unraid and TrueNAS need
+`--agent-dir` with a folder that survives a reboot (`/boot/config/labmon` on
+Unraid). If a node later shows `reader_missing`, run the same `ssh-add` again
+(no `--role` needed): it reinstalls the readers and keeps the registry record.
+
 ### Limit the collectors to the hub (the owner's choice)
 
 Run `labmon setup acl` and show the owner its output: Tailscale grants that

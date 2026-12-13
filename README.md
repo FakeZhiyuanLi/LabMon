@@ -340,6 +340,12 @@ changes. Without it, it uses your own SSH access once to:
 
 It then reads the node once through that key, shows the result and the host
 key fingerprint, and adds the node to the registry after you type its id.
+On an appliance whose home folder does not survive a reboot (Unraid), add
+`--agent-dir /boot/config/labmon` or another folder on a disk that persists.
+The guide's [NAS appliances](https://docs.labmon.betanine.dev/start/appliances/)
+page lists what works on Unraid, TrueNAS, Synology and OpenMediaVault. If a
+node's readers go missing, the hub shows `reader_missing`: run the same
+`ssh-add` again to reinstall them.
 The hub pins the host key: if the node ever presents a different one, the hub
 stops reading it, marks it "SSH host key changed" and alerts at once.
 
@@ -621,6 +627,10 @@ The security of LabMon rests on these points. Read them before you install it.
    the manifest, and the node agent installs the hub's key with `restrict`
    and a forced `cat` of that manifest, so the key opens no shell. You can
    remove that line from `~/.ssh/authorized_keys` once the node is enrolled.
+   The collector's service has `NoNewPrivileges` and resource limits but no
+   file-system sandbox (in a user service that sandbox hides other users'
+   processes and stops rootless Podman), so Glances can write wherever the
+   node's user can, `~/.ssh` included.
 6. **Only the hub applies layout changes.** Agents and people with the
    `propose` or `write` role can submit proposals over HTTP (`/mcp`, or the
    dashboard's layout editor, which posts to `/api/dashboard/proposals` with
