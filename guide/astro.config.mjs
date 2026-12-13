@@ -52,6 +52,7 @@ export default defineConfig({
 					items: [
 						{ label: 'Connect your agent', slug: 'agents/providers' },
 						{ label: 'Work with your agent', slug: 'agents/agent-guide' },
+						{ label: 'Install the agent hooks', slug: 'agents/hooks' },
 					],
 				},
 				{

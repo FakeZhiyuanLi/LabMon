@@ -10,9 +10,11 @@ monitor.
 
 ![The Agents page in the demo: tiles for 3 agents working, 1 needing you, 1 finished and 35 turns, then the Working group with three cards (one of them in the background) and the Needs you group; each card has a status, a running clock, the project, branch, machine and folder, an activity strip and its model, turns, tools and context](../../../assets/screens/agents.jpg)
 
-Each agent reports through its own hooks. To set them up, see
-[the hook's README](https://github.com/FakeZhiyuanLi/LabMon/blob/main/integrations/hooks/README.md).
-A session shows up within a second of its first report.
+Each agent reports through its own hooks. To set them up, run
+`labmon hooks install --claude --codex --url http://hub.<tailnet>:8187/mcp`
+on the machine where the agent runs; see
+[Install the agent hooks](/agents/hooks/), which also covers Windows. A
+session shows up within a second of its first report.
 
 ## What a card shows
 

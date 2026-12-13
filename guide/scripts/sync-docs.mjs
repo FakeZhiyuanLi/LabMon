@@ -2,6 +2,7 @@
 //
 //   ../docs/agent-guide.md  -> src/content/docs/agents/agent-guide.md
 //   ../docs/providers.md    -> src/content/docs/agents/providers.md
+//   ../docs/agent-hooks.md  -> src/content/docs/agents/hooks.md
 //   ../docs/operations.md   -> src/content/docs/operations/running.md
 //   ../scripts/dashboard_spec.py -> src/content/docs/reference/widgets.md
 //   labmon --help                -> src/content/docs/reference/commands.md
@@ -21,6 +22,7 @@ const github = 'https://github.com/FakeZhiyuanLi/LabMon';
 const pages = [
 	{ from: 'docs/agent-guide.md', to: 'agents/agent-guide.md' },
 	{ from: 'docs/providers.md', to: 'agents/providers.md' },
+	{ from: 'docs/agent-hooks.md', to: 'agents/hooks.md' },
 	{ from: 'docs/operations.md', to: 'operations/running.md' },
 ];
 
@@ -28,6 +30,7 @@ const pages = [
 const routes = {
 	'agent-guide.md': '/agents/agent-guide/',
 	'providers.md': '/agents/providers/',
+	'agent-hooks.md': '/agents/hooks/',
 	'operations.md': '/operations/running/',
 	'../README.md#security-model': '/reference/security/',
 };

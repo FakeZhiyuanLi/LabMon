@@ -456,9 +456,18 @@ the spec format and notes for each provider are in
 
 ### 5. Watch your coding agents
 
-Install the agent hook for Claude Code or Codex
-([integrations/hooks/README.md](integrations/hooks/README.md)); each session
-then shows on the **Agents** page within a second. **Last** picks how far back
+Install the agent hooks for Claude Code or Codex on the machine where the
+agent runs, Windows included:
+
+```sh
+python3 scripts/labmon.py hooks install --claude --codex --url http://hub.<tailnet>:8187/mcp
+```
+
+It merges LabMon's entries into the agent's settings, with a backup, and
+`--dry-run` shows the changes first; see
+[docs/agent-hooks.md](docs/agent-hooks.md) for the steps, the Windows
+commands and the manual setup. Each session then shows on the **Agents** page
+within a second. **Last** picks how far back
 it looks (1 h to 3 days), and **Updates every** how often it asks the hub for
 news: 1, 2, 5 (the default), 10, 15 or 30 seconds, saved in each browser
 (also under **Customize**).

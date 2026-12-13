@@ -98,7 +98,7 @@ The tools:
   `catalog_approve`.
 - **Last activity:** `lifecycle_status`.
 - **Coding agents:** `agents_status` (read-only: which agents need the user, which work or finished), and
-  `agent_report`, which only the agent state hook uses (see `integrations/hooks/README.md`).
+  `agent_report`, which only the agent state hook uses (see [Install the agent hooks](agent-hooks.md)).
 
 For diagnosis there are six read-only tools, which every role may use:
 
@@ -210,11 +210,11 @@ project's state without being told to, and leave it updated for the next one:
    Every note records who wrote it: the client's name, or the Tailscale login
    over HTTP.
 
-To make step 1 automatic, install the session-start hook in
-[`integrations/hooks`](../integrations/hooks/README.md) for Claude Code or
-Codex: it looks up the session's folder and Git remote and adds the
-project's context to the session before the first prompt. It prints nothing
-when no project matches or the hub is unreachable. Step 2 comes from the
+To make step 1 automatic, install the session-start hook for Claude Code or
+Codex (`labmon hooks install`; see [Install the agent hooks](agent-hooks.md)).
+It looks up the session's folder and Git remote and adds the project's
+context to the session before the first prompt. It prints nothing when no
+project matches or the hub is unreachable. Step 2 comes from the
 skill or [`integrations/instructions.md`](../integrations/instructions.md);
 a hook cannot write the summary itself.
 
