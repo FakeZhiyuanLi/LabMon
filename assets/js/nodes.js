@@ -1,10 +1,11 @@
 // Nodes: pick a machine, see how it's doing and what runs on it.
 
 import { esc, pct, bytes, rate, ago, uptime, num, isNum, dateTime, temp } from "./format.js";
-import { nodeLevel, NODE_TEXT, serviceLevel, serviceText, nodeIssues, serviceCounts, temperatureLevel, nodeDisks, fullDisks } from "./health.js";
+import { nodeLevel, NODE_TEXT, serviceLevel, serviceText, nodeIssues, serviceCounts, temperatureLevel, nodeDisks, fullDisks, poolLevel, smartLevel, POOL_TEXT, asleepText } from "./health.js";
 import { prefs, NODE_COLUMNS } from "./prefs.js";
 import { renderProcesses } from "./processes.js";
 import { metricAttrs } from "./metric.js";
+import { nodeFilters, filterNodes, nodeFilterBar, isFiltering } from "./nodefilter.js";
 import { dot, pill, meter, sparkline, isHourlyRange, empty, sectionHead, linkButtons, projectPill, NO_NODES_HINT, environmentRow, sortEnvironments, envLevel, lifeNote, historyAttrs } from "./ui.js";
 
 export const RANGES = [["1h", "1 hour"], ["6h", "6 hours"], ["24h", "24 hours"], ["7d", "7 days"], ["30d", "30 days"], ["90d", "90 days"]];
@@ -20,7 +21,7 @@ function rail(nodes, selected) {
       .map((n) => {
         const level = nodeLevel(n);
         const m = n.metrics || {};
-        const sub = n.status === "online" ? `CPU ${pct(m.cpuPercent)} · Mem ${pct(m.memoryPercent)}` : NODE_TEXT[level];
+        const sub = n.status === "online" ? `CPU ${pct(m.cpuPercent)} · Mem ${pct(m.memoryPercent)}` : n.asleep ? asleepText(n) : NODE_TEXT[level];
         return (
           `<a class="rail-item${n.id === selected ? " is-active" : ""}" href="#nodes/${encodeURIComponent(n.id)}"` +
           `${n.id === selected ? ' aria-current="page"' : ""}>${dot(level)}<span><strong>${esc(n.name || n.id)}</strong><small>${esc(sub)}</small></span></a>`
@@ -58,7 +59,7 @@ function tile(title, value, sub, chart, open = null) {
 
 function metrics(node, points, range) {
   const m = node.metrics || {};
-  const chart = { node, hourly: isHourlyRange(range) }; // for the hover readout
+  const chart = { node, hourly: isHourlyRange(range), range }; // for the hover readout, and to span the whole range
   const toggle =
     `<div class="segmented" role="group" aria-label="History range">` +
     RANGES.map(([id, text]) => `<button type="button" data-range="${id}" aria-pressed="${id === range}">${text}</button>`).join("") +
@@ -70,6 +71,7 @@ function metrics(node, points, range) {
     tile("Disk", pct(m.diskPercent, 1), `${bytes(m.diskUsedBytes)} of ${bytes(m.diskTotalBytes)}${m.diskMount ? " on " + m.diskMount : ""}${otherDisks(node)}`, sparkline(points, "diskPercent", { max: 100, ...chart }), ["disk", node.id]) +
     tile("Network in", rate(m.networkRxBytesPerSec), `Out ${rate(m.networkTxBytesPerSec)}`, sparkline(points, "networkRxBytesPerSec", chart), ["network", node.id]) +
     thermalTiles(m, points, chart) +
+    gpuTile(node, points, chart) +
     `</div></section>`
   );
 }
@@ -91,6 +93,46 @@ function thermalTiles(m, points, chart = {}) {
     html += tile("CPU clock", pct(m.cpuFreqPercent), `${clock} (no throttle counter on this CPU)`, sparkline(points, "cpuFreqPercent", { max: 100, ...chart }), chart.node && ["clock", chart.node.id]);
   }
   return html;
+}
+
+// GPUs: the busiest one's load over time; the GPUs panel lists each one.
+function gpuTile(node, points, chart) {
+  const gpus = node.gpus || [];
+  if (!gpus.length) return "";
+  const m = node.metrics || {};
+  const sub = [gpus.length === 1 ? gpus[0].name : `${gpus.length} GPUs, busiest`, isNum(m.gpuTemperatureC) ? temp(m.gpuTemperatureC) : ""].filter(Boolean).join(" · ");
+  return tile("GPU", pct(m.gpuPercent, 1), sub, sparkline(points, "gpuPercent", { max: 100, ...chart }));
+}
+
+function gpuPanel(node) {
+  const gpus = node.gpus || [];
+  if (!gpus.length) return "";
+  const memory = (g) => (isNum(g.memoryUsedBytes) ? (isNum(g.memoryTotalBytes) ? `${bytes(g.memoryUsedBytes)} of ${bytes(g.memoryTotalBytes)}` : `${bytes(g.memoryUsedBytes)} memory`) : "");
+  const rows = gpus
+    .map((g) => {
+      const level = isNum(g.temperatureC) ? temperatureLevel(g.temperatureC) : "neutral";
+      const facts = [isNum(g.temperatureC) ? temp(g.temperatureC) : "", memory(g), isNum(g.powerWatts) ? `${num(g.powerWatts, 0)} W` : ""].filter(Boolean).join(" · ");
+      return `<li class="svc-row level-${level}">${dot(level)}<span class="svc-name">${esc(g.name)}<small>${esc(facts)}</small></span><span class="svc-state">${esc(isNum(g.percent) ? pct(g.percent) + " busy" : "")}</span></li>`;
+    })
+    .join("");
+  return `<section class="panel">${sectionHead("GPUs", { count: gpus.length })}<ul class="svc-rows">${rows}</ul></section>`;
+}
+
+// Pool and RAID health, drive temperatures and SMART, from the node's storage reader.
+function storagePanel(node) {
+  const s = node.storage;
+  if (!s || (!(s.pools || []).length && !(s.drives || []).length)) return "";
+  const pools = (s.pools || []).map((p) => {
+    const level = poolLevel(p, s.stale);
+    return `<li class="svc-row level-${level}">${dot(level)}<span class="svc-name">${esc(p.name)}<small>${esc([p.kind === "md" ? "RAID array" : "ZFS pool", p.detail].filter(Boolean).join(" · "))}</small></span><span class="svc-state${level === "problem" ? " text-problem" : ""}">${esc(s.stale ? "Unknown" : POOL_TEXT[p.health] || "Unknown")}</span></li>`;
+  });
+  const drives = (s.drives || []).map((d) => {
+    const level = smartLevel(d, s.stale);
+    const state = [d.smart ? `SMART ${s.stale ? "unknown" : d.smart}` : "", isNum(d.temperatureC) ? temp(d.temperatureC) : ""].filter(Boolean).join(" · ");
+    return `<li class="svc-row level-${level}">${dot(level)}<span class="svc-name">${esc(d.device)}${d.model ? `<small>${esc(d.model)}</small>` : ""}</span><span class="svc-state${level === "problem" ? " text-problem" : ""}">${esc(state)}</span></li>`;
+  });
+  const sub = s.stale ? "out of date" : s.checkedAt ? "checked " + ago(s.checkedAt) : "";
+  return `<section class="panel">${sectionHead("Storage health", { sub })}<ul class="svc-rows">${pools.join("")}${drives.join("")}</ul></section>`;
 }
 
 // Who is logged in, recent logins and failed logins: shown only when the node opts in.
@@ -139,16 +181,22 @@ function services(node) {
   return `<section class="panel">${sectionHead("Services", { sub: summary + (node.servicesCheckedAt ? " · checked " + ago(node.servicesCheckedAt) : "") })}<ul class="svc-grid">${rows}</ul></section>`;
 }
 
+// Shown when the node says its environments settings in services.json are invalid.
+export const ENVIRONMENTS_CONFIG_NOTE =
+  "The environments block in this node's services.json is invalid, so its containers and VMs are not read. Run read_environments.py on the node to see why.";
+
 function environments(node) {
   const list = node.environments || [];
-  if (!list.length) return "";
+  const note = node.environmentsError === "config" ? `<p class="text-warn">${esc(ENVIRONMENTS_CONFIG_NOTE)}</p>` : "";
+  if (!list.length && !note) return "";
   const cap = node.capacity;
   const sub = [
     `${list.filter((e) => envLevel(e) === "ok").length} of ${list.length} running`,
     cap && isNum(cap.limit) ? `limit ${cap.limit} at a time` : "",
     node.environmentsCheckedAt ? "checked " + ago(node.environmentsCheckedAt) : "",
   ].filter(Boolean).join(" · ");
-  return `<section class="panel">${sectionHead("Environments", { sub })}<ul class="svc-rows">${sortEnvironments(list).map((e) => environmentRow(e, "", node.id)).join("")}</ul></section>`;
+  const rows = list.length ? `<ul class="svc-rows">${sortEnvironments(list).map((e) => environmentRow(e, "", node.id)).join("")}</ul>` : "";
+  return `<section class="panel">${sectionHead("Environments", { sub })}${note}${rows}</section>`;
 }
 
 function projectsHere(node, projects) {
@@ -340,13 +388,16 @@ function renderOverview(data) {
   const nodes = data.nodes || [];
   const t = clusterTotals(nodes);
   const issues = nodes.flatMap((n) => (n.status === "online" ? nodeIssues(n).map((i) => ({ ...i, node: n })) : []));
+  const f = nodeFilters("nodes");
+  const shown = filterNodes(nodes, f);
   return (
     `<header class="page-head"><div><h1>All nodes</h1><p class="lede">Live totals across your nodes. Select a node for its history and services.</p></div></header>` +
     totalsStrip(t) +
     (issues.length
       ? `<div class="callout callout-${issues.some((i) => i.level === "problem") ? "problem" : "warn"}">${dot(issues.some((i) => i.level === "problem") ? "problem" : "warn")}<span class="callout-links">${issues.map((i) => issueLink(i, i.node, `${i.node.name || i.node.id}: ${i.text}`)).join(" · ")}</span></div>`
       : "") +
-    nodeTable(nodes)
+    nodeFilterBar(nodes, f, "nodes", shown.length) +
+    (shown.length ? nodeTable(shown) : empty("No nodes match", isFiltering(f) ? "Try another filter or clear the search." : ""))
   );
 }
 
@@ -368,6 +419,36 @@ export function nodeTable(nodes, { columns = prefs().nodeColumns, sort = prefs()
   );
 }
 
+const MUTE_HOURS = [[1, "1 h"], [8, "8 h"], [24, "1 day"], [168, "7 days"]];
+
+// This node's own mutes (labmon alerts mute --node, or the buttons below), or the buttons to add one.
+function muteControl(node, mutes) {
+  if (mutes.length) return "";
+  return (
+    `<div class="mute-control" title="Keep this node's alert messages back for a while; its alerts still show here">` +
+    `<span class="muted">Mute alerts</span>${MUTE_HOURS.map(([hours, text]) =>
+      `<button type="button" class="btn small" data-action="mute-node" data-id="${esc(node.id)}" data-hours="${hours}">${text}</button>`).join("")}</div>`
+  );
+}
+
+const muteNotes = (mutes) =>
+  mutes
+    .map((m) => `<div class="callout callout-idle">${dot("idle")}<span>Alerts on this node are muted until ${esc(dateTime(m.until))}` +
+      `${m.note ? ` (${esc(m.note)})` : ""}: they still show here, but no message is sent.</span>` +
+      `<button type="button" class="btn small" data-action="unmute" data-id="${esc(m.id)}">Unmute</button></div>`)
+    .join("");
+
+function downText(node) {
+  if (node.error === "host_key_changed") return "This node's SSH host key changed, so LabMon will not connect. If you changed the key yourself, update ssh_host_key in the registry; otherwise treat it as an attack.";
+  if (node.error === "password_refused") return "This node's collector refused LabMon's password. Its password file on the hub and the node's labmon.pwd no longer match: on the hub, run node_enroll.py update-bundle with --rekey, then prepare_node.py update on the node.";
+  if (node.error === "reader_missing") return "LabMon's reader on this node, or the python3 that runs it, is missing (rebooted?), so it stopped reporting. If python3 comes from a plugin that installs it at boot (Unraid), wait until it is back. Otherwise, on the hub, run ssh-add again for this node: it reinstalls the readers in the folder the node was added with.";
+  if (node.asleep) {
+    return "This node is asleep or switched off. Its registry entry says it may sleep (offline_alert), so this is not a problem" +
+      (isNum(node.offlineAlert) ? `; an alert fires if it stays away ${node.offlineAlert} minutes.` : ".");
+  }
+  return node.status === "offline" ? "This node is unreachable." : "This node stopped reporting; values below may be old.";
+}
+
 export function renderNodes(data, { nodeId, range, points, processes }) {
   const nodes = data.nodes || [];
   if (!nodes.length) return empty("No nodes registered", NO_NODES_HINT);
@@ -375,18 +456,20 @@ export function renderNodes(data, { nodeId, range, points, processes }) {
   const node = nodes.find((n) => n.id === nodeId) || nodes[0];
   const level = nodeLevel(node);
   const issues = node.status === "online" ? nodeIssues(node) : [];
+  const mutes = (data.alerts?.mutes || []).filter((m) => m.node === node.id && !m.match);
   const banner = node.status !== "online"
-    ? `<div class="callout callout-${level}">${dot(level)}${esc(node.error === "host_key_changed" ? "This node's SSH host key changed, so LabMon will not connect. If you changed the key yourself, update ssh_host_key in the registry; otherwise treat it as an attack." : node.error === "password_refused" ? "This node's collector refused LabMon's password. Its password file on the hub and the node's labmon.pwd no longer match: on the hub, run node_enroll.py update-bundle with --rekey, then prepare_node.py update on the node." : node.status === "offline" ? "This node is unreachable." : "This node stopped reporting; values below may be old.")} Last data ${esc(ago(node.lastSuccess))}.</div>`
+    ? `<div class="callout callout-${level}">${dot(level)}${esc(downText(node))} Last data ${esc(ago(node.lastSuccess))}.</div>`
     : issues.length
       ? `<div class="callout callout-${level}">${dot(level)}<span class="callout-links">${issues.map((i) => issueLink(i, node, i.text, true)).join(" · ")}</span></div>`
       : "";
   return (
     `<div class="nodes-layout">${rail(nodes, node.id)}<div class="node-detail">` +
     `<header class="page-head"><div><h1>${esc(node.name || node.id)} ${pill(level, NODE_TEXT[level])}</h1>` +
-    `<p class="lede">${node.transport === "ssh" ? '<span class="tag" title="Read over SSH, not Tailscale">SSH</span>' : ""}${esc(node.role || "")}</p><p class="meta">${metaLine(node)}</p></div></header>` +
+    `<p class="lede">${node.transport === "ssh" ? '<span class="tag" title="Read over SSH, not Tailscale">SSH</span>' : ""}${esc(node.role || "")}</p><p class="meta">${metaLine(node)}</p></div>${muteControl(node, mutes)}</header>` +
+    muteNotes(mutes) +
     banner +
     metrics(node, points, range) +
-    sideBySide(services(node), environments(node) + sessionsPanel(node) + projectsHere(node, data.projects || [])) +
+    sideBySide(services(node), environments(node) + storagePanel(node) + gpuPanel(node) + sessionsPanel(node) + projectsHere(node, data.projects || [])) +
     (processes ? renderProcesses(processes, (node.metrics || {}).cpuCores) : "") +
     diagnostics(node) +
     `</div></div>`

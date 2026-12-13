@@ -13,8 +13,8 @@ and the change goes live only when you approve it.
 
 ![The LabMon home page with made-up nodes: a banner saying seven things need attention, totals for nodes, CPU, memory, disk, network and services, a list of what needs attention beside the firing alerts (a waiting coding agent among them), and 7- and 30-day charts; the sidebar lists Home, Agents, Nodes, Services, Catalog, Projects, Tasks, Activity, Tailnet and Settings](site/screenshot.jpg)
 
-- **Node health.** Live CPU, memory, disk, network, temperature, CPU clock and
-  uptime for each node, with thermal throttling (counted on Intel, inferred
+- **Node health.** Live CPU, memory, disk, network, temperature, CPU clock,
+  GPU (NVIDIA, AMD, Apple Silicon) and uptime for each node, with thermal throttling (counted on Intel, inferred
   from clocks and heat elsewhere). A day of history at poll resolution and 90
   days of hourly averages.
 - **A breakdown behind every total.** Click any total on the home page
@@ -31,14 +31,19 @@ and the change goes live only when you approve it.
 - **Who is logged in.** If you turn it on for a node: current sessions,
   recent logins and failed SSH logins, with optional alerts.
 - **Alerts.** A node stops reporting, a disk fills up, a service fails, a
-  health check goes down, a certificate or a Tailscale key is about to
-  expire: LabMon tells you through ntfy, a webhook or Telegram, and keeps the
-  history.
-- **Services and environments.** The systemd units, Docker containers and pm2
-  apps on each node (found for you at install), and each node's containers and
-  VMs (Incus, Podman, Docker).
+  ZFS pool or RAID array degrades, a drive fails SMART, a health check goes
+  down, a certificate or a Tailscale key is about to expire: LabMon tells you
+  through ntfy, Discord, Slack, Gotify, Telegram, email or a webhook, and
+  keeps the history.
+- **Services and environments.** The systemd units, Docker containers, pm2
+  apps and backup jobs on each node (found for you at install, except
+  backups), and each node's containers and
+  VMs (Incus, Podman, Docker, Proxmox VE, libvirt).
 - **Health checks.** HTTP(S), TCP and TLS checks with uptime over 24 hours,
   7 and 30 days, and certificate expiry.
+- **Many nodes.** Optional tags in the registry; the Nodes and Services pages
+  filter by name, status, tag or role, and a page of node cards can show one
+  rack or site. Nodes with a problem come first.
 - **Your whole tailnet.** Every device Tailscale knows: online, last seen, key
   expiry, tags, exit nodes, and which ones LabMon monitors.
 - **Projects and tasks.** A shared tracker for what runs where, linked to the
@@ -51,7 +56,8 @@ and the change goes live only when you approve it.
   state change, the projects that depend on it and its alerts.
 - **Linux, macOS and Raspberry Pi.** systemd, OpenRC, runit and SysV
   services; launchd jobs and Homebrew services on macOS; Apple Silicon CPU
-  temperature without root; every data disk and pool (ZFS, mergerfs, Unraid);
+  temperature without root; every data disk and pool (ZFS, mergerfs, Unraid),
+  with pool, RAID and drive health;
   Raspberry Pi throttling and under-voltage warnings.
 - **When things were last active.** Every project shows its last activity,
   and every service and container how long it has been running or when it
@@ -139,7 +145,7 @@ python3 ~/LabMon/scripts/labmon.py demo     # then open http://127.0.0.1:8190/
 |---|---|---|---|---|
 | Host metrics | Yes, every 15 s | Yes | Yes, every second | No |
 | Uptime and certificate checks | HTTP, TCP, TLS | No | Some | Yes, many kinds |
-| Alerts to your phone | ntfy, webhook, Telegram | Yes | Yes | Yes, many services |
+| Alerts to your phone | ntfy, Discord, Slack, Gotify, Telegram, email, webhook | Yes | Yes | Yes, many services |
 | Built for Tailscale | Binds to the tailnet only (or `127.0.0.1` without Tailscale); logins come from Tailscale; device list | No | No | No |
 | Project and task tracker | Yes | No | No | No |
 | Changed by AI agents, with your approval | Yes (MCP and CLI) | No | No | No |
@@ -191,7 +197,7 @@ this:
 |---|---|
 | `tailnet_domain` | Your MagicDNS suffix (see the DNS page of the Tailscale admin console). Optional when `bind` is an address (a hub without Tailscale). |
 | `hub_node` | The hub's Tailscale machine name. `http://<hub_node>.<tailnet_domain>:<port>/` becomes an accepted origin. |
-| `bind` | `"tailscale"` (default) binds to this machine's Tailscale IPv4 address only. A specific private address is also accepted: `127.0.0.1` for a hub without Tailscale (reached through an SSH tunnel), or a LAN address (only with no `access` block, so anyone on that network can change projects and tasks; see [Without Tailscale](#without-tailscale)). Wildcard (`0.0.0.0`, `::`) and public addresses are refused. |
+| `bind` | `"tailscale"` (default) binds to this machine's Tailscale IPv4 address only. A specific private address is also accepted: `127.0.0.1` for a hub without Tailscale (reached through an SSH tunnel), or a LAN address (with no `access` block anyone on that network can change projects and tasks; with one, only agents and scripts with an access token get in; see [Without Tailscale](#without-tailscale)). Wildcard (`0.0.0.0`, `::`) and public addresses are refused. |
 | `port` | The dashboard port. |
 | `state_dir` | Where the SQLite tracker and enrollment receipts are kept. |
 | `node_user` | The default SSH user on nodes, used as `node_user@<node>.<tailnet_domain>`. |
@@ -200,8 +206,9 @@ this:
 | `poll_seconds` | The collection interval (default `15`). |
 | `check_hosts` | Optional. Extra hosts that `http-check` widgets may probe, besides registered nodes (for example `["nas.lan"]`). At most 50. |
 | `public_mcp` | Optional, off by default. `{"base_url": "https://hub.<tailnet>.ts.net", "port": 8188}` starts a separate listener for chat apps (OAuth, read and propose only). See [docs/providers.md](docs/providers.md#chat-apps-chatgpt-claudeai-grok-and-others). |
-| `access` | Gives Tailscale logins (`user@example.com`, or a plain user name with Headscale) a role (`read`, `propose` or `write`) and turns on remote MCP at `/mcp`. `write` also changes Settings, alerts included. The installer sets your own login to `write` (on a hub without Tailscale, `"local"`: the hub machine itself, on `127.0.0.1`). Logins and `"*"` need Tailscale. Without `access`, anyone who can reach the hub can edit projects and tasks, and only the hub itself can change settings (the header then says "Open to your tailnet", or "Open to your network" on a hub without Tailscale). See [the agent guide](docs/agent-guide.md#remote-mcp-inside-your-tailnet). |
-| `alerts` | Optional. Alert rules and notification targets (ntfy, webhook, Telegram). Alerts are on with sensible defaults. See [docs/operations.md](docs/operations.md#alerts-and-notifications). |
+| `access` | Gives Tailscale logins (`user@example.com`, or a plain user name with Headscale) a role (`read`, `propose` or `write`) and turns on remote MCP at `/mcp`. `write` also changes Settings, alerts included. The installer sets your own login to `write` (on a hub without Tailscale, `"local"`: the hub machine itself, on `127.0.0.1`). `"tag:<name>"` gives every tagged device with that tag a role. Logins, tags and `"*"` need Tailscale. Optional: `"tokens"`, the file where `labmon token add` keeps access-token hashes (default `access-tokens.json` next to the config), and `"tailscale_serve": true`, which trusts the login that `tailscale serve` passes on (only with `"bind": "127.0.0.1"`). Without `access`, anyone who can reach the hub can edit projects and tasks, and settings can be changed only from the hub machine (a browser on a hub bound to `127.0.0.1`, or an SSH tunnel to it) or in `config.json` (the header then says "Open to your tailnet", or "Open to your network" on a hub without Tailscale). See [the agent guide](docs/agent-guide.md#remote-mcp-inside-your-tailnet). |
+| `public_origins` | Optional. Addresses people open the dashboard at through a reverse proxy, `tailscale serve` or a tunnel, for example `["https://hub.<tailnet>.ts.net", "https://example.com/labmon"]` (at most 10). The Host and Origin checks accept them, a path is a prefix that the proxy strips, and links given to agents use the first one. See [Behind a reverse proxy](docs/operations.md#behind-a-reverse-proxy-tailscale-serve-or-a-path-prefix). |
+| `alerts` | Optional. Alert rules and notification targets (ntfy, a webhook in JSON, Discord, Slack, Gotify or Apprise format, Telegram, email over SMTP). Alerts are on with sensible defaults. See [docs/operations.md](docs/operations.md#alerts-and-notifications) and every target's fields in [docs/notifications.md](docs/notifications.md). |
 | `history_days` | How long hourly averages are kept for the 7-, 30- and 90-day charts (default `90`). |
 | `ssh_key` | The hub's key for SSH nodes (default `ssh/labmon_ed25519` next to the config; created by `ssh-add`). |
 | `collector_passwords` | Each node collector's password (default `collector-passwords.json` next to the config; written by `bundle`, mode 0600). |
@@ -226,7 +233,8 @@ Tailscale is the way LabMon is meant to run. Without it, LabMon still works,
 with these limits: the hub listens on `127.0.0.1` only and you open it through
 an SSH tunnel, anyone who reaches it that way can change things, agents on
 other machines reach remote MCP and the agent hooks only through a tunnel
-(where they have write access), and machines are added over SSH
+(where they have write access, or the role of an
+[access token](docs/operations.md#access-tokens) they send), and machines are added over SSH
 ([2b](#2b-or-add-a-machine-without-tailscale-over-ssh)).
 
 ```sh
@@ -328,11 +336,13 @@ python3 scripts/node_enroll.py ssh-add nas --target admin@nas.lan --role "Storag
 With `--check` it only reads the node and prints what it would do; nothing
 changes. Without it, it uses your own SSH access once to:
 
-- copy three read-only readers to `~/.local/share/labmon-agent` on the node;
-- suggest a service list in `~/.config/labmon-agent/services.json`, with an
-  `environments` block when Incus, Podman or Docker is there, so the node's
-  containers and VMs show up too (rootless Podman included, because the
-  reader runs in a normal SSH login session);
+- copy LabMon's read-only readers to `~/.local/share/labmon-agent` on the node
+  (or the folder given with `--agent-dir`);
+- suggest a service list in `~/.config/labmon-agent/services.json` (Docker
+  containers included), with an `environments` block when Incus, Podman,
+  Proxmox VE or libvirt is there, so the node's containers and VMs show up
+  too (rootless Podman included, because the reader runs in a normal SSH
+  login session);
 - add the hub's own monitoring key (`~/.config/labmon/ssh/labmon_ed25519`,
   created on first use) to the node's `authorized_keys` with `restrict` and a
   forced command, so that key can only print readings: no shell, no
@@ -340,6 +350,12 @@ changes. Without it, it uses your own SSH access once to:
 
 It then reads the node once through that key, shows the result and the host
 key fingerprint, and adds the node to the registry after you type its id.
+On an appliance whose home folder does not survive a reboot (Unraid), add
+`--agent-dir /boot/config/labmon` or another folder on a disk that persists.
+The guide's [NAS appliances](https://docs.labmon.betanine.dev/start/appliances/)
+page lists what works on Unraid, TrueNAS, Synology and OpenMediaVault. If a
+node's readers go missing, the hub shows `reader_missing`: run the same
+`ssh-add` again to reinstall them.
 The hub pins the host key: if the node ever presents a different one, the hub
 stops reading it, marks it "SSH host key changed" and alerts at once.
 
@@ -355,8 +371,8 @@ python3 scripts/node_registry.py retire nas --apply
 ### 3. Choose which services appear
 
 On first install, each node's service list is filled with what is running
-there: systemd services (without the ones every machine runs), Docker
-containers and pm2 apps. Review it in `~/.config/labmon-agent/services.json`.
+there: systemd services (without the ones every machine runs), pm2 apps
+and all Docker containers. Review it in `~/.config/labmon-agent/services.json`.
 Only the services listed in this file are reported:
 
 ```json
@@ -365,10 +381,17 @@ Only the services listed in this file are reported:
     {"type": "systemd", "unit": "ssh.service", "label": "SSH"},
     {"type": "systemd", "unit": "labmon-agent.service", "scope": "user", "label": "LabMon agent"},
     {"type": "docker", "container": "web", "label": "Website"},
+    {"type": "docker", "container": "*", "label": "Docker"},
+    {"type": "timer", "unit": "restic-backup.timer", "max_hours": 26, "label": "Backup"},
     {"type": "pm2", "app": "api", "label": "API"}
   ]
 }
 ```
+
+`"container": "*"` watches every container, including ones added later
+(`"compose_project": "media"` watches one Compose project). A `timer` entry
+fails when the backup it runs failed or is older than `max_hours`; a `file`
+entry does the same for a file the backup touches.
 
 Glances runs [`agent/read_services.py`](agent/read_services.py) about every
 30 seconds (`read_services.py --suggest` prints a fresh suggestion). The reader only queries state (`systemctl show`, `docker inspect`,
@@ -377,7 +400,7 @@ Glances runs [`agent/read_services.py`](agent/read_services.py) about every
 installed through nvm).
 
 The same file can list the node's containers and VMs (an `environments`
-block for Incus, Podman and Docker) and tools to report as installed (a
+block for Incus, Podman, Docker, Proxmox VE and libvirt) and tools to report as installed (a
 `command` entry). See the [agent README](agent/README.md#containers-and-vms).
 
 ### 4. Customize it with an agent
@@ -402,6 +425,11 @@ for your hub, and a few prompts to try:
 ```sh
 claude mcp add --scope user labmon -- ssh hub labmon mcp
 ```
+
+On a hub without Tailscale it names the hub machine (`you@hub-machine`), not
+`localhost`. An agent that Tailscale cannot identify (on a tagged server, or
+off the tailnet) can use an [access token](docs/operations.md#access-tokens)
+instead; `labmon mcp-config` prints those settings too.
 
 Besides changing the layout, agents can diagnose: `nodes_status`,
 `node_detail`, `node_history`, `checks_status`, `alerts_list` and
@@ -456,9 +484,18 @@ the spec format and notes for each provider are in
 
 ### 5. Watch your coding agents
 
-Install the agent hook for Claude Code or Codex
-([integrations/hooks/README.md](integrations/hooks/README.md)); each session
-then shows on the **Agents** page within a second. **Last** picks how far back
+Install the agent hooks for Claude Code or Codex on the machine where the
+agent runs, Windows included (experimental there):
+
+```sh
+python3 scripts/labmon.py hooks install --claude --codex --url http://hub.<tailnet>:8187/mcp
+```
+
+It merges LabMon's entries into the agent's settings, with a backup, and
+`--dry-run` shows the changes first; see
+[docs/agent-hooks.md](docs/agent-hooks.md) for the steps, the Windows
+commands and the manual setup. Each session then shows on the **Agents** page
+within a second. **Last** picks how far back
 it looks (1 h to 3 days), and **Updates every** how often it asks the hub for
 news: 1, 2, 5 (the default), 10, 15 or 30 seconds, saved in each browser
 (also under **Customize**).
@@ -498,7 +535,7 @@ What it does not change:
 
 ```
  browser or agent on the tailnet
-        │  HTTP (or MCP at /mcp), Tailscale IP only, role from tailscale whois
+        │  HTTP (or MCP at /mcp), Tailscale IP only, role from tailscale whois or an access token
         ▼
  ┌──────────────────────────── hub ────────────────────────────┐
  │ scripts/serve.py      static UI + JSON API + /mcp           │
@@ -516,7 +553,7 @@ What it does not change:
  │ Glances (venv, Tailscale IP only) │   │ agent/read_node.py prints    │
  │   └─ readers, run as AMPs:        │   │ one reading; nothing listens │
  │      read_services, _environments,│   └──────────────────────────────┘
- │      _facts, _processes           │
+ │      _facts, _processes, _storage │
  └───────────────────────────────────┘
 ```
 
@@ -534,20 +571,23 @@ What it does not change:
 | `scripts/dashboard_store.py` | Dashboard versions, proposals, apply and rollback (SQLite) |
 | `scripts/labmon.py`, `bin/labmon` | The agent-facing CLI |
 | `scripts/labmon_ops.py` | The operations shared by the CLI and the MCP server |
+| `scripts/labmon_hooks.py` | `labmon hooks install`: adds the agent hooks to Claude Code and Codex |
 | `scripts/mcp_server.py` | The operations as MCP tools: over stdio (`labmon mcp`) and over HTTP (`/mcp`) |
 | `scripts/public_mcp.py`, `scripts/oauth_store.py` | The public endpoint for chat apps: OAuth 2.1 with owner approval |
 | `scripts/health_checks.py` | HTTP health checks for `http-check` widgets, limited to allowed hosts |
-| `scripts/tailnet_identity.py` | Identifies callers with `tailscale whois`; access roles |
+| `scripts/tailnet_identity.py` | Identifies callers with `tailscale whois`; access roles and tag entries |
+| `scripts/access_tokens.py` | Access tokens for agents and scripts Tailscale cannot identify (hashes only) |
 | `integrations/claude-code/` | The Claude Code skill |
 | `integrations/instructions.md` | The same workflow for any agent's instructions file |
 | `docs/providers.md` | Connecting Codex, Gemini CLI, Cursor, VS Code and other agents |
 | `assets/js/dashboard.js`, `assets/js/widgets.js` | Render the navigation and pages from the spec |
+| `assets/js/nodefilter.js` | Node filters by text, status, tag and role |
 | `scripts/node_registry.py` | Registry validation, Tailscale comparison and retire |
 | `scripts/node_enroll.py`, `scripts/node_ssh.py` | Bundle, deliver and enroll; adding and removing SSH nodes |
 | `agent/glances-requirements.txt`, `scripts/check_pins.py` | The collector's pinned packages, and a check of them against PyPI's advisories |
 | `scripts/ssh_collector.py` | Reads SSH nodes with the hub's key and a pinned host key |
 | `agent/prepare_node.py` | Node setup (Linux systemd / macOS launchd) |
-| `agent/read_*.py`, `agent/macos_sensors.py` | The read-only readers: services, containers and VMs, facts, processes, a whole reading for SSH nodes |
+| `agent/read_*.py`, `agent/macos_sensors.py` | The read-only readers: services, containers and VMs, facts, processes, storage health, a whole reading for SSH nodes |
 | `deploy/` | The hub service (systemd user unit, macOS LaunchAgent) and its installer |
 | `SETUP.md`, `AGENTS.md` | The setup procedure an agent follows, and instructions for agents working in this repository |
 | `guide/`, `site/` | The [user guide](https://docs.labmon.betanine.dev/) (Astro Starlight) and the [website](https://labmon.betanine.dev/) |
@@ -563,15 +603,23 @@ command-line arguments) and are kept only in the hub's memory.
 
 The security of LabMon rests on these points. Read them before you install it.
 
-1. **Tailscale is the only authentication.** LabMon has no passwords or user
+1. **Tailscale is the main authentication.** LabMon has no passwords or user
    accounts of its own. Without an `access` policy, anyone who can reach the
    hub's port on your tailnet can read every page and can create or edit
    projects, tasks and notes. With a policy, the hub asks its own `tailscaled`
    (`tailscale whois`) who each caller is, and gives them only the role that
    the policy names (`read`, `propose` or `write`). Nothing the client sends
-   can change who it is. The installer writes a policy that gives only your
+   can change who it is, except an access token: agents and scripts that
+   Tailscale cannot identify can send one made on the hub (`labmon token add`;
+   the hub keeps only its hash), and it has the role it was made with. Tagged
+   devices act for no user: `"*"` does not cover them, a `"tag:<name>"` entry
+   does. With `access.tailscale_serve` on, the hub also trusts the login that
+   `tailscale serve` adds, on loopback connections only: anyone who can reach
+   `127.0.0.1` on the hub (another account there, or an SSH port forward) can
+   then send that header and claim any login, so turn it on only when nobody
+   else has a shell or port forwarding on the hub. The installer writes a policy that gives only your
    own login `write`, and on a tagged machine it stops until you name one.
-   The `write` role can also change Settings: turn alerts off, loosen alert
+   The `write` role can also mute alerts and change Settings: turn alerts off, loosen alert
    rules and how often they repeat, change the poll interval and history
    retention (lowering it deletes history, after a confirmation), add extra
    health-check hosts (`check_hosts`) and change the quiet and archive
@@ -582,7 +630,8 @@ The security of LabMon rests on these points. Read them before you install it.
    without Tailscale it is the only identity that can match. A hub without a
    policy says "Open to your tailnet" (or "Open to your network") in the
    header and warns in its log, and accepts settings changes only from the
-   hub itself. Either way, use
+   hub machine (`127.0.0.1`); on a hub bound to a Tailscale or LAN address,
+   change them in `config.json`. Either way, use
    [Tailscale ACLs/grants](https://tailscale.com/kb/1018/acls) to limit who can
    reach `hub:8187` and the nodes' collector port: `labmon setup acl` prints
    grants for your hub and nodes. (Node collectors also have a password of
@@ -605,7 +654,7 @@ The security of LabMon rests on these points. Read them before you install it.
 4. **Plain HTTP inside the tailnet.** Traffic is encrypted by WireGuard between
    tailnet devices. LabMon does not terminate TLS itself. Every connection that
    leaves the tailnet has its own encryption: SSH to SSH nodes, HTTPS to ntfy,
-   Telegram and webhooks, and TLS from Tailscale Funnel for the optional
+   Telegram and webhooks, STARTTLS or TLS to a mail server, and TLS from Tailscale Funnel for the optional
    public endpoint.
 5. **Nodes are read-only and opt-in.** A node exposes only the Glances
    endpoints that LabMon requests (no web UI, no history), the service states
@@ -621,6 +670,10 @@ The security of LabMon rests on these points. Read them before you install it.
    the manifest, and the node agent installs the hub's key with `restrict`
    and a forced `cat` of that manifest, so the key opens no shell. You can
    remove that line from `~/.ssh/authorized_keys` once the node is enrolled.
+   The collector's service has `NoNewPrivileges` and resource limits but no
+   file-system sandbox (in a user service that sandbox hides other users'
+   processes and stops rootless Podman), so Glances can write wherever the
+   node's user can, `~/.ssh` included.
 6. **Only the hub applies layout changes.** Agents and people with the
    `propose` or `write` role can submit proposals over HTTP (`/mcp`, or the
    dashboard's layout editor, which posts to `/api/dashboard/proposals` with
@@ -664,6 +717,8 @@ The security of LabMon rests on these points. Read them before you install it.
    (HTTP, TCP and TLS) run only for the applied layout, which only you can
    apply, and only against registered nodes and hosts in `check_hosts`. Only
    the status, timing and certificate dates are kept; bodies are never read.
+   HTTPS and TLS checks verify the certificate unless the layout pins its
+   fingerprint or turns verification off for that check.
    The tailnet page comes from the hub's own `tailscale status`; LabMon needs
    no Tailscale API key and changes nothing.
 9. **Alert targets are secrets.** Topic URLs and bot tokens live only in the
@@ -707,6 +762,7 @@ shell:
 ```sh
 labmon status          # every node: reachable, CPU, memory, disk, failed services
 labmon alerts list     # firing, waiting and recently resolved alerts
+labmon alerts mute --node nas --hours 4   # hold a node's alert messages back for a while
 labmon checks          # health checks with uptime
 labmon tailnet         # every device on the tailnet
 ```

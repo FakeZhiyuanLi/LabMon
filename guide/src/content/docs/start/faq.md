@@ -26,7 +26,8 @@ need it. Install the hub with `deploy/install-hub.sh --no-tailscale`: it
 listens on `127.0.0.1`, you open it through an SSH tunnel, and you add
 machines over SSH. Without Tailscale, LabMon cannot tell people apart:
 everyone who comes through the tunnel has write access, and agents on other
-machines reach remote MCP and the Agents page's hooks only through a tunnel.
+machines reach remote MCP and the Agents page's hooks only through a tunnel
+(with write access, or the role of an access token they send).
 See
 [Without Tailscale](/start/install/#without-tailscale). Headscale works like
 Tailscale.
@@ -34,7 +35,8 @@ Tailscale.
 ### Does it work on Windows?
 
 Windows cannot be the hub or a node. WSL works only while Windows is on and
-WSL runs. Windows machines still appear on the **Tailnet** page, and you can
+WSL runs. The agent hooks run on Windows (experimental), so Claude Code and
+Codex there show on the Agents page; see [Install the agent hooks](/agents/hooks/#windows). Windows machines still appear on the **Tailnet** page, and you can
 watch their services with an HTTP or TCP [health check](/dashboard/layout/#health-checks)
 after you add them to `check_hosts`. BSD, phones and TVs are the same.
 
@@ -54,14 +56,18 @@ Raspberry Pi OS nothing is compiled. On 32-bit Raspberry Pi OS one package is
 compiled, so install `gcc` and `python3-dev` first; on a Pi Zero W or Pi 1,
 add the Pi as an [SSH node](/start/add-nodes/#add-an-ssh-node) instead: it
 needs only Python. `prepare_node.py check` tells you which case you are in.
-A hub on an SD card writes about 1 GB a day with 5 to 10 nodes; an SSD or a
-USB drive lasts longer.
+A hub on an SD card writes about 0.5 GB a day with 10 nodes; with more
+nodes, an SSD or a USB drive lasts longer.
 
 ### How much does it use?
 
 Little. On Linux the hub and the node collector are each limited to 256 MB of
-memory by their service units. History takes up to a few hundred MB of disk.
-**Settings → Health** shows the database size and free disk.
+memory by their service units. The hub reads at most 32 nodes at once, so its
+memory does not grow when many nodes hang. The database takes about 2 MB per
+node for the last 24 hours and about 4 MB per node after 90 days; the hub
+writes about 37 to 55 MB a day per node at the default 15-second poll (less per node in larger labs). See
+[Polling and disk use](/operations/running/#polling-and-disk-use) for a table
+by node count. **Settings → Health** shows the database size and free disk.
 
 ### Does it need the internet or a cloud account?
 
@@ -78,9 +84,10 @@ the internet. LabMon uses the internet only to:
 ### Is it safe to put on the internet?
 
 Do not. The dashboard binds only to the hub's Tailscale address, and Tailscale
-is its only login. It refuses wildcard and public addresses, and it refuses
-requests through a proxy or another name. Reach it through your tailnet (or an
-SSH tunnel) instead. The
+is its main login (agents and scripts it cannot identify use access tokens). It refuses wildcard and public addresses, and it refuses
+requests through a proxy or another name unless you list that address in
+`public_origins` (meant for `tailscale serve` and proxies inside your
+network). Reach it through your tailnet (or an SSH tunnel) instead. The
 optional chat-app endpoint is the only part meant for the internet, and it can
 only read and propose. See the [security model](/reference/security/).
 
@@ -105,10 +112,14 @@ Yes. Give each Tailscale login a role: `read`, `propose` or `write`. See
 
 ### How do I stop an alert that keeps firing?
 
-LabMon has no snooze button. Change or turn off the rule, or remove the
-service, check or node it is about. When many alerts happen at once (a switch
-fails), they arrive as one message that lists them. See
-[Quiet a noisy alert](/operations/running/#quiet-a-noisy-alert).
+Mute it for a while: on the node's page choose **Mute alerts**, or run
+`labmon alerts mute --node nas --hours 4` on the hub. For a laptop that
+sleeps at night, set `"offline_alert": false` on its registry record. To stop
+an alert for good, change or turn off the rule, or remove the service, check
+or node it is about. When many alerts happen at once (a switch fails), they
+arrive as one message that lists them. See
+[Quiet a noisy alert](/operations/running/#quiet-a-noisy-alert) and
+[A node that sleeps](/operations/running/#a-node-that-sleeps).
 
 ### How long is my data kept?
 

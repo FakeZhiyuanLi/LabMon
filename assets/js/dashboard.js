@@ -33,7 +33,7 @@ export function navHTML(spec, hidden = []) {
 
 // Two "half" widgets in a row share a line; an empty or lone half spans the page.
 export function renderPage(page, data, ctx) {
-  const parts = (page.widgets || []).map((w) => ({ half: w.width === "half", html: renderWidget(w, data, ctx) }));
+  const parts = (page.widgets || []).map((w, i) => ({ half: w.width === "half", html: renderWidget(w, data, { ...ctx, slot: `${page.id}-${i}` }) }));
   let html = "";
   for (let i = 0; i < parts.length; i += 1) {
     const a = parts[i];
@@ -60,6 +60,6 @@ export function previewBanner(preview) {
     : `This proposal was ${esc(preview.status)}${preview.appliedVersion ? ` as version ${esc(preview.appliedVersion)}` : ""}.`;
   return (
     `<div class="callout callout-info preview-banner"><strong>Preview of proposal ${esc(preview.id)}</strong> ${esc(who)}` +
-    `<br>${state} <a href="/index.html">Back to the live dashboard</a></div>`
+    `<br>${state} <a href="index.html">Back to the live dashboard</a></div>`
   );
 }

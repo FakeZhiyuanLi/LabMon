@@ -156,6 +156,16 @@ class SshCheckTests(unittest.TestCase):
         result = labmon_setup.ssh_check("pi@pi.lan", port=2222, runner=runner)
         self.assertIn('--role "..." --port 2222 --check', result["next"])
 
+    def test_an_appliance_gets_an_agent_dir_that_survives_a_reboot(self):
+        info = {"system": "Linux", "release": "6.1", "machine": "x86_64", "python": "3.12.1", "proc": True, "busybox": False,
+                "init": "unknown", "containers": ["docker"], "free": 10 ** 10, "appliance": "Unraid"}
+        result = labmon_setup.ssh_check("root@tower.lan", runner=self.runner(0, json.dumps(info)))
+        self.assertEqual(result["verdict"], "compatible")
+        self.assertIn('--role "..." --agent-dir /boot/config/labmon --check', result["next"])
+        self.assertIn("appliance", [c["id"] for c in result["checks"]])
+        info["appliance"] = None
+        self.assertNotIn("--agent-dir", labmon_setup.ssh_check("root@tower.lan", runner=self.runner(0, json.dumps(info)))["next"])
+
     def test_problems_are_explained(self):
         cases = [(255, "Host key verification failed.", "host-key"), (255, "Permission denied (publickey).", "ssh"),
                  (127, "bash: python3: command not found", "python"), (255, "ssh: connect to host x port 22: No route to host", "ssh")]

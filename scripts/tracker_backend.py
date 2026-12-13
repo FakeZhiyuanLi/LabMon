@@ -10,6 +10,7 @@ from __future__ import annotations
 import concurrent.futures
 import contextlib
 import copy
+import dataclasses
 import datetime as dt
 import functools
 import http.client
@@ -18,6 +19,7 @@ import math
 import os
 from pathlib import Path
 import re
+import socket
 import sqlite3
 import sys
 import threading
@@ -27,41 +29,61 @@ from urllib.parse import unquote, urlsplit
 import uuid
 
 try:
-    from alerts import AlertConfig, AlertEngine, describe_targets
+    from alerts import AlertConfig, AlertConfigError, AlertEngine, describe_targets, mark_asleep
     from catalog_store import CatalogStore, summary as catalog_summary
     from hub_settings import SettingsError, SettingsService
-    from lifecycle import Lifecycle, project_activity, sunset_candidates
+    from lifecycle import HourCounter, Lifecycle, project_activity, sunset_candidates
     from dashboard_spec import SpecError, describe as describe_widgets
     from dashboard_store import DashboardError, DashboardStore
-    from health_checks import CheckRunner, check_hosts, spec_checks
-    from node_inventory import AMP_NAME as ENVIRONMENTS_AMP, failed_sources, keep_failed, mark_stale, parse_environments, with_kind
+    from health_checks import CheckRunner, check_hosts, spec_checks, spec_tls
+    from node_inventory import AMP_NAME as ENVIRONMENTS_AMP, config_failed, failed_sources, keep_failed, mark_stale, parse_environments, with_kind
     from node_registry import is_monitored, load_registry
     from project_context import WorkspaceError, checked_workspaces
     from agent_sessions import AgentError, AgentStore
-    from ssh_collector import DEFAULT_KEY as DEFAULT_SSH_KEY, HostKeyChanged, SshReader
+    from ssh_collector import DEFAULT_KEY as DEFAULT_SSH_KEY, HostKeyChanged, ReaderMissing, SshReader
 except ImportError:  # pragma: no cover - imported as scripts.tracker_backend
-    from scripts.alerts import AlertConfig, AlertEngine, describe_targets
+    from scripts.alerts import AlertConfig, AlertConfigError, AlertEngine, describe_targets, mark_asleep
     from scripts.catalog_store import CatalogStore, summary as catalog_summary
     from scripts.hub_settings import SettingsError, SettingsService
-    from scripts.lifecycle import Lifecycle, project_activity, sunset_candidates
+    from scripts.lifecycle import HourCounter, Lifecycle, project_activity, sunset_candidates
     from scripts.dashboard_spec import SpecError, describe as describe_widgets
     from scripts.dashboard_store import DashboardError, DashboardStore
-    from scripts.health_checks import CheckRunner, check_hosts, spec_checks
-    from scripts.node_inventory import AMP_NAME as ENVIRONMENTS_AMP, failed_sources, keep_failed, mark_stale, parse_environments, with_kind
+    from scripts.health_checks import CheckRunner, check_hosts, spec_checks, spec_tls
+    from scripts.node_inventory import AMP_NAME as ENVIRONMENTS_AMP, config_failed, failed_sources, keep_failed, mark_stale, parse_environments, with_kind
     from scripts.node_registry import is_monitored, load_registry
     from scripts.project_context import WorkspaceError, checked_workspaces
     from scripts.agent_sessions import AgentError, AgentStore
-    from scripts.ssh_collector import DEFAULT_KEY as DEFAULT_SSH_KEY, HostKeyChanged, SshReader
+    from scripts.ssh_collector import DEFAULT_KEY as DEFAULT_SSH_KEY, HostKeyChanged, ReaderMissing, SshReader
 
 
 POLL_SECONDS = 15
 STALE_SECONDS = 90
 # Glances refreshes several sources on a five-second cadence. Allow one normal
-# update window before falling back to per-plugin collection.
+# update window for /all. Glances sends no headers until its refresh is done, so
+# a busy collector can be silent on /all and still answer each plugin at once:
+# when /all fails (silent, an error or bad data) each plugin is asked instead,
+# one after another, until one of them is silent too (a hung collector).
 COLLECTOR_DEADLINE_SECONDS = 6
-# All the time one node may take in a poll, including the per-plugin fallback,
-# so one bad node cannot stretch a cycle past the poll interval.
+# All the time one node may take in a poll, including the per-plugin fallback.
+# Each node is read on its own schedule, so a slow node delays only itself.
 NODE_DEADLINE_SECONDS = 10
+# Nodes read at the same time, by one pool that lives as long as the hub: memory stays flat however many
+# nodes there are or hang. A node waiting for a reader is not queued twice.
+MAX_NODE_READS = 32
+# A node's stored snapshot (read by `labmon` and the MCP tools) is rewritten when its status, error, services
+# or environments change, and otherwise at most this often, instead of every poll.
+LATEST_WRITE_SECONDS = 60
+# ...or sooner when the stored one would otherwise be STALE_SECONDS old before the next read is stored: this
+# much is allowed for a late read and store.
+LATEST_MARGIN_SECONDS = 15
+# Points are stored as soon as no read is running, or this long after the first one is ready, so a slow node
+# does not hold back the others' points.
+STORE_DELAY_SECONDS = 2
+# At shutdown, how long to wait for a round of health checks to finish before the counts are written (a round
+# can outlast a node read; launchd allows 20 s for a stop, systemd 90 s).
+STOP_WAIT_SECONDS = 15
+# Points kept in memory while the database cannot be written, per node.
+MAX_PENDING_POLLS = 20
 MAX_RESPONSE = 2 * 1024 * 1024
 HISTORY_RETENTION_SECONDS = 86400
 HISTORY_MAX_POINTS = 6000
@@ -70,7 +92,8 @@ HOUR = 3600
 RANGE_SECONDS = {"1h": 3600, "6h": 6 * 3600, "24h": 86400, "7d": 7 * 86400, "30d": 30 * 86400, "90d": 90 * 86400}
 MAX_CHART_POINTS = 720
 HISTORY_KEYS = ("cpuPercent", "memoryPercent", "diskPercent", "networkRxBytesPerSec", "networkTxBytesPerSec",
-                "temperatureC", "cpuFreqPercent", "throttleEvents", "throttledSeconds")
+                "temperatureC", "cpuFreqPercent", "throttleEvents", "throttledSeconds", "gpuPercent", "gpuMemoryPercent",
+                "gpuTemperatureC")
 SUMMED_KEYS = {"throttleEvents", "throttledSeconds"}  # hourly rollups add these up instead of averaging
 PROJECT_STATUSES = {"planned", "active", "review", "blocked", "paused", "done", "archived"}
 NOTE_KINDS = ("note", "handoff")
@@ -85,8 +108,13 @@ METRIC_KEYS = (
     "componentPowerWatts", "powerWatts", "cpuCores",
     "cpuFreqMhz", "cpuMaxFreqMhz", "cpuFreqPercent", "cpuSpeedLimitPercent", "throttleCount", "throttleMs",
     "throttleEvents", "throttledSeconds", "undervoltageNow", "undervoltageSinceBoot", "throttledNow", "throttledSinceBoot",
+    "gpuPercent", "gpuMemoryPercent", "gpuTemperatureC", "gpuPowerWatts",
 )
 FACTS_AMP = "Facts"
+STORAGE_AMP = "Storage"
+MAX_GPUS = 8
+POOL_HEALTH = {"ok", "degraded", "failed", "unknown"}
+SMART_RESULTS = {"passed", "failed", "unknown"}
 
 
 def build_node_config(document, tailnet_domain, collector_port):
@@ -106,6 +134,7 @@ def build_node_config(document, tailnet_domain, collector_port):
                 "id": node["id"],
                 "name": str(node.get("name") or node["hostname"]),
                 "role": str(node.get("role") or "Node"),
+                "tags": list(node.get("tags") or []),
                 "runtime": str(node.get("runtime") or "host"),
                 "transport": "ssh",
                 "ssh_target": node["ssh_target"],
@@ -113,6 +142,7 @@ def build_node_config(document, tailnet_domain, collector_port):
                 "ssh_host_key": node["ssh_host_key"],
                 "url": f"ssh://{node['ssh_target']}" + (f":{port}" if port != 22 else ""),
                 "power_scope": node.get("power_scope"),
+                "offline_alert": node.get("offline_alert", True),
             })
             continue
         host = f"{node['hostname']}.{tailnet_domain}" if tailnet_domain else node["hostname"]
@@ -121,10 +151,12 @@ def build_node_config(document, tailnet_domain, collector_port):
             "id": node["id"],
             "name": str(node.get("name") or node["hostname"]),
             "role": str(node.get("role") or "Node"),
+            "tags": list(node.get("tags") or []),
             "runtime": str(node.get("runtime") or "host"),
             "url": f"http://{host}:{collector_port}/api/4/all",
             "collector_url": f"http://{address}:{collector_port}/api/4/all",
             "power_scope": node.get("power_scope"),
+            "offline_alert": node.get("offline_alert", True),
         })
     return tuple(result)
 
@@ -332,6 +364,8 @@ class TrackerStore:
         self.clock = clock
         self.node_ids = frozenset(node_ids)
         self.places = self.node_ids | NON_NODE_PLACES
+        self.check_counts = HourCounter()  # check_hourly counts not yet written
+        self.checks_written = None  # url -> (what was stored, when); None until the first write replaces the table
         keeper = sqlite3.connect(self.path, timeout=5, isolation_level=None, check_same_thread=False)
         keeper.execute("PRAGMA journal_mode=WAL")
         keeper.execute("SELECT count(*) FROM sqlite_master").fetchone()  # opens the log and keeps it open
@@ -595,24 +629,70 @@ class TrackerStore:
     # ---- health check results --------------------------------------------------
 
     def record_checks(self, results, now):
-        """Keep the latest result of each check and count up/total per hour for uptime."""
+        """Keep the latest result of each check and count up/total per hour for uptime.
+
+        A result is stored when it changes (status, code, error, certificate days) and otherwise once a minute;
+        the hourly counts are kept in memory and written in batches (lifecycle.HourCounter)."""
         hour = math.floor(now / HOUR) * HOUR
-        counted = [(url, hour, int(r["status"] == "up")) for url, r in results.items() if r.get("status") in {"up", "down"}]
-        with self.connection(True) as db:
-            db.execute("DELETE FROM check_latest")
-            db.executemany("INSERT INTO check_latest VALUES (?,?)", [(url, json.dumps(r)) for url, r in results.items()])
-            db.executemany("INSERT INTO check_hourly VALUES (?,?,?,1) ON CONFLICT(url,hour) DO UPDATE SET up=up+excluded.up, total=total+1",
-                           counted)
-            db.execute("DELETE FROM check_hourly WHERE hour < ?", (now - self.history_days * 86400,))
+        for url, r in results.items():
+            if r.get("status") in {"up", "down"}:
+                self.check_counts.add(url, hour, r["status"] == "up")
+        written = self.checks_written
+        changed, keys = [], {}
+        for url, r in results.items():
+            keys[url] = key = (r.get("status"), r.get("httpStatus"), r.get("error"), r.get("certificateDaysLeft"))
+            if written is None or url not in written or written[url][0] != key or not 0 <= now - written[url][1] < LATEST_WRITE_SECONDS:
+                changed.append(url)
+        gone = [] if written is None else [url for url in written if url not in results]
+        counts = self.check_counts.take(now, hour)
+        if written is not None and not (changed or gone or counts):
+            return
+        try:
+            with self.connection(True) as db:
+                if written is None:
+                    db.execute("DELETE FROM check_latest")
+                db.executemany("DELETE FROM check_latest WHERE url=?", [(url,) for url in gone])
+                db.executemany("INSERT OR REPLACE INTO check_latest VALUES (?,?)", [(url, json.dumps(results[url])) for url in changed])
+                db.executemany("INSERT INTO check_hourly VALUES (?,?,?,?) ON CONFLICT(url,hour) DO UPDATE SET up=up+excluded.up, "
+                               "total=total+excluded.total", counts)
+                if counts:
+                    db.execute("DELETE FROM check_hourly WHERE hour < ?", (now - self.history_days * 86400,))
+        except Exception:
+            self.check_counts.put_back(counts)
+            raise
+        kept = {} if written is None else {url: entry for url, entry in written.items() if url in results}
+        kept.update({url: (keys[url], now) for url in changed})
+        self.checks_written = kept
+
+    def flush_counts(self):
+        """Write the hourly check counts kept in memory, whatever the time (when the hub stops)."""
+        counts = self.check_counts.take_all()
+        if not counts:
+            return
+        try:
+            with self.connection(True) as db:
+                db.executemany("INSERT INTO check_hourly VALUES (?,?,?,?) ON CONFLICT(url,hour) DO UPDATE SET up=up+excluded.up, "
+                               "total=total+excluded.total", counts)
+        except Exception:
+            self.check_counts.put_back(counts)
+            raise
 
     def check_uptime(self, now=None):
-        """{url: {"24h": percent, "7d": percent, "30d": percent}} from the hourly counts."""
+        """{url: {"24h": percent, "7d": percent, "30d": percent}} from the hourly counts, with those not yet written."""
         now = self.clock() if now is None else now
         result = {}
+        pending = self.check_counts.pending()
         with self.connection() as db:
             for window, seconds in (("24h", 86400), ("7d", 7 * 86400), ("30d", 30 * 86400)):
-                for url, up, total in db.execute("SELECT url, SUM(up), SUM(total) FROM check_hourly WHERE hour >= ? GROUP BY url",
-                                                 (math.floor((now - seconds) / HOUR) * HOUR,)):
+                since = math.floor((now - seconds) / HOUR) * HOUR
+                sums = {url: [up, total] for url, up, total in
+                        db.execute("SELECT url, SUM(up), SUM(total) FROM check_hourly WHERE hour >= ? GROUP BY url", (since,))}
+                for (url, hour), (up, total) in pending.items():
+                    if hour >= since:
+                        entry = sums.setdefault(url, [0, 0])
+                        entry[0] += up
+                        entry[1] += total
+                for url, (up, total) in sums.items():
                     result.setdefault(url, {})[window] = round(up * 100 / total, 2) if total else None
         return result
 
@@ -640,6 +720,13 @@ class CollectorRefused(PermissionError):
     """The collector wants a password the hub does not have (or a different one)."""
 
 
+class CollectorSilent(TimeoutError):
+    """The node accepted the connection but sent nothing before the deadline.
+
+    On /all this can be a collector that is slow to refresh, so the plugins are still asked; a plugin that is
+    silent too means the collector is hung, and no more are asked."""
+
+
 def fetch_fixed_json(url, allowed_urls, deadline_seconds=COLLECTOR_DEADLINE_SECONDS, authorization=None):
     """Fixed destinations only, no proxy/redirects, size and wall deadline caps."""
     if url not in set(allowed_urls):
@@ -655,8 +742,11 @@ def fetch_fixed_json(url, allowed_urls, deadline_seconds=COLLECTOR_DEADLINE_SECO
         headers = {"Accept": "application/json", "Connection": "close"}
         if authorization:
             headers["Authorization"] = authorization
-        connection.request("GET", parsed.path, headers=headers)
-        response = connection.getresponse()
+        try:
+            connection.request("GET", parsed.path, headers=headers)
+            response = connection.getresponse()
+        except (TimeoutError, socket.timeout) as error:  # socket.timeout is not a TimeoutError before Python 3.10
+            raise CollectorSilent("Collector sent nothing") from error
         if response.status == 401:
             raise CollectorRefused("Collector refused the password" if authorization else "Collector needs a password")
         if response.status != 200:
@@ -699,35 +789,41 @@ def fetch_glances(url, node_config, passwords=None):
     auth = {"authorization": authorization} if authorization else {}
     started = time.monotonic()
     try:
-        result = fetch_fixed_json(url, allowed, **auth)
+        result = fetch_fixed_json(url, allowed, deadline_seconds=COLLECTOR_DEADLINE_SECONDS, **auth)
         if not isinstance(result, dict) or not isinstance(result.get("cpu"), dict) or not isinstance(result.get("mem"), dict):
             raise ValueError("Missing core collector data")
         result["_sourceMode"] = "all"
         return result
     except (CollectorUnreachable, CollectorRefused):
-        raise  # a node that is down or locked: asking for each plugin would only wait longer
-    except Exception:
-        # A blocked or slow /all route must not make a reachable node appear offline.
-        # Fixed plugin paths, all at once, within what is left of the node's deadline.
-        budget = min(COLLECTOR_DEADLINE_SECONDS, NODE_DEADLINE_SECONDS - (time.monotonic() - started))
-        if budget < 1:
-            raise TimeoutError("Collector deadline exceeded")
+        raise  # a node that is down or locked: asking for each plugin would fail the same way
+    except Exception as error:
+        # A blocked or slow /all route must not make a reachable node appear offline. Glances sends no
+        # headers until its refresh is done, so a busy collector is silent on /all but answers each plugin.
+        # Fixed plugin paths, one after another on this node's reader (no more threads), within what is
+        # left of the node's deadline. The core plugins come first. A plugin that is silent too means the
+        # collector is hung: no more are asked, so a hung node costs at most the node's deadline.
+        stop = started + NODE_DEADLINE_SECONDS
+        if stop - time.monotonic() < 1:
+            if isinstance(error, CollectorSilent):
+                raise
+            raise TimeoutError("Collector deadline exceeded") from error
         base = url.rsplit("/", 1)[0]
-        result, missing = {}, []
-
-        def read_plugin(plugin):
+        result, missing, hung = {}, [], False
+        for plugin in PLUGIN_NAMES:
+            budget = min(COLLECTOR_DEADLINE_SECONDS, stop - time.monotonic())
             try:
-                return plugin, fetch_fixed_json(base + "/" + plugin, allowed, deadline_seconds=budget, **auth), None
+                if hung or budget <= 0:
+                    raise TimeoutError("Collector deadline exceeded")
+                result[plugin] = fetch_fixed_json(base + "/" + plugin, allowed, deadline_seconds=budget, **auth)
+            except CollectorSilent:
+                hung = True
+                missing.append(plugin)
             except Exception:
-                return plugin, None, "unavailable"
-        with concurrent.futures.ThreadPoolExecutor(max_workers=len(PLUGIN_NAMES), thread_name_prefix="glances-plugin") as pool:
-            for plugin, value, error in pool.map(read_plugin, PLUGIN_NAMES):
-                if error is None:
-                    result[plugin] = value
-                else:
-                    missing.append(plugin)
+                missing.append(plugin)
         if not isinstance(result.get("cpu"), dict) and not isinstance(result.get("mem"), dict):
-            raise TimeoutError("Core collectors unavailable")
+            if hung or isinstance(error, CollectorSilent):
+                raise CollectorSilent("Collector sent nothing") from error
+            raise TimeoutError("Core collectors unavailable") from error
         result["_sourceMode"], result["_missingSources"] = "plugins", missing
         return result
 
@@ -939,13 +1035,14 @@ def pi_flags(bits):
 
 
 def parse_facts(raw, now):
-    """The "Facts" AMP: throttle counters, CPU clocks and (opt-in) sessions and logins."""
+    """The "Facts" AMP: throttle counters, CPU clocks, GPUs and (opt-in) sessions and logins."""
     rows, checked, stale = amp_entries(raw, FACTS_AMP, now)
-    facts = {"metrics": {}, "sessions": None, "logins": None, "failedLogins24h": None, "factsCheckedAt": checked, "factsStale": stale}
+    facts = {"metrics": {}, "sessions": None, "logins": None, "failedLogins24h": None, "gpus": None, "factsCheckedAt": checked,
+             "factsStale": stale}
     if stale:
         return facts
     metrics = facts["metrics"]
-    sessions, logins = [], []
+    sessions, logins, gpus = [], [], []
     for row in rows:
         kind = row[0]
         if kind == "throttle" and len(row) >= 3:
@@ -968,12 +1065,47 @@ def parse_facts(raw, now):
             logins.append({"user": clean_text(row[1], 64), "from": clean_text(row[2], 120), "when": clean_text(row[3], 60)})
         elif kind == "failed" and len(row) == 2:
             facts["failedLogins24h"] = _int(row[1])
+        elif kind == "gpu" and len(row) == 8 and len(gpus) < MAX_GPUS:
+            gpus.append({"id": clean_text(row[1], 20), "name": clean_text(row[2], 80), "percent": number(row[3], maximum=100),
+                         "memoryUsedBytes": number(row[4]), "memoryTotalBytes": number(row[5]) or None,
+                         "temperatureC": number(row[6], minimum=-20, maximum=150), "powerWatts": number(row[7], maximum=3000)})
     # Lists appear only when the node reports them, so "none logged in" differs from "not shared".
     if any(row[0] == "session" for row in rows) or any(row[0] == "sessions" for row in rows):
         facts["sessions"] = sessions[:50]
     if logins:
         facts["logins"] = logins[:10]
+    if gpus:
+        facts["gpus"] = gpus
+        metrics.update(gpu_metrics(gpus))
     return facts
+
+
+def gpu_metrics(gpus):
+    """The node's GPU figures for history and alerts: the busiest and hottest GPU, and memory and power over all."""
+    def values(key):
+        return [gpu[key] for gpu in gpus if gpu[key] is not None]
+    sized = [gpu for gpu in gpus if gpu["memoryUsedBytes"] is not None and gpu["memoryTotalBytes"]]
+    return {"gpuPercent": max(values("percent"), default=None), "gpuTemperatureC": max(values("temperatureC"), default=None),
+            "gpuPowerWatts": round(sum(values("powerWatts")), 1) if values("powerWatts") else None,
+            "gpuMemoryPercent": round(min(100, sum(g["memoryUsedBytes"] for g in sized) * 100 / sum(g["memoryTotalBytes"] for g in sized)), 1)
+            if sized else None}
+
+
+def parse_storage(raw, now):
+    """The "Storage" AMP: pool and RAID health, drive temperatures and SMART; None when the node has no storage reader."""
+    rows, checked, stale = amp_entries(raw, STORAGE_AMP, now)
+    if checked is None:
+        return None
+    pools, drives = [], []
+    for row in rows:
+        if row[0] == "pool" and len(row) == 5 and row[1] in {"zfs", "md"} and len(pools) < 32:
+            pools.append({"kind": row[1], "name": clean_text(row[2], 80), "health": row[3] if row[3] in POOL_HEALTH else "unknown",
+                          "detail": clean_text(row[4], 120)})
+        elif row[0] == "drive" and len(row) == 5 and len(drives) < 32:
+            drives.append({"device": clean_text(row[1], 20), "model": clean_text(row[2], 60),
+                           "smart": row[3] if row[3] in SMART_RESULTS else None,
+                           "temperatureC": number(row[4], minimum=-20, maximum=150)})
+    return {"checkedAt": checked, "stale": stale, "pools": pools, "drives": drives}
 
 
 def sanitize_glances(raw, now):
@@ -1009,8 +1141,9 @@ def sanitize_glances(raw, now):
     environments, capacity = parse_environments(env_rows, env_checked, env_stale)
     facts = parse_facts(raw, now)
     metrics.update(facts.pop("metrics"))
-    return {**facts, "metrics": metrics, "disks": disks, "services": services, "servicesCheckedAt": checked, "servicesStale": stale,
+    return {**facts, "metrics": metrics, "disks": disks, "storage": parse_storage(raw, now), "services": services, "servicesCheckedAt": checked, "servicesStale": stale,
             "environments": environments, "environmentsFailed": [] if env_stale else failed_sources(env_rows),
+            "environmentsError": "config" if not env_stale and config_failed(env_rows) else None,
             "environmentsCheckedAt": env_checked, "environmentsStale": env_stale, "capacity": capacity, "sampleIntervalSeconds": interval, "partial": bool(raw.get("_missingSources")), "missingSources": [name for name in raw.get("_missingSources", []) if name in PLUGIN_NAMES], "sourceMode": raw.get("_sourceMode", "all")}
 
 
@@ -1023,14 +1156,31 @@ class ClusterCollector:
         self.stop_event = threading.Event()
         self.thread = None
         self.before_cycle = None  # called at the start of each poll, e.g. to reload the registry
-        self.after_cycle = None  # called after each poll, e.g. to run health checks
+        # Called every poll interval on a thread of its own (health checks, then alerts), so slow nodes never
+        # delay checks and slow checks never delay nodes. It starts once the first poll is stored.
+        self.after_cycle = None
         self.samples = {config["id"]: self._new_sample(config) for config in self.node_config}
-        self.last_cycle = None  # {"finishedAt", "seconds", "error"}, for LabMon's own health page
+        # {"finishedAt", "seconds", "slowest", "error"} for LabMon's own health page: when the last poll was stored,
+        # and the slowest node read since the one before (seconds, node id).
+        self.last_cycle = None
         self.processes = {}  # node id -> the latest process list; memory only, never in the snapshot or the database
+        self.pool = None  # the node readers, created on first use (MAX_NODE_READS threads at most)
+        self.due = {}  # node id -> time.monotonic() when its next read is due
+        self.reading = set()  # node ids being read, or waiting for a reader
+        self.read_started = {}  # node id -> time.monotonic() when its running read began
+        self.pending = []  # (node, metrics, at) read since the last store
+        self.pending_since = None  # time.monotonic() when the first of them was ready
+        self.store_error = None  # the error type of the last failed store, until one succeeds
+        self.after_stop = None  # called once the collector has stopped, e.g. to write counts kept in memory
+        self.slowest = (None, 0.0)  # (node id, seconds) of the slowest read since the last store
+        self.latest_written = {}  # node id -> (clock time, signature, lastSuccess) of its stored snapshot
+        self.wake = threading.Event()  # a read finished: look for nodes that are due
+        self.first_poll = threading.Event()
+        self.side_thread = None
 
     @staticmethod
     def _new_sample(config):
-        return {"id": config["id"], "name": config["name"], "role": config["role"], "transport": config.get("transport", "tailscale"), "status": "loading", "checkedAt": None, "lastSuccess": None, "latencyMs": None, "error": None, "metrics": dict.fromkeys(METRIC_KEYS), "disks": [], "services": [], "source": {"url": config["url"], "lastCheckedAt": None}, "servicesStale": True, "environments": [], "environmentsStale": True, "capacity": None}
+        return {"id": config["id"], "name": config["name"], "role": config["role"], "tags": list(config.get("tags") or []), "transport": config.get("transport", "tailscale"), "status": "loading", "checkedAt": None, "lastSuccess": None, "latencyMs": None, "error": None, "metrics": dict.fromkeys(METRIC_KEYS), "disks": [], "services": [], "source": {"url": config["url"], "lastCheckedAt": None}, "servicesStale": True, "environments": [], "environmentsStale": True, "capacity": None}
 
     def replace_nodes(self, node_config):
         """Switch to a new node list; nodes that stay keep their last sample."""
@@ -1038,10 +1188,12 @@ class ClusterCollector:
             self.node_config = tuple(node_config)
             old = self.samples
             self.samples = {
-                config["id"]: {**old[config["id"]], "name": config["name"], "role": config["role"], "transport": config.get("transport", "tailscale")}
+                config["id"]: {**old[config["id"]], "name": config["name"], "role": config["role"], "tags": list(config.get("tags") or []),
+                               "transport": config.get("transport", "tailscale")}
                 if config["id"] in old else self._new_sample(config)
                 for config in self.node_config
             }
+            self.due = {ident: due for ident, due in self.due.items() if ident in self.samples}
 
     def _collect(self, config):
         started = time.monotonic()
@@ -1067,10 +1219,11 @@ class ClusterCollector:
                     sanitized["metrics"][delta_key] = round((after - before if after >= before else after) / scale, 3)
             sanitized["environments"] = with_kind(sanitized["environments"], config.get("runtime"))
             failed = sanitized.pop("environmentsFailed", [])
-            if failed:
+            if failed or sanitized["environmentsError"]:
                 with self.lock:
                     before = (self.samples.get(config["id"]) or {}).get("environments")
-                sanitized["environments"] = keep_failed(sanitized["environments"], before, failed)
+                # Invalid settings on the node: keep what was last seen, marked stale, and say why.
+                sanitized["environments"] = mark_stale(before or []) if sanitized["environmentsError"] else keep_failed(sanitized["environments"], before, failed)
             scope = config.get("power_scope") or config["name"] + " component power"
             sanitized["metrics"]["componentPowerLabel"] = sanitized["metrics"]["powerLabel"] = scope + " (not wall draw)"
             with self.lock:
@@ -1080,52 +1233,214 @@ class ClusterCollector:
         except Exception as error:
             # Error types only: library messages may contain destinations/headers.
             category = ("host_key_changed" if isinstance(error, HostKeyChanged) else "password_refused" if isinstance(error, CollectorRefused)
-                        else "timeout" if isinstance(error, TimeoutError)
+                        else "reader_missing" if isinstance(error, ReaderMissing) else "timeout" if isinstance(error, (TimeoutError, socket.timeout))
                         else "unreachable" if isinstance(error, OSError) else "invalid_response")
             with self.lock:
-                old = self.samples[config["id"]]
+                old = self.samples.get(config["id"])
+                if old is None:  # the node left the registry while it was read
+                    return None
                 self.samples[config["id"]] = {**old, "status": "stale" if old["lastSuccess"] else "offline", "checkedAt": iso(now), "error": category, "source": {"url": config["url"], "lastCheckedAt": iso(now)}}
             return config["id"], {}, now
 
+    def _executor(self):
+        with self.lock:
+            if self.pool is None:
+                self.pool = concurrent.futures.ThreadPoolExecutor(max_workers=MAX_NODE_READS, thread_name_prefix="cluster-node")
+            return self.pool
+
+    def _read(self, config):
+        """Read one node and keep its point for the next store; its next read is due one interval after this one began."""
+        started = time.monotonic()
+        with self.lock:
+            self.read_started[config["id"]] = started
+        try:
+            point = self._collect(config)
+        except Exception:  # _collect records failures itself; this only guards the scheduler
+            point = None
+        seconds = time.monotonic() - started
+        with self.lock:
+            self.reading.discard(config["id"])
+            self.read_started.pop(config["id"], None)
+            if config["id"] in self.samples:
+                self.due[config["id"]] = started + self.poll_seconds
+                if point is not None:
+                    self.pending.append(point)
+                    if self.pending_since is None:
+                        self.pending_since = time.monotonic()
+                if seconds >= self.slowest[1]:
+                    self.slowest = (config["id"], seconds)
+        self.wake.set()
+        return point
+
+    def _dispatch(self):
+        """Start a read of every node that is due and not being read; return the seconds until the next one is due."""
+        now = time.monotonic()
+        with self.lock:
+            ready = [config for config in self.node_config if config["id"] not in self.reading and self.due.get(config["id"], 0) <= now]
+            self.reading.update(config["id"] for config in ready)
+            waiting = [self.due.get(config["id"], 0) for config in self.node_config if config["id"] not in self.reading]
+        for config in ready:
+            self._executor().submit(self._read, config)
+        return min(waiting) - now if waiting else self.poll_seconds
+
+    def _store_ready(self):
+        """Store the points read so far once no read is running, or STORE_DELAY_SECONDS after the first was ready,
+        so each point is stored soon after its read; return the seconds until that is due."""
+        with self.lock:
+            since, busy = self.pending_since, bool(self.reading)
+        if since is None:
+            return self.poll_seconds
+        left = since + STORE_DELAY_SECONDS - time.monotonic() if busy else 0
+        if left > 0:
+            return left
+        try:
+            self.store_pending()
+            self.store_error = None
+        except Exception as failure:  # the points wait for the next read or the next interval
+            self.store_error = type(failure).__name__
+        return self.poll_seconds
+
+    def late_nodes(self):
+        """Nodes whose read is more than one interval overdue: a hung reader, or more slow nodes than readers.
+
+        A read that is running is late only if it began late or has run more than an interval past its deadline,
+        so a node whose reads take longer than the interval is not counted here (Settings names it separately)."""
+        now = time.monotonic()
+        with self.lock:
+            late = []
+            for ident, due in self.due.items():
+                began = self.read_started.get(ident)
+                overdue = now - due if began is None else max(began - due, now - began - NODE_DEADLINE_SECONDS)
+                if overdue > self.poll_seconds:
+                    late.append(ident)
+            return sorted(late)
+
+    def store_pending(self):
+        """Store the points read since the last store, in one transaction, with the snapshots that are due.
+
+        The snapshot is stored too, so `labmon` and MCP tools can read live state without the hub's memory. A node's
+        snapshot is rewritten when what it says changes, and otherwise every LATEST_WRITE_SECONDS (sooner with slow polls)."""
+        with self.lock:
+            points, self.pending, self.pending_since = self.pending, [], None
+        now, latest, signatures = self.clock(), [], {}
+        for node in self.snapshot():
+            storage = node.get("storage") or {}
+            signature = json.dumps([node.get("status"), node.get("error"), node.get("servicesStale"), node.get("environmentsStale"),
+                                    node.get("environmentsError"), node.get("tags"),
+                                    [(s.get("name"), s.get("state"), s.get("subState")) for s in node.get("services") or []],
+                                    [(e.get("name"), e.get("state")) for e in node.get("environments") or []],
+                                    [(p.get("name"), p.get("health")) for p in storage.get("pools") or []],
+                                    [(d.get("device"), d.get("smart")) for d in storage.get("drives") or []]])
+            success = parse_time(node.get("lastSuccess"))
+            written = self.latest_written.get(node["id"])
+            # `labmon` and the MCP tools call a node stale when its stored lastSuccess is STALE_SECONDS old: rewrite a
+            # newer reading before the stored one could get that old by the next store.
+            aging = (written is not None and success is not None and success > (written[2] or 0)
+                     and now - (written[2] or 0) + self.poll_seconds + LATEST_MARGIN_SECONDS >= STALE_SECONDS)
+            if written is None or written[1] != signature or not 0 <= now - written[0] < LATEST_WRITE_SECONDS or aging:
+                latest.append((node["id"], now, node))
+                signatures[node["id"]] = (now, signature, success)
+        try:
+            self.store.save_history_many(points, latest)
+        except Exception:
+            with self.lock:  # try again with the next store, keeping at most MAX_PENDING_POLLS polls' worth
+                self.pending[:0] = points[-MAX_PENDING_POLLS * max(1, len(self.node_config)):]
+            raise
+        self.latest_written.update(signatures)
+
     def collect_once(self):
+        """Read every node now, wait for all of them and store the poll (the first poll, and tests)."""
         if not self.node_config:
             return
-        with concurrent.futures.ThreadPoolExecutor(max_workers=len(self.node_config), thread_name_prefix="cluster-node") as executor:
-            points = list(executor.map(self._collect, self.node_config))
-        # The snapshot is stored too, so `labmon` and MCP tools can read live state without the hub's memory.
-        latest = [(node["id"], self.clock(), node) for node in self.snapshot()]
-        self.store.save_history_many(points, latest)
+        configs = self.node_config
+        with self.lock:
+            self.reading.update(config["id"] for config in configs)
+        list(self._executor().map(self._read, configs))
+        self.store_pending()
+
+    def _cycle(self, first):
+        started, error = time.monotonic(), None
+        try:
+            if self.before_cycle:
+                self.before_cycle()
+            if first:
+                self.collect_once()  # every node at once, so the first poll is stored whole
+            else:
+                self.store_pending()  # anything left, and snapshots that went stale with time
+            self.store_error = None
+        except Exception as failure:
+            error = type(failure).__name__  # A transient storage issue must not kill the HTTP service.
+        error = error or self.store_error
+        with self.lock:
+            (slowest, seconds), self.slowest = self.slowest, (None, 0.0)
+        self.last_cycle = {"finishedAt": self.clock(), "seconds": round(seconds, 2), "slowest": slowest, "error": error}
+        return started
 
     def _run(self):
+        """Each node is read when it is due, one interval after its last read began; a slow node delays only
+        itself. Points are stored soon after their reads finish, and once more every interval."""
+        first = True
+        while not self.stop_event.is_set():
+            started = self._cycle(first)
+            first = False
+            self.first_poll.set()
+            while not self.stop_event.is_set():
+                self.wake.clear()
+                left = started + self.poll_seconds - time.monotonic()
+                if left <= 0:
+                    break
+                self.wake.wait(max(0.05, min(left, self._dispatch(), self._store_ready())))
+
+    def _run_after_cycle(self):
+        self.first_poll.wait()
         while not self.stop_event.is_set():
             started = time.monotonic()
-            error = None
             try:
-                if self.before_cycle:
-                    self.before_cycle()
-                self.collect_once()
-                if self.after_cycle:
-                    self.after_cycle()
-            except Exception as failure:
-                error = type(failure).__name__  # A transient storage issue must not kill the HTTP service.
-            self.last_cycle = {"finishedAt": self.clock(), "seconds": round(time.monotonic() - started, 2), "error": error}
+                self.after_cycle()
+            except Exception as failure:  # e.g. storage; the next interval tries again
+                print(f"labmon: health checks failed: {type(failure).__name__}", file=sys.stderr, flush=True)
             self.stop_event.wait(max(1, self.poll_seconds - (time.monotonic() - started)))
 
     def start(self):
         if self.thread is None:
             self.thread = threading.Thread(target=self._run, daemon=True, name="cluster-collector")
             self.thread.start()
+            if self.after_cycle:
+                self.side_thread = threading.Thread(target=self._run_after_cycle, daemon=True, name="health-checks")
+                self.side_thread.start()
 
     def stop(self):
         self.stop_event.set()
+        self.wake.set()
+        self.first_poll.set()
+        deadline = time.monotonic() + STOP_WAIT_SECONDS
         if self.thread is not None:
             self.thread.join(timeout=5)
+        if self.side_thread is not None:
+            # A round of checks that is still running records its results and counts when it ends: wait for it, so
+            # those are in memory before they are written below.
+            self.side_thread.join(timeout=max(0.1, deadline - time.monotonic()))
+            if self.side_thread.is_alive():
+                print("labmon: health checks were still running at shutdown; their results are not saved",
+                      file=sys.stderr, flush=True)
+        if self.pool is not None:
+            self.pool.shutdown(wait=False, cancel_futures=True)
+        if self.thread is not None:  # write what is kept in memory, so a restart loses nothing
+            for step in (self.store_pending, self.after_stop):
+                try:
+                    if step:
+                        step()
+                except Exception as failure:
+                    print(f"labmon: saving at shutdown failed: {type(failure).__name__}", file=sys.stderr, flush=True)
 
     def snapshot(self):
         now = self.clock()
         with self.lock:
             nodes = copy.deepcopy(list(self.samples.values()))
+        waits = {config["id"]: config.get("offline_alert", True) for config in self.node_config}
         for node in nodes:
+            if waits.get(node["id"], True) is not True:
+                node["offlineAlert"] = waits[node["id"]]  # the registry's offline_alert: this node may sleep
             last_success = parse_time(node["lastSuccess"])
             node["sampleAgeSeconds"] = round(max(0, now - last_success), 1) if last_success is not None else None
             if last_success is not None and now - last_success > STALE_SECONDS:
@@ -1178,6 +1493,7 @@ class TrackerApp:
         self.tailnet_domain, self.extra_check_hosts = tailnet_domain, tuple(extra_check_hosts)
         self.checks = CheckRunner(self._check_hosts(), **({"prober": prober} if prober else {}), clock=clock)
         self.collector.after_cycle = self.run_checks
+        self.collector.after_stop = self.flush
         self.settings = None  # a SettingsService when the hub runs from a config file
 
     def apply_settings(self, config):
@@ -1186,7 +1502,8 @@ class TrackerApp:
         self.store.history_days = config.history_days
         self.extra_check_hosts = tuple(config.check_hosts)
         self.checks.allowed_hosts = self._check_hosts()
-        alerts = AlertConfig(config.alerts.enabled, dict(config.alerts.rules), config.alerts.repeat_hours, self.alert_config.targets)
+        alerts = dataclasses.replace(self.alert_config, enabled=config.alerts.enabled, rules=dict(config.alerts.rules),
+                                     repeat_hours=config.alerts.repeat_hours)
         self.alert_config = self.alerts.config = alerts
         self.lifecycle_rules = config.lifecycle_rules
 
@@ -1206,12 +1523,13 @@ class TrackerApp:
         return check_hosts(self.node_config, self.tailnet_domain, self.extra_check_hosts)
 
     def run_checks(self):
-        """Probe the live layout's check targets, then run the other after-poll steps (called after each poll)."""
+        """Probe the live layout's check targets, then run the other after-poll steps (every poll interval, on its own thread)."""
         # The layout's checks, then the health URL of every service in the catalog.
-        checks = spec_checks(self.dashboard.current()["spec"])
+        spec = self.dashboard.current()["spec"]
+        checks = spec_checks(spec)
         for url, expect in self.catalog.health_checks().items():
             checks.setdefault(url, expect)
-        results = self.checks.run(checks)
+        results = self.checks.run(checks, spec_tls(spec))
         now = self.clock()
         self.store.record_checks(results, now)
         self.uptime = self.store.check_uptime(now)
@@ -1224,6 +1542,15 @@ class TrackerApp:
 
     def record_lifecycle(self):
         return self.lifecycle.record(self.collector.snapshot(), self.clock())
+
+    def flush(self):
+        """Write the uptime counts and times kept in memory (when the hub stops). Each is written even when the
+        other fails (the database busy, say)."""
+        for name, step in (("check counts", self.store.flush_counts), ("service times", self.lifecycle.flush)):
+            try:
+                step()
+            except Exception as failure:
+                print(f"labmon: saving {name} at shutdown failed: {type(failure).__name__}", file=sys.stderr, flush=True)
 
     def nodes_view(self):
         """The snapshot with each service's and container's first-seen, state-since and last-running times."""
@@ -1277,6 +1604,16 @@ class TrackerApp:
     def alerts_view(self):
         return {"enabled": self.alert_config.enabled, "targets": describe_targets(self.alert_config), **self.alerts.store.listing()}
 
+    def add_mute(self, body, author=None):
+        """POST /api/alerts/mutes: keep a node's (or a key pattern's) alert messages back for some hours."""
+        if not isinstance(body, dict) or set(body) - {"node", "match", "hours", "note"}:
+            raise APIError(400, "invalid_field", "Send node and/or match, hours and an optional note")
+        try:
+            return self.alerts.store.add_mute(body.get("node"), body.get("match"), body.get("hours"), body.get("note"),
+                                              author=author, known_nodes=self.store.node_ids)
+        except AlertConfigError as error:
+            raise APIError(400, "invalid_field", str(error))
+
     def checks_view(self):
         return {url: {**result, "uptime": self.uptime.get(url, {})} for url, result in self.checks.results().items()}
 
@@ -1311,6 +1648,8 @@ class TrackerApp:
     def overview(self):
         nodes = self.nodes_view()
         projects = self.store.projects()
+        alerts = self.alerts.store.listing(limit=10)
+        mark_asleep(nodes, alerts["firing"])
         return {
             "generatedAt": iso(self.clock()), "nodes": nodes,
             "links": [{"source": self.collector_source, "target": node["id"], "kind": "collector", "status": node["status"], "latencyMs": node["latencyMs"], "checkedAt": node["checkedAt"]} for node in nodes],
@@ -1322,7 +1661,7 @@ class TrackerApp:
             "checks": self.checks_view(),
             "catalog": self.catalog_view(full=False),
             "hub": self.settings.summary() if self.settings else None,
-            "alerts": self.alerts.store.listing(limit=10),
+            "alerts": alerts,
             "tailnet": self.tailnet.view(refresh=False) if self.tailnet else None,
             "agents": self.agents.summary(),
         }
@@ -1398,6 +1737,14 @@ class TrackerApp:
                 return 201, self.propose_layout(body, author=author)
             if path == "/api/settings/test-notification":
                 return 200, self.settings_call("test_notification")
+            if path == "/api/alerts/mutes":
+                return 201, {"mute": self.add_mute(body, author=author)}
+        if method == "DELETE":
+            found = re.fullmatch(r"/api/alerts/mutes/([a-f0-9]{1,32})", path)
+            if found:
+                if not self.alerts.store.remove_mute(found[1], author=author):
+                    raise APIError(404, "not_found", "No such mute; it may have ended already")
+                return 200, {"ok": True}
         if method == "PATCH" and path == "/api/settings":
             return 200, self.settings_call("update", body, author=author)
         if method == "GET":

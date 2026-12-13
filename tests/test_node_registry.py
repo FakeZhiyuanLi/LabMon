@@ -38,12 +38,20 @@ class ValidateTests(unittest.TestCase):
             "bad runtime": registry(node("alpha", 1, runtime="vmware")),
             "bad ssh target": registry(node("alpha", 1, ssh_target="a b")),
             "no role": registry(node("alpha", 1, role="")),
+            "tags not a list": registry(node("alpha", 1, tags="rack")),
+            "upper-case tag": registry(node("alpha", 1, tags=["Rack"])),
+            "tag with a space": registry(node("alpha", 1, tags=["rack a"])),
+            "duplicate tag": registry(node("alpha", 1, tags=["gpu", "gpu"])),
+            "too many tags": registry(node("alpha", 1, tags=[f"t{i}" for i in range(17)])),
             "nodes not a list": {"schema": 1, "nodes": {}},
             "wrong schema": {"schema": 2, "nodes": []},
         }
         for name, document in cases.items():
             with self.subTest(name), self.assertRaises(RegistryError):
                 validate_registry(document)
+
+    def test_tags_are_optional_lowercase_labels(self):
+        validate_registry(registry(node("alpha", 1, tags=["rack-a", "gpu", "site.home", "tier_2"]), node("beta", 2, tags=[]), node("gamma", 3)))
 
     def test_unmanaged_record_may_omit_identity(self):
         validate_registry(registry(node("pending", 1, managed=False, tailscale_ipv4=None, tailscale_public_key=None)))

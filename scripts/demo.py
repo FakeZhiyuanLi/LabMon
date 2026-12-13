@@ -84,13 +84,14 @@ PENDING_CARD = {"id": "site-deploy", "name": "Website deploy", "summary": "Build
 
 
 SSH_NODES = {"vps"}  # reached over SSH instead of Tailscale, to show both kinds
+TAGS = {"nas": ["rack", "storage"], "media": ["rack"], "pi": ["home"], "gpu": ["rack", "gpu"], "vps": ["cloud"]}
 DEMO_HOST_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDemoHostKeyForMadeUpNodesOnlyNotARealKey000"
 
 
 def registry():
     nodes = []
     for n, role, octet, *_ in NODES:
-        entry = {"id": n, "hostname": n, "role": role, "managed": True, "monitoring": {"enabled": True}}
+        entry = {"id": n, "hostname": n, "role": role, "tags": TAGS.get(n, []), "managed": True, "monitoring": {"enabled": True}}
         if n in SSH_NODES:
             entry.update(transport="ssh", ssh_target=f"deploy@{n}.example.com", ssh_host_key=DEMO_HOST_KEY)
         else:
@@ -157,6 +158,15 @@ def reading(node, now):
                   "login|deploy|192.0.2.50|Wed Dec  2 22:41 - 23:05  (00:24)", "login|admin|192.0.2.51|Tue Dec  1 08:02 - 08:30  (00:28)"]
     if ident == "vps":
         facts.append("failed|37")
+    if hot:  # the GPU box's card, as nvidia-smi reports it
+        busy = demo_gpu_percent(now)
+        facts.append(f"gpu|nvidia0|NVIDIA GeForce RTX 4090|{busy}|{int(18.2 * 2**30)}|{24 * 2**30}|{round(55 + busy / 4, 1)}|{round(60 + busy * 3.4)}")
+    amps = [{"name": "Services", "result": f"checked_at|{iso(now)}\n{lines}"}, {"name": "Facts", "result": "\n".join(facts) + "\n"},
+            {"name": "Processes", "result": demo_processes(ident, cpu_now, now)}]
+    if ident == "nas":  # pool, RAID and drive health from read_storage.py
+        drives = [f"drive|sd{letter}|WDC WD120EFBX|passed|{34 + index}" for index, letter in enumerate("abcd")]
+        amps.append({"name": "Storage", "result": "\n".join([f"checked_at|{iso(now)}", "pool|zfs|tank|ok|ONLINE",
+                                                             "pool|md|md0|ok|raid1 [2/2] [UU]", *drives]) + "\n"})
     return {
         "cpu": {"total": round(cpu_now, 1), "cpucore": 8, "time_since_update": 5},
         "mem": {"used": total_mem * mem_now / 100, "total": total_mem, "percent": round(mem_now, 1)},
@@ -165,9 +175,12 @@ def reading(node, now):
         "fs": [{"mnt_point": "/", "used": total_disk * disk / 100, "size": total_disk, "percent": disk}] + EXTRA_DISKS.get(ident, []),
         "network": [{"interface_name": "eth0", "bytes_recv_rate_per_sec": rx, "bytes_sent_rate_per_sec": rx / 4, "time_since_update": 5}],
         "sensors": [{"label": "CPU", "unit": "C", "value": round(temperature, 1)}],
-        "amps": [{"name": "Services", "result": f"checked_at|{iso(now)}\n{lines}"}, {"name": "Facts", "result": "\n".join(facts) + "\n"},
-                 {"name": "Processes", "result": demo_processes(ident, cpu_now, now)}],
+        "amps": amps,
     }
+
+
+def demo_gpu_percent(now):
+    return round(max(0, min(100, 70 + wave(3, now, 300, 25))))
 
 
 def fetcher(url):
@@ -321,6 +334,8 @@ def seed(app, now):
                          "temperatureC": r["sensors"][0]["value"], "throttleEvents": 15 if ident == "gpu" and step % 600 < 300 else 0,
                          "networkRxBytesPerSec": r["network"][0]["bytes_recv_rate_per_sec"],
                          "networkTxBytesPerSec": r["network"][0]["bytes_sent_rate_per_sec"], "at": iso(at)}
+                if ident == "gpu":
+                    point.update(gpuPercent=demo_gpu_percent(at), gpuTemperatureC=round(55 + demo_gpu_percent(at) / 4, 1), gpuMemoryPercent=75.8)
                 db.execute("INSERT OR REPLACE INTO history VALUES (?,?,?)", (ident, at, json.dumps(point)))
             for hours in range(30 * 24, 0, -1):
                 at = math.floor((now - hours * HOUR) / HOUR) * HOUR

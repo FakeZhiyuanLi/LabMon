@@ -5,7 +5,7 @@ import { ago, esc, pct, rate, temp, num, isNum } from "./format.js";
 import { icon } from "./icons.js";
 import { searchEntities, resultsHTML } from "./jump.js";
 import { attentionItems } from "./health.js";
-import { $, $$, sparkReadout } from "./ui.js";
+import { $, $$, sparkReadout, sparkIndexAt } from "./ui.js";
 import { BUILTIN_PAGES, resolveRoute, pageOf, pageTitle, navHTML, renderPage, historyNeeds, previewBanner, landingId } from "./dashboard.js";
 import { renderNodes, selectedNodeId } from "./nodes.js";
 import { renderProjectList, renderProjectDetail, renderProjectPanel, defaultProjectFilters } from "./projects.js";
@@ -24,6 +24,7 @@ import { renderBreakdown, TREND_KEY, PROCESS_SORT, TOTAL_KINDS } from "./breakdo
 import { defaultProcessView, nextProcessSort } from "./processes.js";
 import { renderMetric, METRIC_KINDS, METRIC_PROCESSES } from "./metric.js";
 import { createEditor } from "./editor.js";
+import { nodeFilters } from "./nodefilter.js";
 
 loadPrefs();
 applyPrefs();
@@ -212,17 +213,22 @@ function renderViewer(viewer) {
   const readOnly = Boolean(viewer?.identified) && viewer.role !== "write";
   state.canPropose = !viewer?.identified || viewer.role === "write" || viewer.role === "propose";
   document.body.classList.toggle("is-readonly", readOnly);
+  // An open hub takes settings and alert mutes only from the hub machine: no mute buttons elsewhere.
+  document.body.classList.toggle("is-hub-only", Boolean(viewer && !viewer.identified && viewer.settingsNote));
   el.classList.toggle("is-open", Boolean(viewer) && !viewer.identified);
   let html = "";
   if (viewer && !viewer.identified) {
     // No access policy: say so, since anyone who can reach the hub can change projects and tasks.
     const scope = viewer.scope === "network" ? "your network" : "your tailnet";
     html = `<span class="viewer-text"><b>Open to ${scope}</b><small>no access policy</small></span>`;
-    el.title = "This hub has no access policy, so any device that can reach it can edit projects and tasks (settings only on the hub itself). Add \"access\" to the hub config.";
+    el.title = "This hub has no access policy, so any device that can reach it can edit projects and tasks (settings only from the hub machine). Add \"access\" to the hub config.";
   } else if (viewer?.identified) {
-    const name = viewer.name || viewer.login || "Unknown";
+    const tags = viewer.tags || [];
+    const name = (tags.length && viewer.node) || viewer.name || viewer.login || "Unknown";
     html = `<span class="avatar" aria-hidden="true">${esc(initials(name))}</span><span class="viewer-text"><b>${esc(name)}</b><small>${esc(viewer.role || "no access")}</small></span>`;
-    el.title = `Signed in through Tailscale as ${viewer.login || "an unknown device"}${viewer.node ? " on " + viewer.node : ""}`;
+    el.title = tags.length
+      ? `Tagged device ${viewer.node || ""} (${tags.join(", ")}): its role comes from its tags`
+      : `Signed in through Tailscale as ${viewer.login || "an unknown device"}${viewer.node ? " on " + viewer.node : ""}`;
   }
   el.hidden = !html;
   if (el.dataset.html !== html) {
@@ -233,7 +239,7 @@ function renderViewer(viewer) {
 
 function renderAlertsChip(data) {
   const chip = $("#alerts-chip");
-  const firing = data?.alerts?.firing?.length || 0;
+  const firing = (data?.alerts?.firing || []).filter((x) => !x.muted).length; // muted alerts send nothing, so they do not count
   chip.classList.toggle("is-firing", firing > 0);
   chip.href = "#" + landingId(state.dashboard?.spec);
   chip.title = firing ? `${firing} alert${firing === 1 ? "" : "s"} firing now` : "No alerts firing";
@@ -481,6 +487,27 @@ async function proposeLayout() {
     saveEditor(ed);
     render();
   }
+}
+
+// Mutes: keep a node's alert messages back for some hours, or end that early.
+async function muteNode(node, hours) {
+  try {
+    await api.addMute({ node, hours });
+    toast(`Alerts on ${node} muted for ${hours < 24 ? `${hours} h` : `${hours / 24} day${hours === 24 ? "" : "s"}`}`);
+  } catch (error) {
+    toast(error.message, true);
+  }
+  refresh();
+}
+
+async function unmute(id) {
+  try {
+    await api.removeMute(id);
+    toast("Unmuted");
+  } catch (error) {
+    toast(error.message, true);
+  }
+  refresh();
 }
 
 async function setProjectStatus(project, status) {
@@ -930,6 +957,8 @@ document.addEventListener("click", (event) => {
     if (name === "new-task") editor.open("task", null, { projectId: project || currentProject() || undefined, status });
     if (name === "edit-task") editor.open("task", find("tasks", id));
     if (name === "new-note") editor.open("note", null, { projectId: project || currentProject() || undefined });
+    if (name === "mute-node") muteNode(id, Number(action.dataset.hours));
+    if (name === "unmute") unmute(id);
     if (name === "clear-project-filters") {
       state.filters.projects = defaultProjectFilters();
       render();
@@ -946,6 +975,12 @@ document.addEventListener("click", (event) => {
   const row = event.target.closest("tr[data-href], td[data-href]"); // a metric cell links to its chart, the rest of the row to the node
   if (row && !event.target.closest("a, button")) {
     location.hash = row.dataset.href;
+    return;
+  }
+  const nodeStatus = event.target.closest("[data-node-filter=status]");
+  if (nodeStatus) {
+    nodeFilters(nodeStatus.dataset.nodeScope).status = nodeStatus.dataset.nodeValue;
+    render();
     return;
   }
   const serviceFilter = event.target.closest("[data-filter-service]");
@@ -971,11 +1006,19 @@ const FILTER_INPUTS = {
   "activity-notes": ["activity", "notesOnly"],
   "service-search": ["services", "q"],
   "service-node": ["services", "node"],
+  "service-group": ["services", "group"],
   "catalog-search": ["catalog", "q"],
   "catalog-kind": ["catalog", "kind"],
 };
 
 function onFilter(event) {
+  const { nodeScope, nodeFilter } = event.target.dataset;
+  if (nodeScope && nodeFilter) {
+    // The node filters of the Nodes page or one node-grid widget (nodefilter.js).
+    nodeFilters(nodeScope)[nodeFilter] = event.target.value;
+    render();
+    return;
+  }
   const target = FILTER_INPUTS[event.target.id];
   if (!target) return;
   const [group, key] = target;
@@ -1359,13 +1402,16 @@ document.addEventListener("pointermove", (event) => {
   const count = wrap.dataset.values.split(",").length;
   const box = wrap.getBoundingClientRect();
   const fraction = Math.min(1, Math.max(0, (event.clientX - box.left) / box.width));
-  const i = Math.round(fraction * (count - 1));
+  // Points sit by their time (ui.js sparkLayout), so the nearest one is found by position.
+  const xs = (wrap.dataset.x || "").split(",").map(Number);
+  const placed = xs.length === count && xs.every(Number.isFinite);
+  const i = placed ? sparkIndexAt(xs, fraction) : Math.round(fraction * (count - 1));
   const html = sparkReadout(wrap.dataset, i);
   if (!html) return;
   const cursor = wrap.querySelector(".spark-cursor");
   const dot = wrap.querySelector(".spark-dot");
   const tip = wrap.querySelector(".spark-tip");
-  const x = (i / (count - 1)) * box.width;
+  const x = (placed ? xs[i] : i / (count - 1)) * box.width;
   const value = Number(wrap.dataset.values.split(",")[i]);
   const top = Number(wrap.dataset.top) || 1;
   const height = Number(wrap.dataset.height) || 44;

@@ -179,7 +179,9 @@ TOOLS = [
            "home": {"type": "string", "maxLength": 1000}, "repo_root": {"type": "string", "maxLength": 1000},
            "detail": {"type": "string", "maxLength": 1000, "description": "One line: the question, the permission asked for, or the last message"},
            "stats": {"type": "object", "description": "Numbers about the session: model, effort, branch, changedFiles, contextTokens, "
-                     "contextWindow, tokensUsed, tools, lastTool"}},
+                     "contextWindow, tokensUsed, tools, lastTool"},
+           "at": {"type": "number", "description": "When the event happened, in seconds since 1970 on the reporting machine"},
+           "seq": {"type": "integer", "minimum": 0, "description": "The report's number in this session; older reports are ignored"}},
           ["event", "tool", "host", "session"], WRITE),
     _tool("note_add", "Add a note", "Add a note to a project's activity feed. Use kind handoff at the end of a work "
           "session: what changed, where it stands, the next step and open questions, for the next agent to read first.", ops.note_add,

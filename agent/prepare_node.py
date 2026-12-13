@@ -240,7 +240,7 @@ def host_problems():
         problems.append("There is no systemd user session here (Alpine, Void, Gentoo with OpenRC, many containers), and "
                         f"the collector runs as a systemd user service. Add this machine from the hub over SSH instead: {SSH_PATH}")
     python, version = collector_python()
-    if not (AGENT_DIR / "venv/bin/pip").exists() and run([python, "-c", "import ensurepip, venv"]).returncode != 0:
+    if working_venv(AGENT_DIR / "venv") is None and run([python, "-c", "import ensurepip, venv"]).returncode != 0:
         problems.append(f"Python {version[0]}.{version[1]} cannot create virtual environments. Install its venv package "
                         f"(Debian and Ubuntu: sudo apt install python3-venv) and run this again.")
     if run([python, "-c", "import curses"]).returncode != 0:
@@ -396,20 +396,34 @@ def remove_key(enrollment, login_key=False):
 
 
 def default_services(reader=None):
-    """A first service list: the collector itself plus what is running here now (see read_services --suggest).
+    """A first service list: the collector itself plus what is running here now (see read_services --suggest),
+    and an environments block for the container and VM runtimes found here (read_environments --suggest).
 
     Review it on the node afterwards; nothing is listed that the reader did not find running.
     """
     services = [] if is_macos() else [{"type": "systemd", "unit": SYSTEMD_UNIT, "scope": "user", "label": "LabMon agent"}]
+    document = {"services": services}
     if reader is not None:
         found = run([sys.executable, str(reader), "--suggest"])
+        if found.returncode == 0 and found.stderr.strip():  # notes about what it found, e.g. old exited containers
+            print(found.stderr.strip(), file=sys.stderr)
         try:
             suggested = json.loads(found.stdout).get("services", []) if found.returncode == 0 else []
         except ValueError:
             suggested = []
         known = {(s["type"], s.get("unit") or s.get("container") or s.get("app")) for s in services}
         services += [s for s in suggested if (s["type"], s.get("unit") or s.get("container") or s.get("app")) not in known]
-    return {"services": services}
+        # The same runtime detection as ssh-add. The current collector unit is not sandboxed (see
+        # systemd_unit), so rootless Podman can run and is kept; --sandboxed is only for older units.
+        environments = Path(reader).parent / "read_environments.py"
+        found = run([sys.executable, str(environments), "--suggest"]) if environments.exists() else None
+        try:
+            block = json.loads(found.stdout).get("environments") if found and found.returncode == 0 else None
+        except (ValueError, AttributeError):
+            block = None
+        if isinstance(block, dict) and block.get("sources"):
+            document["environments"] = block
+    return document
 
 
 def install_service_reader(bundle=BUNDLE):
@@ -421,6 +435,9 @@ def install_service_reader(bundle=BUNDLE):
     processes = bundle / "payload/read_processes.py"
     if processes.exists():
         write_private(AGENT_DIR / "read_processes.py", processes.read_text(), mode=0o700)
+    storage = bundle / "payload/read_storage.py"
+    if storage.exists():
+        write_private(AGENT_DIR / "read_storage.py", storage.read_text(), mode=0o700)
     sensors = bundle / "payload/macos_sensors.py"
     if sensors.exists():  # bundles made before macOS temperatures existed do not have it
         write_private(AGENT_DIR / "macos_sensors.py", sensors.read_text(), mode=0o600)
@@ -481,7 +498,12 @@ def glances_conf(locked=False, hosts=()):
         "enable=true\n"
         f"refresh={SERVICES_REFRESH_SECONDS}\n"
         "one_line=false\n"
-        f"command={sys.executable} {AGENT_DIR / 'read_processes.py'}\n"
+        f"command={sys.executable} {AGENT_DIR / 'read_processes.py'}\n\n"
+        "[amp_storage]\n"
+        "enable=true\n"
+        f"refresh={SERVICES_REFRESH_SECONDS}\n"
+        "one_line=false\n"
+        f"command={sys.executable} {AGENT_DIR / 'read_storage.py'} --config {SERVICES_CONFIG}\n"
     )
 
 
@@ -519,7 +541,20 @@ def launchd_plist(argv):
 """
 
 
+def venv_check(venv_python):
+    """ExecStartPre: a venv whose Python a system upgrade removed or replaced fails here with the fix in the log, instead
+    of leaving only Python's own error. No quotes, $ or % in the message: systemd would read them."""
+    return (f"/bin/sh -c '{venv_python} -c \"import glances\" || (echo \"LabMon: the Glances venv no longer runs, most "
+            "likely because a system upgrade changed python3. Build an update bundle on the hub (node_enroll.py "
+            "update-bundle) and run prepare_node.py update here: it rebuilds the venv.\" >&2; exit 1)'")
+
+
 def systemd_unit(argv):
+    # No PrivateTmp, ProtectSystem or ProtectHome: in a user unit they need a user namespace, in which every other
+    # user's processes show as nobody and rootless Podman cannot run. The cost: Glances, which listens on the
+    # tailnet, can now write wherever this user can, including ~/.ssh/authorized_keys, ~/.config/systemd/user and
+    # shell start-up files, so a Glances compromise could persist as this user. The collector password, the
+    # tailnet-only bind and the pinned Glances limit that exposure; NoNewPrivileges and the resource limits stay.
     return f"""[Unit]
 Description=LabMon agent: Glances vitals API (Tailscale address only)
 After=network-online.target
@@ -527,6 +562,7 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=simple
+ExecStartPre={venv_check(AGENT_DIR / "venv/bin/python")}
 ExecStart={' '.join(argv)}
 WorkingDirectory={AGENT_DIR}
 Environment=PYTHONUNBUFFERED=1
@@ -536,9 +572,6 @@ CPUQuota=20%
 MemoryMax=256M
 TasksMax=64
 NoNewPrivileges=true
-PrivateTmp=true
-ProtectSystem=strict
-ProtectHome=read-only
 
 [Install]
 WantedBy=default.target
@@ -550,6 +583,36 @@ def python_version(executable):
     result = run([str(executable), "-c", "import sys; print('%d.%d' % sys.version_info[:2])"])
     found = re.fullmatch(r"(\d+)\.(\d+)", result.stdout.strip()) if result.returncode == 0 else None
     return (int(found[1]), int(found[2])) if found else None
+
+
+def working_venv(venv):
+    """(major, minor) of the venv's Python, or None when there is no venv or it no longer works: a distro upgrade
+    removed its interpreter or swapped in a newer one (lib/pythonX.Y then names the old version), so pip or Glances
+    cannot be imported."""
+    if not (venv / "bin/pip").exists():
+        return None
+    version = python_version(venv / "bin/python")
+    if version is None or not (venv / f"lib/python{version[0]}.{version[1]}").is_dir():
+        return None
+    imports = "import pip, glances" if (venv / "bin/glances").exists() else "import pip"
+    return version if run([str(venv / "bin/python"), "-c", imports]).returncode == 0 else None
+
+
+def versioned_python(executable, version):
+    """The interpreter by its versioned name (python3.12, not python3) for the venv to point at. An upgrade to a new
+    Python then leaves the venv on the old one or removes it (and install rebuilds the venv), instead of running
+    the venv's packages on a Python they were not installed for."""
+    path = Path(executable)
+    if re.fullmatch(r"python\d+\.\d+", path.name):
+        return str(path)
+    sibling = path.with_name(f"python{version[0]}.{version[1]}")
+    try:
+        if sibling.is_file() and os.path.samefile(str(sibling), str(path)):
+            return str(sibling)
+    except OSError:
+        pass
+    real = os.path.realpath(str(path))
+    return real if re.fullmatch(r"python\d+\.\d+", os.path.basename(real)) else str(path)
 
 
 def collector_python(current=None):
@@ -587,8 +650,10 @@ def install_glances(enrollment, ipv4, bundle=BUNDLE, dns_name=""):
     AGENT_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
     venv = AGENT_DIR / "venv"
     python, wanted = collector_python()
-    version = python_version(venv / "bin/python") if (venv / "bin/pip").exists() else None
-    if version is None or version < SAFE_PYTHON <= wanted:  # no venv yet, or one that a newer Python can replace
+    version = working_venv(venv)
+    # No venv yet, one that a Python upgrade broke, or one that a newer Python can replace.
+    if version is None or version < SAFE_PYTHON <= wanted:
+        python = versioned_python(python, wanted)
         made = run([python, "-m", "venv", "--clear", str(venv)], timeout=PIP_TIMEOUT)
         if made.returncode != 0:
             # Debian prints its "apt install python3-venv" hint on stdout, so show both streams.

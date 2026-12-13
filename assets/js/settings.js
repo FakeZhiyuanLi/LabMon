@@ -9,6 +9,9 @@ const LEVEL_TEXT = { ok: "Healthy", warn: "Needs a look", problem: "Problem", un
 
 export const cloneValues = (values) => JSON.parse(JSON.stringify(values));
 
+// A notification target's name: "webhook (discord)" for a webhook in another format.
+export const targetLabel = (t) => (t.format ? `${t.type} (${t.format})` : t.type);
+
 // Lines like "poll_seconds 15 → 30" for the save bar; matches the hub's own wording.
 export function pendingChanges(saved, draft) {
   const flat = (o, prefix = "", out = {}) => {
@@ -97,20 +100,20 @@ function configTab(s, view) {
   const L = s.locked;
   const saveBar =
     `<div class="save-bar${changes.length ? " has-changes" : ""}">` +
-    `<div class="save-summary">${changes.length ? `<strong>${changes.length} unsaved change${changes.length === 1 ? "" : "s"}</strong><small>${esc(changes.join(" · "))}</small>` : `<span class="muted">${s.canEdit ? "No unsaved changes" : "You can view these settings but not change them"}</span>`}</div>` +
+    `<div class="save-summary">${changes.length ? `<strong>${changes.length} unsaved change${changes.length === 1 ? "" : "s"}</strong><small>${esc(changes.join(" · "))}</small>` : `<span class="muted">${s.canEdit ? "No unsaved changes" : esc(s.editNote || "You can view these settings but not change them")}</span>`}</div>` +
     (s.canEdit ? `<button type="button" class="btn ghost" data-settings-action="discard">Discard</button><button type="button" class="btn primary" data-settings-action="save"${view.saving ? " disabled" : ""}>${view.saving ? "Saving…" : "Save changes"}</button>` : "") +
     `</div>`;
   const notify = L.notify.length
-    ? `<ul class="svc-rows">${L.notify.map((t) => `<li class="svc-row">${dot("ok")}<span class="svc-name">${esc(t.type)}<small>${esc(t.to || "")}</small></span></li>`).join("")}</ul>`
+    ? `<ul class="svc-rows">${L.notify.map((t) => `<li class="svc-row">${dot("ok")}<span class="svc-name">${esc(targetLabel(t))}<small>${esc(t.to || "")}</small></span></li>`).join("")}</ul>`
     : `<p class="muted-note">No notification targets. Alerts appear in the activity feed only.</p>`;
   const testResult = view.testResult
-    ? `<ul class="svc-rows">${view.testResult.sent.map((r) => `<li class="svc-row level-${r.ok ? "ok" : "problem"}">${dot(r.ok ? "ok" : "problem")}<span class="svc-name">${esc(r.type)}</span><span class="svc-state">${r.ok ? "Sent" : esc(r.error || "Failed")}</span></li>`).join("")}</ul>`
+    ? `<ul class="svc-rows">${view.testResult.sent.map((r) => `<li class="svc-row level-${r.ok ? "ok" : "problem"}">${dot(r.ok ? "ok" : "problem")}<span class="svc-name">${esc(targetLabel(r))}</span><span class="svc-state">${r.ok ? "Sent" : esc(r.error || "Failed")}</span></li>`).join("")}</ul>`
     : "";
   const access = L.access.enabled
     ? L.access.users.length
       ? L.access.users.map((u) => `<code class="catalog-code">${esc(u.login)}</code> ${esc(u.role)}`).join("<br>")
       : Object.entries(L.access.counts).map(([role, n]) => `${n} ${esc(role)}`).join(" · ")
-    : `<span class="text-warn">Off: anyone on the tailnet can edit</span>`;
+    : `<span class="text-warn">Off: anyone ${L.bind === "tailscale" ? "on the tailnet" : "who can reach the hub"} can edit projects and tasks</span>`;
   const locked = [
     ["Access policy", access],
     ["Dashboard address", `<code class="catalog-code">${esc(L.bind)}:${esc(L.port)}</code> · ${esc(L.hubHostname)}`],
@@ -159,7 +162,8 @@ function setupTab(s) {
     `<div class="split split-even settings-grid">` +
     `<section class="panel"><div class="section-head"><h2>Connect an agent</h2></div>` +
     `<p class="muted-note">Over SSH to the hub (works for every agent that runs a command):</p>${copyRow("setup-mcp-ssh", u.mcp.overSsh, "MCP over SSH")}` +
-    (u.mcp.overHttp ? `<p class="muted-note">Over your tailnet, as your Tailscale login:</p>${copyRow("setup-mcp-http", u.mcp.overHttp, "MCP over HTTP")}` : `<p class="muted-note">MCP over the tailnet is off until the config has an access policy.</p>`) +
+    (u.mcp.overHttp ? `<p class="muted-note">${esc(u.mcp.overHttpNote || "Over your tailnet, as your Tailscale login:")}</p>${copyRow("setup-mcp-http", u.mcp.overHttp, "MCP over HTTP")}` : `<p class="muted-note">MCP over HTTP is off until the config has an access policy.</p>`) +
+    (u.mcp.overHttpToken ? `<p class="muted-note">With an access token, for agents Tailscale cannot identify (make one on the hub with <code>labmon token add NAME --role write</code> and put it in <code>LABMON_TOKEN</code>):</p>${copyRow("setup-mcp-token", u.mcp.overHttpToken, "MCP over HTTP with an access token")}` : "") +
     (u.mcp.publicUrl ? `<p class="muted-note">Chat apps (public endpoint):</p>${copyRow("setup-mcp-public", u.mcp.publicUrl, "Public MCP URL")}` : "") +
     `</section>` +
     `<section class="panel"><div class="section-head"><h2>This hub</h2></div><dl class="facts settings-facts">` +

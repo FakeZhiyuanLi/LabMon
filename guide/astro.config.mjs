@@ -34,6 +34,7 @@ export default defineConfig({
 						{ label: 'Set it up with your agent', slug: 'start/with-an-agent' },
 						{ label: 'Install the hub', slug: 'start/install' },
 						{ label: 'Add nodes', slug: 'start/add-nodes' },
+						{ label: 'NAS appliances', slug: 'start/appliances' },
 						{ label: 'Choose services', slug: 'start/services' },
 						{ label: 'Questions and answers', slug: 'start/faq' },
 					],
@@ -52,11 +53,15 @@ export default defineConfig({
 					items: [
 						{ label: 'Connect your agent', slug: 'agents/providers' },
 						{ label: 'Work with your agent', slug: 'agents/agent-guide' },
+						{ label: 'Install the agent hooks', slug: 'agents/hooks' },
 					],
 				},
 				{
 					label: 'Run it',
-					items: [{ label: 'Keep it running', slug: 'operations/running' }],
+					items: [
+						{ label: 'Keep it running', slug: 'operations/running' },
+						{ label: 'Notification targets', slug: 'operations/notifications' },
+					],
 				},
 				{
 					label: 'Reference',

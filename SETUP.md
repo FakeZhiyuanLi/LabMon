@@ -25,7 +25,8 @@ LabMon has two parts:
    touch each node.
 3. **Secrets stay secret.** Notification targets (an ntfy topic URL, a
    webhook URL, a Telegram token) go only into `~/.config/labmon/config.json`
-   (mode 0600). Never print them, echo them back, put them in a command line
+   (mode 0600), and an SMTP password only into its own file (mode 0600).
+   Never print them, echo them back, put them in a command line
    that is shown, or commit them.
 4. **Do not change Tailscale settings** (ACLs, tags, DNS, device names). If
    one must change, tell the owner what and why, and let them do it.
@@ -105,7 +106,10 @@ each. You need answers to these before installing:
   3.9+, or not Linux or macOS). An older `python3` (3.6 on Rocky and RHEL 8)
   is enough when a `python3.9` to `python3.14` is installed next to it:
   ssh-check then names the one `ssh-add` will use.
-- **Alerts:** ntfy, a webhook, Telegram, or none for now.
+- **Alerts:** ntfy, Discord, Slack, Gotify, Telegram, email, a webhook, or
+  none for now (see [docs/notifications.md](docs/notifications.md)). For
+  email, the owner writes the SMTP password into a file themselves
+  (`password_file`); you never type it.
 - **Other people:** who else may view or change the dashboard. By default
   only the owner's Tailscale login can change things.
 
@@ -263,6 +267,12 @@ the hub's own monitoring key to `authorized_keys` with `restrict` and a
 forced command (that key can only print readings). Show the owner the
 `summary` from the output.
 
+On a NAS appliance (Unraid, TrueNAS, Synology), read
+`guide/src/content/docs/start/appliances.md` first: Unraid and TrueNAS need
+`--agent-dir` with a folder that survives a reboot (`/boot/config/labmon` on
+Unraid). If a node later shows `reader_missing`, run the same `ssh-add` again
+(no `--role` needed): it reinstalls the readers and keeps the registry record.
+
 ### Limit the collectors to the hub (the owner's choice)
 
 Run `labmon setup acl` and show the owner its output: Tailscale grants that
@@ -275,8 +285,11 @@ own password, so this is a second layer, not a requirement.
 
 Each node starts with a suggested list of its services in
 `~/.config/labmon-agent/services.json` on the node (systemd, launchd,
-Homebrew, OpenRC, runit, SysV, Docker and pm2). Show the owner the list and
-remove what they do not care about. Never add or remove services they did not
+Homebrew, OpenRC, runit, SysV, Docker and pm2), and an `environments` block
+for Incus, Podman, Proxmox VE or libvirt when the node has them. Show the
+owner the list and remove what they do not care about. If they want to know
+when a backup stops running, ask which timer or file shows it and add a
+`timer` or `file` entry. Never add or remove services they did not
 mention. `agent/README.md` describes the file. Changes show within one poll.
 
 ## 7. Alerts

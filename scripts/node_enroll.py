@@ -23,11 +23,12 @@ Nodes that are already enrolled:
 
 Nodes without Tailscale (any Linux machine you can SSH to):
 
-  ssh-add <id> --target user@host --role TEXT [--port N] [--name TEXT] [--yes]
+  ssh-add <id> --target user@host --role TEXT [--port N] [--name TEXT] [--agent-dir DIR] [--yes]
   ssh-add <id> --target user@host --role TEXT [--port N] --check
                           read the machine and print what ssh-add would do, changing nothing (for agents: show it
                           to the owner, then run the same command with --yes only after they approve)
-  ssh-remove --target user@host [--port N]   take the hub's key and readers off a node
+  ssh-add <id> --target user@host   for a registered SSH node: reinstall its readers and key (after a reboot lost them)
+  ssh-remove --target user@host [--port N] [--agent-dir DIR]   take the hub's key and readers off a node
 """
 from __future__ import annotations
 
@@ -140,6 +141,7 @@ def payload_files() -> dict:
         "read_facts.py": (AGENT_DIR / "read_facts.py").read_bytes(),
         "macos_sensors.py": (AGENT_DIR / "macos_sensors.py").read_bytes(),
         "read_processes.py": (AGENT_DIR / "read_processes.py").read_bytes(),
+        "read_storage.py": (AGENT_DIR / "read_storage.py").read_bytes(),
         "glances-requirements.txt": GLANCES_REQUIREMENTS.read_bytes(),
     }
 
@@ -454,7 +456,7 @@ def ssh_add_command(args, config):
         result = ssh_add(safe_node_id(args.node), config=config, target=args.target, role=args.role, port=args.port, name=args.name,
                          assume_yes=args.yes, confirm=lambda node, text: confirm(node, text),
                          registry_ops=(read_registry, registry_with_node, write), check_only=args.check,
-                         config_file=args.config)
+                         config_file=args.config, agent_dir=args.agent_dir)
     except SshAddError as error:
         return {"ok": False, "node": args.node, "error": str(error)}
     if result.get("ok") and not result.get("checked"):
@@ -468,7 +470,7 @@ def ssh_remove_command(args, config):
     except ImportError:  # pragma: no cover
         from scripts.node_ssh import SshAddError, ssh_remove
     try:
-        return ssh_remove(args.target, config=config, port=args.port)
+        return ssh_remove(args.target, config=config, port=args.port, agent_dir=args.agent_dir)
     except SshAddError as error:
         return {"ok": False, "error": str(error)}
 
@@ -497,14 +499,18 @@ def parser():
     s.add_argument("node")
     s.add_argument("--target", required=True, help="user@host; the host must already be in your ~/.ssh/known_hosts")
     s.add_argument("--port", type=int, default=22)
-    s.add_argument("--role", required=True, help="What the node does, shown on the dashboard")
+    s.add_argument("--role", help="What the node does, shown on the dashboard (required for a new node)")
     s.add_argument("--name", help="Display name (default: the node id)")
+    s.add_argument("--agent-dir", help="Folder on the node for the readers and services.json, for appliances whose home "
+                                       "folder is lost at reboot (e.g. /boot/config/labmon on Unraid; default: "
+                                       "~/.local/share/labmon-agent and ~/.config/labmon-agent)")
     s.add_argument("--yes", action="store_true", help="Skip the typed confirmation")
     s.add_argument("--check", action="store_true",
                    help="Read the machine and print what would be installed and registered, changing nothing")
     r = sub.add_parser("ssh-remove", help="Remove the hub's key and the readers from an SSH node")
     r.add_argument("--target", required=True)
     r.add_argument("--port", type=int, default=22)
+    r.add_argument("--agent-dir", help="Where the readers are (default: the folder in the hub's key line on the node)")
     return p
 
 

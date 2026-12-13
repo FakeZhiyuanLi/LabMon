@@ -42,10 +42,12 @@ export function meter(value, { warn = 80, danger = 90 } = {}) {
 export const SPARK_FORMATS = {
   cpuPercent: "pct", memoryPercent: "pct", diskPercent: "pct", cpuFreqPercent: "pct",
   networkRxBytesPerSec: "rate", networkTxBytesPerSec: "rate", temperatureC: "temp", throttleEvents: "count", throttledSeconds: "count",
+  gpuPercent: "pct", gpuMemoryPercent: "pct", gpuTemperatureC: "temp",
 };
 export const SPARK_LABELS = {
   cpuPercent: "CPU", memoryPercent: "Memory", diskPercent: "Disk", cpuFreqPercent: "CPU clock", networkRxBytesPerSec: "In",
   networkTxBytesPerSec: "Out", temperatureC: "Temperature", throttleEvents: "Throttle events", throttledSeconds: "Throttled",
+  gpuPercent: "GPU", gpuMemoryPercent: "GPU memory", gpuTemperatureC: "GPU temperature",
 };
 export const SPARK_TEXT = {
   pct: (v) => pct(v, 1), rate: (v) => rate(v), temp: (v) => temp(v, 1), count: (v) => num(v), num: (v) => num(v, 2),
@@ -59,6 +61,7 @@ const SPARK_ALSO = {
   networkRxBytesPerSec: [["networkTxBytesPerSec", "Out", "rate"]],
   networkTxBytesPerSec: [["networkRxBytesPerSec", "In", "rate"]],
   throttleEvents: [["throttledSeconds", "Throttled", "secs"], ["temperatureC", "Temperature", "temp"]],
+  gpuPercent: [["gpuTemperatureC", "Temperature", "temp"], ["gpuMemoryPercent", "Memory", "pct"]],
 };
 // Amounts worked out from a percentage and the node's current size: [label, size key, format, suffix].
 const SPARK_AMOUNT = {
@@ -72,21 +75,86 @@ export const isHourlyRange = (range) => ["7d", "30d", "90d"].includes(range);
 
 const round2 = (v) => (isNum(v) ? Math.round(v * 100) / 100 : null);
 
+// How long each chart range is, so a chart spans the whole range even when the node was away for part of it.
+export const RANGE_SECONDS = { "1h": 3600, "6h": 21600, "24h": 86400, "7d": 604800, "30d": 2592000, "90d": 7776000 };
+// A step longer than this many usual steps between two readings is a gap (the node slept or was down).
+export const GAP_FACTOR = 3;
+
+/** The time a chart spans, in ms: the whole range up to now when range is given, else first to last point. */
+export function sparkSpan(points, range = "", now = Date.now()) {
+  const times = points.map((p) => Date.parse(p.at)).filter(Number.isFinite);
+  if (!times.length) return null;
+  const first = Math.min(...times);
+  const last = Math.max(...times);
+  const span = (RANGE_SECONDS[range] || 0) * 1000;
+  if (!span) return { start: first, end: last };
+  const end = Math.max(now, last);
+  return { start: Math.min(end - span, first), end };
+}
+
 /**
- * A 2px line over a soft gradient. The wrapper carries everything the hover readout shows:
- * values and times, other metrics from the same moment, amounts from the node's size, and
- * whether each point is an hourly average. Options: height, max, node (for amounts), hourly.
+ * Where each reading of key sits on a chart: x from 0 to 1 by its time across the span, and
+ * whether it starts a new piece of line. A piece ends at a missing reading, and where the step
+ * to the next reading is more than GAP_FACTOR times the usual (median) step, so an outage shows
+ * as a break instead of a line joined across it. Points without times are spaced evenly.
  */
-export function sparkline(points, key, { height = 44, max = null, node = null, hourly = false } = {}) {
-  const kept = points.filter((p) => isNum(p[key]));
+export function sparkLayout(points, key, { range = "", now = Date.now() } = {}) {
+  const times = points.map((p) => Date.parse(p.at));
+  const timed = points.length > 0 && times.every(Number.isFinite);
+  const steps = [];
+  for (let i = 1; i < times.length; i += 1) if (times[i] > times[i - 1]) steps.push(times[i] - times[i - 1]);
+  steps.sort((a, b) => a - b);
+  const usual = steps.length ? steps[Math.floor(steps.length / 2)] : 0;
+  const span = timed ? sparkSpan(points, range, now) : null;
+  const length = span ? span.end - span.start || 1 : 0;
+  const kept = [];
+  let broken = true;
+  let previous = null;
+  points.forEach((p, i) => {
+    if (!isNum(p[key])) {
+      broken = true;
+      return;
+    }
+    const gap = timed && previous !== null && usual > 0 && times[i] - previous > GAP_FACTOR * usual;
+    kept.push({ p, x: timed ? (times[i] - span.start) / length : 0, start: broken || gap });
+    broken = false;
+    previous = times[i];
+  });
+  if (!timed) kept.forEach((k, i) => (k.x = kept.length > 1 ? i / (kept.length - 1) : 0));
+  return kept;
+}
+
+/** The index of the reading nearest to a fraction (0 to 1) across a chart, from its x positions. */
+export function sparkIndexAt(xs, fraction) {
+  let best = 0;
+  for (let i = 1; i < xs.length; i += 1) if (Math.abs(xs[i] - fraction) < Math.abs(xs[best] - fraction)) best = i;
+  return best;
+}
+
+/**
+ * A 2px line over a soft gradient, placed by time, with a break wherever readings are missing.
+ * The wrapper carries everything the hover readout shows: values, times and x positions, other
+ * metrics from the same moment, amounts from the node's size, and whether each point is an
+ * hourly average. Options: height, max, node (for amounts), hourly, range (the chart spans the
+ * whole range up to now; without it, the first to the last point) and now.
+ */
+export function sparkline(points, key, { height = 44, max = null, node = null, hourly = false, range = "", now = Date.now() } = {}) {
+  const layout = sparkLayout(points, key, { range, now });
+  const kept = layout.map((k) => k.p);
   const values = kept.map((p) => p[key]);
   if (values.length < 2) return `<div class="spark-empty">Collecting history…</div>`;
   const top = max ?? Math.max(...values, 1);
   const width = 300;
-  const step = width / (values.length - 1);
+  const x = (k) => (k.x * width).toFixed(1);
   const y = (v) => (height - 2 - (Math.min(v, top) / top) * (height - 4)).toFixed(1);
-  const line = values.map((v, i) => `${i ? "L" : "M"}${(i * step).toFixed(1)},${y(v)}`).join("");
-  const area = `${line}L${width},${height}L0,${height}Z`;
+  // One subpath per piece; a lone reading between gaps is a dot (a zero-length line with round caps).
+  const pieces = [];
+  layout.forEach((k, i) => (k.start ? pieces.push([k]) : pieces[pieces.length - 1].push(k)));
+  const line = pieces.map((piece) => piece.map((k, i) => `${i ? "L" : "M"}${x(k)},${y(k.p[key])}`).join("") + (piece.length === 1 ? "h0" : "")).join("");
+  const area = pieces
+    .filter((piece) => piece.length > 1)
+    .map((piece) => piece.map((k, i) => `${i ? "L" : "M"}${x(k)},${y(k.p[key])}`).join("") + `L${x(piece[piece.length - 1])},${height}L${x(piece[0])},${height}Z`)
+    .join("");
   const times = kept.map((p) => Math.round(Date.parse(p.at) / 1000) || 0);
   const also = (SPARK_ALSO[key] || [])
     .map(([other, text, format]) => ({ l: text, f: format, v: kept.map((p) => round2(p[other])) }))
@@ -96,7 +164,8 @@ export function sparkline(points, key, { height = 44, max = null, node = null, h
   if (isNum(size) && size > 0) also.unshift({ l: amount[0], f: amount[2], v: values.map((v) => round2((v / 100) * size)), s: amount[3](size) });
   return (
     `<div class="spark-wrap" data-spark-format="${SPARK_FORMATS[key] || "num"}" data-label="${esc(SPARK_LABELS[key] || "")}"` +
-    ` data-values="${values.map(round2).join(",")}" data-times="${times.join(",")}" data-top="${top}" data-height="${height}"` +
+    ` data-values="${values.map(round2).join(",")}" data-times="${times.join(",")}" data-x="${layout.map((k) => Number(k.x.toFixed(4))).join(",")}"` +
+    ` data-top="${top}" data-height="${height}"` +
     (hourly ? ` data-hourly="1"` : "") + (also.length ? ` data-also="${esc(JSON.stringify(also))}"` : "") + `>` +
     `<svg class="spark" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" aria-hidden="true" style="height:${height}px">` +
     `<path class="spark-area" d="${area}" fill="url(#spark-fill)"/><path class="spark-line" d="${line}"/></svg>` +

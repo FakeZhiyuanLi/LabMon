@@ -14,6 +14,11 @@ heard for a while), seen (finished, and marked seen) and gone (not heard from fo
 Only the state, one short line (the question, the permission asked for, or the first line of the
 agent's last message) and a few numbers reach the hub (model, branch, changed files, context size,
 tokens, tool calls); never the conversation. Standard library only.
+
+A hook sends from a background process and sends again when the hub was unreachable, so reports
+can arrive late or twice. Newer hooks number each report (``seq``, per session) and give the time
+of the event on their own clock (``at``); a report older than the last one applied, by both, is
+ignored. Reports without them (older hooks) are applied as they come.
 """
 from __future__ import annotations
 
@@ -46,6 +51,11 @@ SAFE_HOST = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 # Numbers and short labels a reporter may send; anything else is dropped.
 STAT_TEXT = {"model": 64, "effort": 16, "branch": 120, "lastTool": 64}
 STAT_NUMBERS = {"backgroundTasks": 1000, "tools": 10**7, "changedFiles": 10**6, "contextTokens": 10**8, "contextWindow": 10**8, "tokensUsed": 10**11}
+MAX_SEQ = 2**53
+MAX_AT = 10**11  # seconds since 1970: far beyond any real clock
+# A report's own time counts as at most this far past the hub's clock, so one report from a machine whose clock is
+# far ahead cannot make the session ignore every later report until the row expires.
+AT_AHEAD_SECONDS = 300
 
 
 class AgentError(ValueError):
@@ -76,6 +86,28 @@ def checked_stats(value):
     return out
 
 
+def checked_order(at, seq):
+    """The report's own time and number, or None for each one an older hook did not send."""
+    if at is not None and (isinstance(at, bool) or not isinstance(at, (int, float)) or not 0 < at < MAX_AT):
+        raise AgentError("at must be the event's time, in seconds since 1970")
+    if seq is not None and (isinstance(seq, bool) or not isinstance(seq, int) or not 0 <= seq <= MAX_SEQ):
+        raise AgentError("seq must be a whole number from 0 up")
+    return (float(at) if at is not None else None), seq
+
+
+def _older(at, seq, last_at, last_seq):
+    """True when a report is not newer than the last one applied, by its time and by its number.
+
+    Either one being newer is enough: the number starts again when the hook's cache is cleared, and a
+    machine's clock can step back a little."""
+    compared = newer = False
+    for value, last in ((at, last_at), (seq, last_seq)):
+        if value is not None and last is not None:
+            compared = True
+            newer = newer or value > last
+    return compared and not newer
+
+
 class AgentStore:
     """Agent sessions in the tracker's SQLite file."""
 
@@ -93,7 +125,8 @@ class AgentStore:
                 CREATE INDEX IF NOT EXISTS agent_events_session_idx ON agent_events(session_id, at);
             """)
             have = {row[1] for row in db.execute("PRAGMA table_info(agent_sessions)")}
-            for column, kind in (("stats", "TEXT"), ("turns", "INTEGER NOT NULL DEFAULT 0"), ("turn_started", "REAL"), ("last_turn_seconds", "REAL")):
+            for column, kind in (("stats", "TEXT"), ("turns", "INTEGER NOT NULL DEFAULT 0"), ("turn_started", "REAL"), ("last_turn_seconds", "REAL"),
+                                 ("last_at", "REAL"), ("last_seq", "INTEGER")):
                 if column not in have:
                     db.execute(f"ALTER TABLE agent_sessions ADD COLUMN {column} {kind}")
             # Each state change keeps what it was about: the turn, the line shown, the tool count when it began and the tools seen.
@@ -102,8 +135,11 @@ class AgentStore:
                 if column not in have:
                     db.execute(f"ALTER TABLE agent_events ADD COLUMN {column} {kind}")
 
-    def report(self, event, *, tool, host, session, cwd="", project_id=None, detail="", author=None, stats=None):
-        """Record one hook event. Returns the session as shown."""
+    def report(self, event, *, tool, host, session, cwd="", project_id=None, detail="", author=None, stats=None, at=None, seq=None):
+        """Record one hook event. Returns the session as shown.
+
+        ``at`` and ``seq`` (optional) are the event's time on the reporting machine and its number in the
+        session; a report older than the last one applied is ignored."""
         if event not in EVENTS:
             raise AgentError(f"event must be one of {', '.join(EVENTS)}")
         if tool not in TOOLS:
@@ -113,12 +149,16 @@ class AgentStore:
         if not isinstance(host, str) or not SAFE_HOST.fullmatch(host):
             raise AgentError("host must be the machine's short name")
         stats = checked_stats(stats)
+        at, seq = checked_order(at, seq)
         now = self.clock()
+        if at is not None:
+            at = min(at, now + AT_AHEAD_SECONDS)
         ident = f"{host}:{tool}:{session}"
         state = EVENTS[event]
         detail = _line(detail, 200) if state in ("needs-you", "finished", "background") else ""
         with self.tracker.connection(True) as db:
-            row = db.execute("SELECT state, detail, state_since, stats, turns, turn_started FROM agent_sessions WHERE id=?", (ident,)).fetchone()
+            row = db.execute("SELECT state, detail, state_since, stats, turns, turn_started, last_at, last_seq FROM agent_sessions WHERE id=?",
+                             (ident,)).fetchone()
             if row is None:
                 count = db.execute("SELECT COUNT(*) FROM agent_sessions").fetchone()[0]
                 if count >= MAX_SESSIONS:
@@ -127,13 +167,15 @@ class AgentStore:
                 turns = 1 if event == "prompt" else 0
                 self._event(db, ident, state, now, detail, turns, stats.get("tools"), stats.get("lastTool"))
                 db.execute("INSERT INTO agent_sessions (id, tool, host, session, cwd, project_id, state, detail, state_since, updated_at, "
-                           "started_at, author, seen, stats, turns, turn_started) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?)",
+                           "started_at, author, seen, stats, turns, turn_started, last_at, last_seq) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?,?)",
                            (ident, tool, host, session, _line(cwd, 500) or None, project_id, state, detail or None, now, now, now,
-                            _line(author, 120) or None, json.dumps(stats) if stats else None, turns, now if event == "prompt" else None))
+                            _line(author, 120) or None, json.dumps(stats) if stats else None, turns, now if event == "prompt" else None, at, seq))
+            elif _older(at, seq, row[6], row[7]):
+                pass  # sent late or sent again: a newer report was already applied
             elif row[0] == "ended" and event not in ("session_start", "prompt"):
                 pass  # a late report: the hook sends from a background process, so a turn's end can arrive after the session's
             else:
-                old_state, old_detail, since, old_stats, turns, turn_started = row
+                old_state, old_detail, since, old_stats, turns, turn_started = row[:6]
                 merged = {**(json.loads(old_stats) if old_stats else {}), **stats}
                 changed = state != old_state or (detail or None) != old_detail
                 if event == "tool" and old_state == "working":
@@ -149,10 +191,10 @@ class AgentStore:
                     self._saw_tool(db, ident, stats["lastTool"])
                 db.execute("UPDATE agent_sessions SET state=?, detail=?, state_since=?, updated_at=?, cwd=COALESCE(?, cwd), "
                            "project_id=COALESCE(?, project_id), seen=CASE WHEN ? THEN 0 ELSE seen END, stats=?, turns=?, turn_started=?, "
-                           "last_turn_seconds=COALESCE(?, last_turn_seconds) WHERE id=?",
+                           "last_turn_seconds=COALESCE(?, last_turn_seconds), last_at=COALESCE(?, last_at), last_seq=COALESCE(?, last_seq) WHERE id=?",
                            (state if changed or event != "tool" else old_state, (detail or None) if changed else old_detail,
                             now if changed else since, now, _line(cwd, 500) or None, project_id, changed,
-                            json.dumps(merged) if merged else None, turns, turn_started, last_turn, ident))
+                            json.dumps(merged) if merged else None, turns, turn_started, last_turn, at, seq, ident))
             db.execute("DELETE FROM agent_events WHERE session_id=? AND rowid NOT IN "
                        "(SELECT rowid FROM agent_events WHERE session_id=? ORDER BY at DESC LIMIT ?)", (ident, ident, MAX_EVENTS))
             db.execute("DELETE FROM agent_sessions WHERE updated_at < ?", (now - KEEP_SECONDS,))

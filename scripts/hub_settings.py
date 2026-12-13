@@ -15,6 +15,7 @@ from __future__ import annotations
 import base64
 import datetime as dt
 import hashlib
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -25,12 +26,14 @@ import threading
 import time
 
 try:
+    from access_tokens import TokenError, read_tokens, unsafe_file
     from alerts import BOOLEAN_RULES, DEFAULT_RULES, RULE_LIMITS, describe_targets
-    from labmon_config import MAX_CHECK_HOSTS, ConfigError, parse_config
+    from labmon_config import BIND_TAILSCALE, MAX_CHECK_HOSTS, ConfigError, identifies_callers, parse_config
     from labmon_version import version
 except ImportError:  # pragma: no cover - imported as scripts.hub_settings
+    from scripts.access_tokens import TokenError, read_tokens, unsafe_file
     from scripts.alerts import BOOLEAN_RULES, DEFAULT_RULES, RULE_LIMITS, describe_targets
-    from scripts.labmon_config import MAX_CHECK_HOSTS, ConfigError, parse_config
+    from scripts.labmon_config import BIND_TAILSCALE, MAX_CHECK_HOSTS, ConfigError, identifies_callers, parse_config
     from scripts.labmon_version import version
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -52,12 +55,15 @@ RULE_TEXT = {
     "undervoltage": ("A Raspberry Pi reports under-voltage", None),
     "agent_waiting_minutes": ("A coding agent has waited for you for", "minutes"),
     "agent_finished": ("A coding agent finishes its turn", None),
+    "gpu_temperature_c": ("A GPU is this hot (for 5 minutes)", "°C"),
+    "pool_degraded": ("A ZFS pool or RAID array is degraded", None),
+    "smart_failed": ("A drive fails its SMART health check", None),
 }
 # The fields a restart would be needed to apply (they are never written from the browser).
 # Where a rule that is off by default starts when it is turned on in the browser.
 SUGGESTED = {"memory_percent": 90, "failed_logins": 10}
 LOCKED_FIELDS = ("tailnet_domain", "hub_node", "bind", "port", "state_dir", "node_user", "registry", "collector_port",
-                 "access", "public_mcp", "ssh_key", "collector_passwords")
+                 "access", "public_mcp", "ssh_key", "collector_passwords", "public_origins")
 
 
 class SettingsError(Exception):
@@ -219,13 +225,16 @@ class SettingsService:
 
     # ---- reading ----------------------------------------------------------------
 
-    def view(self, role="write"):
+    def view(self, role="write", edit_note=None):
+        """``edit_note`` says why this caller cannot change settings even with the write role (serve.py passes it on a
+        hub without an access policy, for callers that are not on the hub machine)."""
         raw, document, config = self._read()
         revision = revision_of(raw)
         restart = [field for field in LOCKED_FIELDS if getattr(config, field) != getattr(self.running, field)]
         if config.alerts.targets != self.running.alerts.targets:
             restart.append("alerts.notify")
-        return {"revision": revision, "values": editable_values(config), "schema": schema(), "canEdit": role == "write",
+        return {"revision": revision, "values": editable_values(config), "schema": schema(),
+                "canEdit": role == "write" and not edit_note, "editNote": edit_note,
                 "restartNeeded": restart, "locked": self._locked(config, role), "health": self.health(config),
                 "setup": self._setup(config), "configPath": str(self.path), "backups": [p.name for p in self._backups()][-5:]}
 
@@ -239,6 +248,7 @@ class SettingsService:
             "access": {"enabled": config.access.enabled, "users": users if role == "write" else [], "counts": counts},
             "notify": describe_targets(config.alerts),
             "bind": config.bind, "port": config.port, "hubHostname": config.hub_hostname, "tailnetDomain": config.tailnet_domain,
+            "publicOrigins": list(config.public_origins), "tailscaleServe": config.access.tailscale_serve,
             "publicMcp": {"enabled": bool(config.public_mcp), "url": f"{config.public_mcp.base_url}/mcp" if config.public_mcp else None},
             "sshKey": {"path": str(config.ssh_key), "exists": Path(config.ssh_key).exists(), "fingerprint": ssh_fingerprint(key_pub)},
             "registry": str(config.registry), "stateDir": str(config.state_dir), "collectorPort": config.collector_port,
@@ -246,14 +256,24 @@ class SettingsService:
         }
 
     def _setup(self, config):
-        base = f"http://{config.hub_hostname}:{config.port}"
+        base = config.public_origins[0] if config.public_origins else f"http://{config.hub_hostname}:{config.port}"
+        over_http = f"claude mcp add --scope user --transport http labmon {base}/mcp"
+        if identifies_callers(config.bind, config.access.tailscale_serve):
+            http_note = "Over your tailnet, as your Tailscale login:"
+        elif ipaddress.ip_address(config.bind).is_loopback:
+            http_note = (f"Over HTTP through an SSH tunnel to the hub (ssh -N -L {config.port}:127.0.0.1:{config.port} "
+                         f"{config.hub_ssh_target}); the \"local\" entry of the access policy gives its role:")
+        else:
+            http_note = "Over HTTP, with an access token (this hub is not on Tailscale, so it cannot tell who else is calling):"
         nodes = [{"id": n["id"], "name": n["name"], "transport": n.get("transport", "tailscale"),
                   "address": n.get("ssh_target") if n.get("transport") == "ssh" else (n.get("collector_url") or n["url"])}
                  for n in self.app.node_config]
         return {
             "dashboard": base + "/", "hub": config.hub_hostname,
-            "mcp": {"overSsh": f"claude mcp add --scope user labmon -- ssh {config.hub_hostname} labmon mcp",
-                    "overHttp": f"claude mcp add --scope user --transport http labmon {base}/mcp" if config.access.enabled else None,
+            "mcp": {"overSsh": f"claude mcp add --scope user labmon -- ssh {config.hub_ssh_target} labmon mcp",
+                    "overHttp": over_http if config.access.enabled else None, "overHttpNote": http_note,
+                    # For agents Tailscale cannot identify (tagged servers, machines off the tailnet): labmon token add.
+                    "overHttpToken": (over_http + ' --header "Authorization: Bearer $LABMON_TOKEN"') if config.access.enabled else None,
                     "publicUrl": f"{config.public_mcp.base_url}/mcp" if config.public_mcp else None},
             "nodes": nodes,
             "commands": [["Status of every node", "labmon status"], ["Back up LabMon", "labmon backup"],
@@ -276,16 +296,20 @@ class SettingsService:
 
         cycle = getattr(app.collector, "last_cycle", None)
         poll = app.collector.poll_seconds
+        late = app.collector.late_nodes() if hasattr(app.collector, "late_nodes") else []
         if not cycle:
             add("unknown", "Waiting for the first poll")
         elif cycle.get("error"):
             add("problem", "The last poll failed", cycle["error"])
         elif now - cycle["finishedAt"] > max(3 * poll, 60):
             add("problem", "Polling has stopped", f"last poll finished {round(now - cycle['finishedAt'])} s ago")
-        elif cycle["seconds"] > poll:
-            add("warn", "Polls take longer than the interval", f"{cycle['seconds']:.1f} s per poll, every {poll} s")
+        elif late:  # a hung reader, or more slow nodes than readers
+            add("warn", "Nodes read late", f"more than one interval ({poll} s) overdue: {', '.join(late)}")
+        elif cycle["seconds"] > poll:  # the slowest node read; each node has its own schedule, so only that node is late
+            add("warn", "A node takes longer than the interval",
+                f"{cycle.get('slowest') or 'a node'} took {cycle['seconds']:.1f} s; nodes are read every {poll} s")
         else:
-            add("ok", "Polling on schedule", f"{cycle['seconds']:.1f} s per poll, every {poll} s")
+            add("ok", "Polling on schedule", f"slowest node {cycle['seconds']:.1f} s, every {poll} s")
         nodes = app.collector.snapshot()
         down = [n["id"] for n in nodes if n["status"] not in ("online", "loading")]
         add("problem" if down else "ok", f"{len(nodes) - len(down)} of {len(nodes)} nodes reporting", ", ".join(down))
@@ -322,9 +346,22 @@ class SettingsService:
             add("warn" if waiting else "ok", "Alerts on", f"{len(alerts.targets)} notification target{'s' if len(alerts.targets) != 1 else ''}"
                 + (f" · last sent {_ago(now - sent['at'])}" if sent else "")
                 + (f" · {waiting} alert{'s' if waiting != 1 else ''} waiting to be sent again" if waiting else ""))
+        where = "on the tailnet" if config.bind == BIND_TAILSCALE else "who can reach the hub"
         add("ok" if config.access.enabled else "warn", "Access policy" if config.access.enabled else "No access policy",
-            f"{len(config.access.users)} login{'s' if len(config.access.users) != 1 else ''}" if config.access.enabled
-            else "Anyone on the tailnet can change projects and tasks")
+            f"{len(config.access.users)} entr{'ies' if len(config.access.users) != 1 else 'y'}" if config.access.enabled
+            else f"Anyone {where} can change projects and tasks")
+        if config.access.enabled and config.access.tokens_file:
+            tokens_path = Path(config.access.tokens_file)
+            try:
+                read_tokens(tokens_path)
+            except (OSError, TokenError) as error:
+                add("problem", "The access token file has an error; no token works until it is fixed", str(error))
+            unsafe = unsafe_file(tokens_path)
+            token_mode = tokens_path.stat().st_mode & 0o777 if tokens_path.exists() else None
+            if unsafe:
+                add("problem", "The access token file can be changed by other users; no token works until it is fixed", unsafe)
+            elif token_mode is not None and token_mode & 0o077:
+                add("warn", "The access token file is readable by others", f"mode {oct(token_mode)[2:]} (it holds only hashes): chmod 600 {tokens_path}")
         mode = self.path.stat().st_mode & 0o777 if self.path.exists() else None
         if mode is not None and mode & 0o077:
             add("warn", "The config file is readable by others", f"mode {oct(mode)[2:]}; it may hold notification secrets: chmod 600 {self.path}")

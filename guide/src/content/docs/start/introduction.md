@@ -21,11 +21,11 @@ open a preview link, and the change goes live only when you approve it.
   detail and 90 days of hourly averages.
 - **Processes and services.** The busiest processes on each machine, the
   services you choose (systemd, launchd, Docker, pm2 and others), and its
-  containers and VMs (Incus, Podman, Docker).
+  containers and VMs (Incus, Podman, Docker, Proxmox VE, libvirt).
 - **Alerts.** LabMon tells you when a machine stops reporting, a disk fills
   up, a service fails, a health check goes down, or a certificate or Tailscale
-  key is about to expire. It sends alerts through ntfy, a webhook or Telegram,
-  and keeps the history.
+  key is about to expire. It sends alerts through ntfy, Discord, Slack, Gotify,
+  Telegram, email or a webhook, and keeps the history.
 - **Health checks.** HTTP(S), TCP and TLS checks with uptime over 24 hours,
   7 and 30 days, and certificate expiry.
 - **Who is logged in.** If you turn it on for a machine: current sessions,
@@ -98,7 +98,7 @@ Linux and macOS, but the packaging is new. Expect rough edges, and read the
 |---|---|---|---|---|
 | Host metrics | Every 15 s | Yes | Every second | No |
 | Uptime and certificate checks | HTTP, TCP, TLS | No | Some | Many kinds |
-| Alerts to your phone | ntfy, webhook, Telegram | Yes | Yes | Many services |
+| Alerts to your phone | ntfy, Discord, Slack, Gotify, Telegram, email, webhook | Yes | Yes | Many services |
 | Built for Tailscale | Yes | No | No | No |
 | Projects and tasks | Yes | No | No | No |
 | Changed by agents, with your approval | Yes | No | No | No |

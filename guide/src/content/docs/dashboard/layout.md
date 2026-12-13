@@ -67,11 +67,40 @@ every option, is in [Widgets and pages](/reference/widgets/).
 
 ### Health checks
 
-An `http-check` widget lists URLs that the hub probes after every poll:
+An `http-check` widget lists URLs that the hub probes every poll interval:
 `http(s)://…`, `tcp://host:port` or `tls://host:port`. It shows up or down,
 the response time, uptime over 24 hours, 7 and 30 days, and days left on the
 certificate. A failed check appears in the attention list and raises an
 alert.
+
+By default an `https://` or `tls://` check verifies the certificate, so a
+device with a self-signed certificate (the web UI of TrueNAS, Synology or
+Proxmox) is down with "TLS error". For such a check, add one of these to the
+check in the layout:
+
+- `"fingerprint": "sha256:AB:CD:…"` accepts only that certificate, whoever
+  signed it. This is the safer choice. Get the fingerprint on a machine that
+  can reach the device:
+
+  ```sh
+  openssl s_client -connect nas.lan:443 </dev/null 2>/dev/null | openssl x509 -noout -fingerprint -sha256
+  ```
+
+  and write the hex digits after `sha256:` (with or without colons). When the
+  device gets a new certificate, the check is down with "certificate
+  fingerprint mismatch" until you update the fingerprint.
+- `"verify": false` accepts any certificate. The check then only tells you
+  that something answers with TLS on that port.
+
+Both still show the days left on the certificate, and an expired one is still
+down. For example:
+
+```json
+{"label": "NAS", "url": "https://nas.lan/", "fingerprint": "sha256:83:d9:3a:05:3e:a5:79:46:47:10:93:59:7f:89:e4:f0:cf:58:fd:19:d1:9b:d4:e5:b5:f0:a6:4b:c5:71:55:64"}
+```
+
+The layout editor keeps these fields but cannot set them; ask an agent to
+propose the change, or edit the spec and propose it with `labmon dashboard`.
 
 The hub only probes registered nodes and the hosts that you list in
 `check_hosts` in the [hub configuration](/reference/configuration/). A

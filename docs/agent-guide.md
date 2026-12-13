@@ -98,7 +98,7 @@ The tools:
   `catalog_approve`.
 - **Last activity:** `lifecycle_status`.
 - **Coding agents:** `agents_status` (read-only: which agents need the user, which work or finished), and
-  `agent_report`, which only the agent state hook uses (see `integrations/hooks/README.md`).
+  `agent_report`, which only the agent state hook uses (see [Install the agent hooks](agent-hooks.md)).
 
 For diagnosis there are six read-only tools, which every role may use:
 
@@ -163,13 +163,17 @@ Give `write` only to people you would trust to turn alerts off.
 `"*"` means any user on your tailnet. `"local"` means requests from the hub
 machine itself (`127.0.0.1`), and so anything that reaches `127.0.0.1` there:
 an SSH tunnel, another account on that machine, or a reverse proxy and
-everyone behind it. Tagged devices act for no user and get no role.
-Logins and `"*"` need Tailscale; on a hub without Tailscale only `"local"`
-can match.
+everyone behind it. Tagged devices act for no user, so `"*"` does not cover
+them; an entry such as `"tag:ci": "write"` gives every device with that tag
+its role (with several matching tags, the highest). A tag covers every device
+that carries it, so give `write` only to tags whose devices you trust as much
+as a person with `write`. Logins, tags and `"*"` need Tailscale; on a hub
+without Tailscale only `"local"` and access tokens can match.
 
 The hub identifies each caller by asking its own `tailscaled`
-(`tailscale whois`). Clients send no token, and nothing they send can change
-who they are. The caller's login is recorded as the author of each change.
+(`tailscale whois`). Nothing a client sends can change who it is, except an
+access token (below). The caller's login (for a tagged device, its name and
+tags) is recorded as the author of each change.
 `tools/list` shows only the tools that the caller's role allows.
 
 No role can apply, roll back or reset the layout over HTTP. `dashboard_apply`,
@@ -184,7 +188,26 @@ claude mcp add --scope user --transport http labmon http://hub.<tailnet>:8187/mc
 ```
 
 Other clients take the same URL as a "streamable HTTP" MCP server. The
-endpoint is reachable only inside your tailnet. Chat apps such as ChatGPT,
+endpoint is reachable only inside your tailnet.
+
+### Agents Tailscale cannot identify: access tokens
+
+An agent on a tagged server, on a machine off the tailnet, or on another
+machine than a hub without Tailscale can use an access token instead. Make
+one on the hub; it is printed once:
+
+```sh
+labmon token add ci-server --role write
+claude mcp add --scope user --transport http labmon http://hub.<tailnet>:8187/mcp --header "Authorization: Bearer $LABMON_TOKEN"
+codex mcp add labmon --url http://hub.<tailnet>:8187/mcp --bearer-token-env-var LABMON_TOKEN
+```
+
+A token has the role it was made with. The hub checks it before anything
+else, refuses a wrong or revoked one outright, and records the token's name
+(`token:ci-server`) as the author of each change. The agent hooks send
+`LABMON_TOKEN` from their environment. `labmon token list` and
+`labmon token revoke NAME` manage tokens; see
+[Access tokens](operations.md#access-tokens). Chat apps such as ChatGPT,
 Claude.ai and Grok connect from their own cloud, so they use the separate
 public endpoint instead (off by default; read and propose only). See
 [Chat apps](providers.md#chat-apps-chatgpt-claudeai-grok-and-others).
@@ -210,11 +233,11 @@ project's state without being told to, and leave it updated for the next one:
    Every note records who wrote it: the client's name, or the Tailscale login
    over HTTP.
 
-To make step 1 automatic, install the session-start hook in
-[`integrations/hooks`](../integrations/hooks/README.md) for Claude Code or
-Codex: it looks up the session's folder and Git remote and adds the
-project's context to the session before the first prompt. It prints nothing
-when no project matches or the hub is unreachable. Step 2 comes from the
+To make step 1 automatic, install the session-start hook for Claude Code or
+Codex (`python3 scripts/labmon.py hooks install` in a LabMon checkout on the agent's machine; see [Install the agent hooks](agent-hooks.md)).
+It looks up the session's folder and Git remote and adds the project's
+context to the session before the first prompt. It prints nothing when no
+project matches or the hub is unreachable. Step 2 comes from the
 skill or [`integrations/instructions.md`](../integrations/instructions.md);
 a hook cannot write the summary itself.
 
@@ -362,8 +385,8 @@ The layout is stored as JSON, called the *spec*:
 ```
 
 **Health checks.** An `http-check` widget lists URLs that the hub probes
-after every poll. It shows up or down, the status code and the response time,
-and a failed check appears in the attention list:
+every poll interval. It shows up or down, the status code and the response
+time, and a failed check appears in the attention list:
 
 ```json
 {"type": "http-check", "title": "Sites", "checks": [
@@ -372,6 +395,12 @@ and a failed check appears in the attention list:
 ]}
 ```
 
+A device with a self-signed certificate (a NAS or Proxmox web UI) fails an
+`https://` or `tls://` check with "TLS error". Pin its certificate with
+`"fingerprint": "sha256:<64 hex digits>"` (ask the user for the fingerprint,
+or for permission to use `"verify": false`, which accepts any certificate).
+Both still report the certificate's days left.
+
 The hub only probes registered nodes (by id, Tailscale name or address) and
 the hosts that the operator lists in `check_hosts` in the hub config.
 `describe` returns the allowed hosts, and a proposal that targets any other
@@ -379,6 +408,15 @@ host is rejected. A widget holds at most 20 checks and a layout at most 100
 distinct check URLs (`limits` in `describe`); a proposal with more is
 rejected. Agents cannot widen this list, because it is not part of
 the spec.
+
+**Groups of nodes.** `describe` lists each node's registry `tags`. For a
+page per rack or site, give a `node-grid` the tags (any of them matches) or a
+role text instead of a list of node ids, so new nodes with that tag appear
+without a new proposal:
+
+```json
+{"type": "node-grid", "title": "Rack A", "tags": ["rack-a"]}
+```
 
 Built-in pages (`nodes`, `services`, `projects`, `tasks`, `activity`) can be
 reordered in `nav` or removed from it. They stay reachable by link. Two

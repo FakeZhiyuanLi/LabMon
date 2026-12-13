@@ -5,21 +5,27 @@ description: How LabMon decides who can see and change things, and what it can a
 
 The security of LabMon rests on these points. Read them before you install it.
 
-## Tailscale is the only authentication
+## Tailscale is the main authentication
 
 LabMon has no passwords or user accounts of its own.
 
 - **Without an access policy**, anyone who can reach the hub's port on your
   tailnet can read every page and can create or edit projects, tasks and
-  notes. Settings (alerts, polling, history) can then be changed only on the
-  hub itself. The header says **Open to your tailnet** (**Open to your
+  notes. Settings (alerts, polling, history) and alert mutes can then be
+  changed only from the hub machine: a browser on a hub bound to `127.0.0.1`,
+  or an SSH tunnel to it. On a hub bound to a Tailscale or LAN address the
+  Settings page is read-only and says so; change them in `config.json` on the
+  hub, and mute alerts with `labmon alerts mute` there. The header says **Open to your tailnet** (**Open to your
   network** on a hub without Tailscale) and the hub warns in its log. The
   installer never starts a hub this way by accident: on a tagged machine it
   stops until you name the owner with `--owner`.
 - **With a policy**, the hub asks its own `tailscaled` (`tailscale whois`) who
   each caller is, and gives them only the role that the policy names (`read`,
-  `propose` or `write`). Nothing the client sends can change who it is. The
-  installer writes a policy that gives only your own login `write`.
+  `propose` or `write`). Nothing the client sends can change who it is,
+  except an [access token](#access-tokens), and, only when you turn on
+  [`tailscale_serve`](#behind-tailscale-serve-or-a-proxy), the login header
+  that `tailscale serve` adds. The installer writes a policy that gives only
+  your own login `write`.
 
 Either way, use [Tailscale ACLs or grants](https://tailscale.com/kb/1018/acls)
 to limit who can reach `hub:8187` and the nodes' collector port. On the hub,
@@ -39,7 +45,7 @@ Add their Tailscale logins to `access` in the
 |---|---|
 | `read` | See every page, and use the read-only agent tools. |
 | `propose` | Also propose layout changes and catalog cards. |
-| `write` | Also edit projects, tasks and notes, and change Settings: alerts on or off, alert rules and how often they repeat, the poll interval, history retention (lowering it deletes history, after a confirmation), the extra health-check hosts (`check_hosts`) and the quiet and archive thresholds (see [What you can change in the browser](/reference/configuration/#what-you-can-change-in-the-browser)). |
+| `write` | Also edit projects, tasks and notes, mute alerts, and change Settings: alerts on or off, alert rules and how often they repeat, the poll interval, history retention (lowering it deletes history, after a confirmation), the extra health-check hosts (`check_hosts`) and the quiet and archive thresholds (see [What you can change in the browser](/reference/configuration/#what-you-can-change-in-the-browser)). |
 
 Give `write` only to people you would trust to turn alerts off. Every
 settings change is in the activity feed with who made it, and the old config
@@ -47,8 +53,78 @@ is kept as a backup.
 
 `"*"` means everyone on your tailnet. `"local"` means requests from the hub
 machine itself, on `127.0.0.1` (an SSH tunnel to the hub arrives there too).
-Tagged devices act for no user and get no role. Access cannot be changed on
-the Settings page.
+Access cannot be changed on the Settings page.
+
+### Tagged devices
+
+Tailscale recommends tags for servers, and a tagged device acts for no user,
+so neither a login nor `"*"` covers it. Give its tag a role instead:
+
+```json
+"access": {"users": {"you@example.com": "write", "tag:kiosk": "read", "tag:ci": "write"}}
+```
+
+A device with several matching tags gets the highest of their roles. A tag
+entry has exactly the role you write: LabMon does not cap it, because the tag
+is named on purpose. A tag covers every device that has it, now and later, so
+give `write` only to a tag whose devices you trust as much as a person with
+`write`. When a tagged device is refused, the message names the device and its
+tags, and the change log records it as `builder (tag:ci)`.
+
+### Access tokens
+
+An agent or script that Tailscale cannot identify (on a tagged server without
+a tag entry, off the tailnet, or on another machine than a hub without
+Tailscale) can use an access token. Make one on the hub; it is printed once:
+
+```sh
+labmon token add ci-server --role write
+```
+
+The client sends it as `Authorization: Bearer <token>`, to `/mcp` and the
+API. Only a value that starts with `lmt_` counts as a token; any other bearer
+value (a proxy's own OAuth or OIDC token) is ignored. The hub checks a token before anything else, gives it the role it was
+made with, and refuses a wrong or revoked one outright, without falling back
+to the caller's Tailscale identity. It keeps only a SHA-256 hash of each
+token, in `access-tokens.json` next to the config (mode 0600), and never logs
+one. A token file that other users can change, or that another user owns,
+accepts no token until its mode or owner is fixed (Settings > Health says so). A refused token gets `401` with `WWW-Authenticate: Bearer
+error="invalid_token"`; if the token file is broken, no token works until it
+is fixed, and the refusal and Settings > Health say so. Tokens count only on a hub with an access policy. `labmon token list`
+and `labmon token revoke NAME` manage them; see
+[Access tokens](/operations/running/#access-tokens).
+
+### Behind tailscale serve or a proxy
+
+The hub accepts requests only for its own name and address, and for the
+addresses in `public_origins`. Behind `tailscale serve`, turn on
+`"tailscale_serve": true` in `access` so that the hub trusts the login that
+serve passes on in `Tailscale-User-Login`. It does so only on a hub bound to
+`127.0.0.1`, only for connections from `127.0.0.1`, and only when the option
+is on; `"local"` then no longer applies. List the serve address (for example
+`https://hub.example-tailnet.ts.net`) in `public_origins` too; the hub warns
+when it is missing. See
+[Behind a reverse proxy](/operations/running/#behind-a-reverse-proxy-tailscale-serve-or-a-path-prefix).
+
+:::caution
+With `tailscale_serve` on, anyone who can reach `127.0.0.1:8187` on the hub
+can send `Tailscale-User-Login` themselves and claim any login in the policy,
+`write` included. That covers another account on the hub machine and anyone
+who can forward a port to it over SSH (`ssh -L`). Without the option such a
+caller gets only the `"local"` role, so turning it on can raise their access.
+Turn it on only when nobody else has a shell or SSH port forwarding on the hub.
+Every other reverse proxy on the hub (nginx, Caddy) must also remove the
+`Tailscale-User-*` headers from what it forwards: proxies pass a client's own
+headers on by default, so anyone who can reach that proxy could claim any login.
+The hub warns when `public_origins` lists an address other than a `*.ts.net`
+HTTPS address while the option is on.
+:::
+
+A proxy or `tailscale serve` on the hub that forwards to the hub's Tailscale
+address (not `127.0.0.1`) would make `tailscale whois` name the hub's owner for
+every caller. The hub does not identify such requests, nor requests that carry
+`tailscale serve` or Funnel headers while `tailscale_serve` is off, so they are
+refused rather than given the owner's role.
 
 Anything that reaches `127.0.0.1` on the hub gets the `"local"` role: another
 account on that machine, anyone who may forward a port to it over SSH, and a
@@ -56,10 +132,11 @@ reverse proxy on the hub (such as `tailscale serve` or nginx) along with every
 user behind it. Do not put a proxy in front of a hub on `127.0.0.1` that gives
 `"local"` write access.
 
-Logins and `"*"` need Tailscale: the hub learns who is calling only from
-`tailscale whois`. On a hub without Tailscale, or on a LAN address, no caller
-but `"local"` is ever identified, so a login or `"*"` never matches, and an
-`access` block locks out everyone who does not come from `127.0.0.1`. See
+Logins, tags and `"*"` need Tailscale: the hub learns who is calling only
+from `tailscale whois`. On a hub without Tailscale, or on a LAN address, no
+caller but `"local"` is ever identified, so a login, tag or `"*"` never
+matches, and an `access` block locks out everyone who does not come from
+`127.0.0.1` or send an access token. See
 [Without Tailscale](/start/install/#without-tailscale).
 
 ## Ports and network access
@@ -73,7 +150,7 @@ but `"local"` is ever identified, so a login or `"*"` never matches, and an
 | 8190 | Only on `127.0.0.1` | `labmon demo` |
 
 The hub needs no other network access, except to send alerts to ntfy,
-Telegram or your webhook.
+Telegram, your webhook or your mail server.
 
 ## The dashboard binds only to the Tailscale IP
 
@@ -87,7 +164,7 @@ the supported setup.
 Traffic is plain HTTP inside the tailnet; WireGuard encrypts it between
 devices. LabMon does not terminate TLS itself. Every connection that leaves
 the tailnet has its own encryption: SSH to SSH nodes, HTTPS to ntfy, Telegram
-and webhooks, and TLS from Tailscale Funnel for the optional public endpoint.
+and webhooks, STARTTLS or TLS to a mail server, and TLS from Tailscale Funnel for the optional public endpoint.
 
 ## Write requests need a matching Origin
 
@@ -126,6 +203,18 @@ devices reach the port:
 
 Collectors added before LabMon 0.4.1 have no password until you add the node
 again. The Settings page lists them.
+
+The collector runs as a systemd user service with `NoNewPrivileges` and CPU,
+memory and task limits, but without a file-system sandbox (`ProtectHome`,
+`ProtectSystem`, `PrivateTmp`). In a user service that sandbox needs a user
+namespace, and inside one every other user's processes show as `nobody` and
+rootless Podman cannot run. So Glances can write wherever the node's user
+can, including `~/.ssh/authorized_keys` and `~/.config/systemd/user`: a
+compromised Glances could stay on the node as that user. The collector
+password, the tailnet-only port and the pinned Glances versions keep others
+from reaching it. Run the node setup as a user that has nothing else to
+protect if that matters to you, and keep Python 3.10 or newer there so the
+node gets the Glances release without known vulnerabilities.
 
 Glances responses are reduced to a fixed set of fields before they are stored
 or served. Command output is never forwarded. The process list is kept only in

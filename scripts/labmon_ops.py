@@ -19,12 +19,13 @@ import tarfile
 import tempfile
 import time
 
-from alerts import AlertStore, Notifier, describe_targets
+from alerts import AlertConfigError, AlertStore, Notifier, describe_targets, mark_asleep
 from catalog_store import KINDS, TRUST_NOTE, CatalogError, CatalogStore, summary as card_summary
 from dashboard_spec import SpecError, describe as describe_catalog, validate
 from health_checks import check_hosts as allowed_check_hosts
 from dashboard_store import DashboardError, DashboardStore
-from labmon_config import ConfigError, config_path, load_config, tailscale_binary
+import access_tokens
+from labmon_config import ConfigError, config_path, identifies_callers, load_config, tailscale_binary
 from node_registry import RegistryError
 from oauth_store import OAuthError, OAuthStore
 from project_context import build_context, find_project
@@ -69,6 +70,8 @@ class Context:
         return [p["id"] for p in self.store.projects()]
 
     def base_url(self):
+        if self.config.public_origins:  # people open the dashboard through a proxy, tailscale serve or a tunnel
+            return self.config.public_origins[0]
         if self.config.bind == "tailscale":
             host = self.config.hub_hostname
         else:
@@ -105,7 +108,8 @@ def describe(ctx):
     current = ctx.dashboard.current()
     return {**describe_catalog(),
             "current_version": current["version"],
-            "nodes": [{"id": n["id"], "name": n["name"], "role": n["role"], "transport": n.get("transport", "tailscale")} for n in ctx.nodes],
+            "nodes": [{"id": n["id"], "name": n["name"], "role": n["role"], "tags": n.get("tags") or [], "transport": n.get("transport", "tailscale")}
+                      for n in ctx.nodes],
             "projects": [{"id": p["id"], "name": p["name"], "status": p["status"], "node": p["node"]} for p in ctx.store.projects()],
             "preview_url_template": ctx.base_url() + "/index.html?proposal=<id>",
             "check_hosts": sorted(ctx.check_hosts),
@@ -249,8 +253,10 @@ def project_context(ctx, project="", path="", remote="", home="", host="", notes
 
 # ---- coding agents -------------------------------------------------------------
 
-def agent_report(ctx, event, tool, host, session, cwd="", remote="", home="", repo_root="", detail="", stats=None):
-    """One state change from an agent's hooks; the session is matched to a project by its folder and remote."""
+def agent_report(ctx, event, tool, host, session, cwd="", remote="", home="", repo_root="", detail="", stats=None, at=None, seq=None):
+    """One state change from an agent's hooks; the session is matched to a project by its folder and remote.
+
+    ``at`` and ``seq`` order the reports of one session, so one that arrives late or twice changes nothing."""
     match = None
     if cwd or remote:
         match, _, _ = find_project(ctx.store.projects(), path=cwd or None, remote=remote or None, home=home or None,
@@ -258,7 +264,7 @@ def agent_report(ctx, event, tool, host, session, cwd="", remote="", home="", re
     try:
         row = AgentStore(ctx.store).report(event, tool=tool, host=host, session=session, cwd=cwd or "",
                                            project_id=match["id"] if match else None, detail=detail or "", author=ctx.author,
-                                           stats=stats)
+                                           stats=stats, at=at, seq=seq)
     except AgentError as error:
         raise OpError(str(error)) from error
     return {"session": row}
@@ -375,7 +381,9 @@ def _age(node, now):
 
 
 def nodes_status(ctx):
-    """One line per node: reachable or not, key metrics, failed services. From the hub's last poll."""
+    """One line per node: reachable or not, key metrics, failed services. From the hub's last poll. A node that may
+    sleep (offline_alert in the registry) and is not reporting, with no down alert firing, is "asleep", as on the
+    dashboard."""
     latest, now, rows = ctx.store.latest(), time.time(), []
     for config in ctx.nodes:
         node = latest.get(config["id"])
@@ -387,7 +395,8 @@ def nodes_status(ctx):
         if age is None or age > FRESH_SECONDS:
             status = "offline" if node.get("error") else "stale"
         metrics = node.get("metrics") or {}
-        rows.append({"id": node["id"], "name": node.get("name"), "role": node.get("role"), "transport": node.get("transport", "tailscale"),
+        rows.append({"id": node["id"], "name": node.get("name"), "role": node.get("role"), "tags": node.get("tags") or [],
+                     "transport": node.get("transport", "tailscale"),
                      "status": status, "error": node.get("error"),
                      "secondsSinceLastSample": age,
                      "cpuPercent": metrics.get("cpuPercent"), "memoryPercent": metrics.get("memoryPercent"),
@@ -400,8 +409,16 @@ def nodes_status(ctx):
                      "failedLogins24h": node.get("failedLogins24h"),
                      "failedServices": [s.get("name") for s in node.get("services") or [] if s.get("state") in {"failed", "not-found"}],
                      "servicesStale": node.get("servicesStale"),
-                     "environments": {"running": sum(e.get("state") == "running" for e in node.get("environments") or []),
+                     "environments": {"running": sum(str(e.get("state") or "").startswith("running") for e in node.get("environments") or []),
                                       "total": len(node.get("environments") or [])}})
+        offline_alert = config.get("offline_alert", node.get("offlineAlert", True))
+        if offline_alert is not True:
+            rows[-1]["offlineAlert"] = offline_alert
+    if any("offlineAlert" in row for row in rows):
+        mark_asleep(rows, [{"key": key} for key in AlertStore(ctx.store).active_keys()])
+        for row in rows:
+            if row.pop("asleep", False):
+                row["status"] = "asleep"
     return {"nodes": rows, "checkedAt": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")}
 
 
@@ -460,6 +477,25 @@ def alerts_test(ctx):
     return {"sent": results, "allOk": all(r["ok"] for r in results)}
 
 
+def alerts_mute(ctx, node=None, match=None, hours=None, note=""):
+    try:
+        mute = AlertStore(ctx.store).add_mute(node, match, hours, note, author=ctx.author, known_nodes=ctx.node_ids)
+    except AlertConfigError as error:
+        raise OpError(str(error)) from error
+    return {"mute": mute, "note": "The hub applies it at its next poll. Muted alerts still fire and show on the dashboard; "
+                                  "they are not sent until the mute ends, and then only if they still hold."}
+
+
+def alerts_mutes(ctx):
+    return {"mutes": AlertStore(ctx.store).mutes()}
+
+
+def alerts_unmute(ctx, ident):
+    if not AlertStore(ctx.store).remove_mute(ident, author=ctx.author):
+        raise OpError(f"no mute {ident!r}; it may have ended already (see labmon alerts mutes)")
+    return {"removed": ident}
+
+
 def export(ctx):
     """Projects, tasks, notes, layout history and the catalog as one JSON document (no metrics, no secrets)."""
     with ctx.store.connection() as db:
@@ -482,6 +518,8 @@ def backup(ctx, output=None):
             source.backup(dest)  # safe while the hub is writing
         files = {"tracker.sqlite3": copy, "config.json": config_path(ctx.config_file), "nodes.json": ctx.config.registry,
                  "collector-passwords.json": ctx.config.collector_passwords}
+        if ctx.config.access.tokens_file:  # hashes only, but restoring them keeps every agent's token working
+            files["access-tokens.json"] = ctx.config.access.tokens_file
         old_umask = os.umask(0o077)
         try:
             with tarfile.open(target, "w:gz") as archive:
@@ -500,16 +538,72 @@ def backup(ctx, output=None):
             "note": "Contains your config and collector passwords, which are secrets. Keep it private."}
 
 
+def _token_file(ctx):
+    if not ctx.config.access.enabled:
+        raise OpError("This hub has no access policy (access.users), so it checks no tokens: anyone who can reach it is "
+                      "let in. Add an access policy to the config first.")
+    return ctx.config.access.tokens_file
+
+
+def token_add(ctx, name, role):
+    """Make an access token for an agent or script; only its hash is kept. Never an MCP tool."""
+    try:
+        token = access_tokens.add_token(_token_file(ctx), name, role)
+    except access_tokens.TokenError as error:
+        raise OpError(str(error)) from error
+    return {"name": name, "role": role, "token": token,
+            "note": "Shown only now: LabMon keeps just its hash. Send it as the header \"Authorization: Bearer <token>\" to "
+                    "/mcp or the API (labmon mcp-config shows agent settings). It works at once; revoke it with "
+                    f"labmon token revoke {name}."}
+
+
+def token_list(ctx):
+    try:
+        return {"tokens": access_tokens.list_tokens(_token_file(ctx)), "file": _token_file(ctx)}
+    except access_tokens.TokenError as error:
+        raise OpError(str(error)) from error
+
+
+def token_revoke(ctx, name):
+    try:
+        removed = access_tokens.revoke_token(_token_file(ctx), name)
+    except access_tokens.TokenError as error:
+        raise OpError(str(error)) from error
+    if not removed:
+        raise OpError(f"no token named {name}")
+    return {"revoked": name, "note": "Refused from the next request on; no restart needed."}
+
+
 def mcp_config(ctx):
     """Ready-to-paste MCP settings for common agents, for this hub."""
-    host = ctx.config.hub_hostname
-    return {"over_ssh": {
-                "claude_code": f"claude mcp add labmon -- ssh {host} labmon mcp",
+    config = ctx.config
+    host = config.hub_ssh_target
+    over_ssh = {"claude_code": f"claude mcp add labmon -- ssh {host} labmon mcp",
                 "codex": f"codex mcp add labmon -- ssh {host} labmon mcp",
-                "json": {"mcpServers": {"labmon": {"command": "ssh", "args": [host, "labmon", "mcp"]}}}},
-            "over_tailnet": ({"url": ctx.base_url() + "/mcp", "claude_code": f"claude mcp add --transport http labmon {ctx.base_url()}/mcp",
-                              "note": "Needs an access policy that names your Tailscale login."}
-                             if ctx.config.access.enabled else {"note": "Off: add an access policy to the config to serve /mcp."}),
+                "json": {"mcpServers": {"labmon": {"command": "ssh", "args": [host, "labmon", "mcp"]}}}}
+    if host != config.hub_hostname:  # a loopback hub without Tailscale: name this machine, not "localhost"
+        over_ssh["note"] = (f"Run these on your own computer; {host} is this hub (use a name or address that reaches it "
+                            "from there). On the hub itself the command is just: labmon mcp")
+    url = ctx.base_url() + "/mcp"
+    if not config.access.enabled:
+        over_http = {"note": "Off: add an access policy (access.users) to the config to serve /mcp."}
+    else:
+        if identifies_callers(config.bind, config.access.tailscale_serve):
+            note = ("Uses your Tailscale login, which the access policy must name. A tagged device needs a \"tag:<name>\" "
+                    "entry, or an access token (with_token).")
+        elif ipaddress.ip_address(config.bind).is_loopback:
+            note = (f"Through an SSH tunnel to the hub (ssh -N -L {config.port}:127.0.0.1:{config.port} {host}); the "
+                    "\"local\" entry of the access policy gives its role, or an access token gives its own (with_token).")
+        else:
+            note = "This hub is not on Tailscale, so it cannot tell who is calling: use an access token (with_token)."
+        over_http = {"url": url, "claude_code": f"claude mcp add --transport http labmon {url}", "note": note,
+                     "with_token": {
+                         "make_one": "labmon token add NAME --role read|propose|write (on the hub; prints the token once)",
+                         "claude_code": f'claude mcp add --transport http labmon {url} --header "Authorization: Bearer $LABMON_TOKEN"',
+                         "codex": f"codex mcp add labmon --url {url} --bearer-token-env-var LABMON_TOKEN",
+                         "json": {"mcpServers": {"labmon": {"type": "http", "url": url,
+                                                            "headers": {"Authorization": "Bearer ${LABMON_TOKEN}"}}}}}}
+    return {"over_ssh": over_ssh, "over_http": over_http,
             "try_these": ["What is the state of my homelab right now? Anything I should look at?",
                           "Why is <node> slow? Check its CPU, memory and history for the last 6 hours.",
                           "Add a 7-day disk chart for <node> to the home page and give me the preview link.",

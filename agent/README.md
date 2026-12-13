@@ -79,7 +79,7 @@ says so.
 On first install the list is filled with what is running now, without the
 ones every machine runs: systemd services (system and user), launchd jobs and
 Homebrew services (macOS), OpenRC and runit services (Alpine, Void and other
-systems without systemd), Docker containers and pm2 apps. To see that suggestion again, for example after you add a service:
+systems without systemd), pm2 apps, and one entry for all Docker containers. To see that suggestion again, for example after you add a service:
 
 ```sh
 python3 ~/.local/share/labmon-agent/read_services.py --suggest
@@ -94,6 +94,10 @@ reported:
     {"type": "systemd", "unit": "ssh.service", "label": "SSH"},
     {"type": "systemd", "unit": "labmon-agent.service", "scope": "user", "label": "LabMon agent"},
     {"type": "docker", "container": "web", "label": "Website"},
+    {"type": "docker", "container": "*", "label": "Docker"},
+    {"type": "docker", "compose_project": "media"},
+    {"type": "timer", "unit": "restic-backup.timer", "max_hours": 26, "label": "Backup"},
+    {"type": "file", "path": "/mnt/backup/last-success", "max_hours": 26, "label": "Offsite copy"},
     {"type": "pm2", "app": "api", "label": "API"},
     {"type": "launchd", "job": "com.example.backup", "scope": "user", "label": "Backup (macOS)"},
     {"type": "brew", "formula": "postgresql@16", "label": "Postgres (Homebrew)"},
@@ -108,9 +112,62 @@ reported:
 
 The reader is read-only. It runs `systemctl show`, `launchctl print`,
 `brew services list`, `rc-service NAME status`, `sv status NAME`,
-`service NAME status`, `docker inspect` and `pm2 jlist`, and never starts or
-stops anything. `"scope": "user"` works for systemd and launchd. `sv status`
-usually needs root; without it runit services show as unavailable.
+`service NAME status`, `docker ps`, `docker inspect` and `pm2 jlist`, and
+never starts or stops anything. `"scope": "user"` works for systemd, timers
+and launchd. `sv status` usually needs root; without it runit services show
+as unavailable.
+
+**Docker containers.** `"container": "web"` watches one container.
+`"container": "*"` watches every container on the node, stopped ones
+included, so a container you add later is watched without editing the file.
+`"compose_project": "media"` watches the containers of one Compose project
+(the `com.docker.compose.project` label), and shows as failed when the
+project has no containers. Each container is a row named as Docker names
+it; a container that is also listed by name appears once, under its label.
+The `label` of a `*` or Compose entry names the row shown when Docker cannot
+be read.
+
+A container that exits shows as:
+
+- **not running** ("exited 0") when it finished cleanly;
+- **not running** ("stopped") when its restart policy is `always`,
+  `unless-stopped` or `on-failure` and it ended with 137 or 143, which is
+  what `docker stop` leaves. Docker would have restarted it otherwise;
+- **failed** ("out of memory") when the kernel killed it for memory;
+- **failed** ("gave up after N restarts") when its `on-failure:N` policy
+  ran out of restarts;
+- **failed** ("exited N") for any other non-zero exit. Without a restart
+  policy, LabMon cannot tell `docker stop` from a crash, so 137 and 143
+  count as failed there.
+
+With `"*"`, an old container left behind after a test run (`docker run`
+without `--rm`) that exited with an error shows as failed too. Remove it
+(`docker rm NAME`), or list the containers you care about by name or by
+Compose project instead. `--suggest` (and setup) names such containers when
+it adds `"*"`. Where `docker` is Podman (`podman-docker`), it does not add
+`"*"`: the environments list shows those containers (source `podman`).
+
+**Backups.** A `timer` entry watches a job that a systemd timer starts (a
+backup, for example). It reads the timer's last run and how the job ended:
+
+- **failed** when the last run failed, or when the last run is older than
+  `max_hours` (optional), or the timer never ran and is older than that;
+- **failed** ("stale: running for Nh") when a run has gone on for longer
+  than `max_hours`, for example a backup that hangs on a lock or a stalled
+  network;
+- **not running** when the timer is stopped, or waits for its first run;
+- **running** otherwise, with when it last ran.
+
+A `file` entry checks a file that the backup writes or touches when it
+finishes (or a folder it writes into): it is failed once the file is older
+than `max_hours` (required) or missing. Use it for backups that no timer
+on this node runs, such as a NAS task or a cron job:
+`restic backup ... && touch /mnt/backup/last-success`. The collector's user
+must be able to read the file. The path must be absolute and use only
+letters, digits, `.`, `_`, `-` and `/` (no spaces), up to 256 characters;
+without a `label`, a path longer than 120 characters is shown by its last
+part. The check gives up after 5 seconds ("timed out"), so a backup disk on
+a network mount that stops answering does not stop the node's report.
 
 ## What uses the machine (processes)
 
@@ -137,39 +194,98 @@ keep it next to `read_facts.py`). On a Raspberry Pi it reports the firmware's
 throttling and under-voltage flags (`vcgencmd get_throttled`); under-voltage
 means the power supply or cable is too weak.
 
-## Throttling, clocks and logins
+## Throttling, clocks, GPUs and logins
 
 `read_facts.py` (a third Glances command, built into the SSH reader) always
 reports thermal throttling and CPU clocks: Intel's throttle counters and
 throttled time from `/sys`, the current and top clock of each CPU, and the
-CPU speed limit on macOS. Who is logged in is personal, so it is reported
-only if you add a `facts` block to `services.json`:
+CPU speed limit on macOS. It also reports each GPU it finds:
+
+- NVIDIA: load, memory, temperature and power from `nvidia-smi` (installed
+  with the driver). On a laptop that puts its NVIDIA GPU to sleep when it is
+  not used, `nvidia-smi` would wake it, so while the GPU sleeps it is not run
+  and the GPU shows as asleep and idle. A sleeping AMD GPU shows the same way.
+- AMD: load and memory (`gpu_busy_percent`, `mem_info_vram_*`) and the
+  card's temperature and power from `/sys/class/drm/card*/device`. Intel
+  cards show only where they have a hwmon sensor; most integrated Intel GPUs
+  report nothing and do not show.
+- Apple Silicon: load and the memory the GPU uses, from `ioreg`. macOS gives
+  no GPU temperature without root.
+
+Who is logged in is personal, so it is reported only if you add a `facts`
+block to `services.json`:
 
 ```json
 "facts": {"sessions": true, "logins": true, "failed_logins": true}
 ```
 
 - `sessions`: who is logged in now (`who`): user, from where, since when.
-- `logins`: the last 10 logins (`last`).
+  On distributions without utmp (such as Arch and openSUSE Tumbleweed) the
+  sessions come from `loginctl` instead. Like `who`, it lists only sessions at
+  a terminal or a desktop: SSH commands without a terminal (scripts, and the
+  hub's own reading of an SSH node) are left out.
+- `logins`: the last 10 logins (`last`, or `wtmpdb last` where wtmpdb
+  replaced wtmp).
 - `failed_logins`: failed SSH logins in the last 24 hours, counted from the
   journal. Your user must be able to read it (on many systems, the `adm` or
   `systemd-journal` group).
 
+## Storage health
+
+`read_storage.py` is a fifth Glances command (built into the SSH reader). It
+reports:
+
+- each ZFS pool's health (`zpool list`, or the kernel's
+  `/proc/spl/kstat/zfs/<pool>/state` where `zpool` is missing or refused):
+  online, degraded or faulted. An online pool that `zpool status -x` lists
+  with read, write, checksum or data errors counts as degraded;
+- each Linux software RAID array (`/proc/mdstat`): healthy, degraded (a
+  missing or failed member, also while it rebuilds) or inactive;
+- drive temperatures from the kernel's sensors: `nvme` for NVMe drives, and
+  `drivetemp` for SATA drives (load it with `modprobe drivetemp`, and list it
+  in `/etc/modules-load.d/` to keep it after a reboot).
+
+SMART asks each drive for its own health and needs root on most systems, so
+it is checked only if you turn it on in `services.json`:
+
+```json
+"storage": {"smart": true}
+```
+
+It runs `smartctl -H -j -n standby` (from smartmontools) for each drive, which
+never wakes a sleeping drive. The reader's commands share a budget of a few
+seconds, so a slow or hung drive cannot make the node late: a drive not
+checked in time shows as unknown. LabMon never uses `sudo`, so where the reader
+cannot open the drive, SMART shows as unknown. A tool that is missing or
+refused gives no line or "unknown", and never stops the node's other
+readings. Add it to `glances.conf` next to the others:
+
+```ini
+[amp_storage]
+enable=true
+refresh=30
+one_line=false
+command=/usr/bin/python3 -B /path/to/read_storage.py --config /path/to/services.json
+```
+
 ## Containers and VMs
 
 To show this node's containers and VMs on the hub, add an `environments`
-block to the same `services.json`:
+block to the same `services.json`. Setup (`prepare_node.py` and `ssh-add`)
+writes one when it finds Incus, Podman, Proxmox VE or libvirt, and
+`read_environments.py --suggest` prints a draft:
 
 ```json
 "environments": {
-  "sources": ["incus", "podman", "docker"],
+  "sources": ["incus", "podman", "proxmox", "libvirt"],
   "prefix": "proj-",
   "links": {"proj-web": "http://this-node:6080/vnc.html"},
   "capacity": 2
 }
 ```
 
-- `sources` says which tools to ask.
+- `sources` says which tools to ask: `incus`, `podman`, `docker`,
+  `proxmox` and `libvirt`. Without it: `incus`, `podman` and `docker`.
 - `prefix` (optional) limits the list to names that start with it.
 - `links` (optional) adds a button per environment.
 - `capacity` (optional) is how many may run at once.
@@ -178,14 +294,45 @@ block to the same `services.json`:
   field, for other dashboards that read the same Glances feed. LabMon then
   names the kind from the node's runtime.
 
-The reader (`read_environments.py`, which Glances runs as `[amp_projects]`) is
-read-only. It runs `incus list`, `podman ps` and `docker ps`, and never starts
-or stops anything.
+- `incus_command`, `podman_command`, `docker_command`, `proxmox_command`
+  and `libvirt_command` (optional) name the tool, if it is not on the
+  default `PATH`.
 
-**Rootless Podman.** The collector service is sandboxed
-(`ProtectHome=read-only`), and rootless `podman` cannot run inside that
-sandbox. On such nodes, run the reader from a user timer instead, and let
-Glances read its file:
+The reader (`read_environments.py`, which Glances runs as `[amp_projects]`) is
+read-only. It runs `incus list`, `podman ps`, `docker ps`,
+`pvesh get /cluster/resources --type vm` and
+`virsh -r -c qemu:///system domstats --state --balloon`, and never starts or
+stops anything. If the block is invalid, the hub says so on the node's page
+and keeps the last list it saw, marked stale; run
+`python3 ~/.local/share/labmon-agent/read_environments.py` on the node to
+see why.
+
+**Docker.** Setup lists Docker containers in the services list
+(`"container": "*"`, above), which also reports their health and restarts
+and alerts when one fails, so it does not add `docker` here. Add `docker` to
+`sources` only if you want Docker containers in this list too (for example
+with a `prefix`, or with `links`); they then appear in both lists. A running
+container whose health check fails shows here as "running (unhealthy)" and
+still counts as running.
+
+**Proxmox VE.** `proxmox` lists this node's VMs and LXC containers (not
+templates, and not the guests of other cluster nodes). `pvesh` only runs as
+root, so it works on an SSH node whose `--target` is root, and setup adds it
+only when it runs as root. Guests are matched to this node by its short host
+name; if the Proxmox node name differs, the list is empty and the reader
+says why on stderr.
+
+**libvirt.** `libvirt` lists the system VMs (`qemu:///system`) through
+libvirt's read-only socket, which any user can read on most systems.
+
+**Rootless Podman.** The current collector unit is not sandboxed, so
+`prepare_node.py` adds `podman` to the block it writes when it finds it, and
+rootless containers show up. (SSH nodes are not sandboxed either, and
+`ssh-add` adds it too.) Collectors set up before the service unit dropped its
+sandbox (`ProtectHome=read-only`) cannot run rootless `podman`. Run
+`prepare_node.py update` from an update bundle to give the node the current
+unit. If you would rather keep the older unit, run the reader from a user
+timer instead, and let Glances read its file:
 
 ```ini
 # ~/.config/systemd/user/labmon-environments.service
@@ -226,6 +373,10 @@ readers to
 restrict,command="/usr/bin/python3 -B /home/you/.local/share/labmon-agent/read_node.py --config /home/you/.config/labmon-agent/services.json" ssh-ed25519 AAAA... labmon-hub@hub
 ```
 
+On a ZFS host (Proxmox, TrueNAS) the ZFS cache (ARC) above its minimum size
+counts as available memory, as Glances counts it on Tailscale nodes, so the
+two kinds of node show the same figure.
+
 `restrict` turns off terminals and every kind of forwarding, and the forced
 command means that key runs the reader and nothing else, whatever the hub
 asks for. `read_node.py` reads `/proc` and `/sys` on Linux (BusyBox systems
@@ -233,3 +384,8 @@ included) or runs `top`, `vm_stat`, `netstat` and `sysctl` on macOS (turn on
 Remote Login), and runs the same service, process and container readers as
 Glances does on other nodes. To stop
 it, delete that line (or run `ssh-remove` on the hub).
+
+With `ssh-add --agent-dir DIR` the readers and `services.json` go in `DIR`
+instead, for appliances whose home folder is lost at reboot (on Unraid,
+`/boot/config/labmon`). If the readers go missing anyway, the hub shows the
+node as `reader_missing`; run `ssh-add` again on the hub to put them back.

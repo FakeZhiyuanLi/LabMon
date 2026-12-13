@@ -6,7 +6,7 @@ and a forced command that runs this script, so the hub can run nothing
 else here: no shell, no forwarding, no other command. It prints one JSON
 document in the shape of Glances' ``/api/4/all`` (only the parts the hub
 reads): CPU, memory, load, uptime, every file system that holds data,
-network rates and temperature, plus the services and the containers and VMs listed in
+network rates and temperature, plus the services, storage health and the containers and VMs listed in
 ``services.json`` (the same readers that Glances runs on Tailscale nodes).
 
 Linux (from /proc and /sys, BusyBox systems included) and macOS (from
@@ -63,8 +63,25 @@ def memory(proc):
             info[key] = int(parts[0]) * 1024
     total = info.get("MemTotal", 0)
     available = info.get("MemAvailable", info.get("MemFree", 0))
+    # The ZFS ARC is a cache the kernel counts as used, but it gives memory back under pressure down to c_min.
+    # Count that part as available, as Glances does, so a ZFS host (Proxmox, TrueNAS) does not read as nearly full.
+    available = min(total, available + zfs_arc_shrinkable(proc))
     used = max(0, total - available)
     return {"used": used, "total": total, "percent": round(used * 100 / total, 1) if total else None}
+
+
+def zfs_arc_shrinkable(proc):
+    """Bytes of the ZFS ARC above its minimum size (0 without ZFS), from /proc/spl/kstat/zfs/arcstats."""
+    try:
+        lines = (proc / "spl/kstat/zfs/arcstats").read_text().splitlines()[2:]  # a kstat header, then "name type data"
+    except OSError:
+        return 0
+    stats = {}
+    for line in lines:
+        parts = line.split()
+        if len(parts) == 3 and parts[2].isdigit():
+            stats[parts[0]] = int(parts[2])
+    return max(0, stats.get("size", 0) - stats.get("c_min", 0))
 
 
 def uptime_text(proc):
@@ -277,6 +294,12 @@ def temperatures(sys_root):
     return found
 
 
+# The hub gives an SSH read 10 seconds in all; storage commands (zpool, smartctl) get only what is left of this
+# much after the readers before them, so a hung drive cannot make the whole node time out.
+STARTED = time.monotonic()
+STORAGE_DONE_BY = 7.0
+
+
 def amp(name, text):
     return {"name": name, "result": text}
 
@@ -301,6 +324,12 @@ def readers(config_path):
     except Exception as error:
         print(f"read_node: processes: {error}", file=sys.stderr)
     try:
+        import read_storage
+        left = STORAGE_DONE_BY - (time.monotonic() - STARTED)
+        results.append(amp("Storage", read_storage.collect(config_path, budget=left)))
+    except Exception as error:
+        print(f"read_node: storage: {error}", file=sys.stderr)
+    try:
         import read_environments
         document = json.loads(Path(config_path).expanduser().read_text(encoding="utf-8"))
         if isinstance(document, dict) and document.get("environments"):
@@ -309,6 +338,9 @@ def readers(config_path):
             results.append(amp("Projects", read_environments.render(config, rows, failed=failed)))
     except FileNotFoundError:
         pass
+    except ValueError as error:  # an invalid block (or file): tell the hub, rather than show no containers
+        print(f"read_node: environments: {error}", file=sys.stderr)
+        results.append(amp("Projects", read_environments.render_config_error()))
     except Exception as error:
         print(f"read_node: environments: {error}", file=sys.stderr)
     return results
@@ -347,9 +379,23 @@ def collect(config_path, proc=Path("/proc"), sys_root=Path("/sys"), sleep=time.s
 # ---- macOS --------------------------------------------------------------------------
 
 def _run(argv):
+    """The command's output, or "" when it is missing, fails to start or does not finish in COMMAND_TIMEOUT. A
+    command still running then is killed and not waited for: one stuck on a hung pool (uninterruptible sleep)
+    cannot be reaped, and subprocess.run would wait for it forever (Python 3.9)."""
     try:
-        return subprocess.run(argv, capture_output=True, text=True, timeout=COMMAND_TIMEOUT, check=False).stdout
-    except (OSError, subprocess.TimeoutExpired):
+        process = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                                   text=True)
+    except OSError:
+        return ""
+    try:
+        return process.communicate(timeout=COMMAND_TIMEOUT)[0]
+    except subprocess.TimeoutExpired:
+        process.kill()
+        try:
+            process.wait(timeout=0.5)  # reaped if it dies; left behind if it cannot
+        except subprocess.TimeoutExpired:
+            pass
+        process.stdout.close()
         return ""
 
 

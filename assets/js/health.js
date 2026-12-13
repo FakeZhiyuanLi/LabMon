@@ -1,7 +1,7 @@
 // Turns raw observations into a judgement the user can act on.
 // Levels: "ok" | "idle" | "warn" | "problem" | "unknown".
 
-import { isNum, isOverdue, hostOf, temp } from "./format.js";
+import { isNum, isOverdue, hostOf, temp, ago } from "./format.js";
 
 export const DISK_WARN = 80;
 export const DISK_PROBLEM = 90;
@@ -63,6 +63,10 @@ export function nodeIssues(node) {
   if (isNum(m.temperatureC) && m.temperatureC >= TEMPERATURE_WARN) {
     issues.push({ level: "warn", text: `CPU at ${temp(m.temperatureC)}`, metric: "temperature" });
   }
+  if (isNum(m.gpuTemperatureC) && m.gpuTemperatureC >= TEMPERATURE_WARN) {
+    issues.push({ level: "warn", text: `GPU at ${temp(m.gpuTemperatureC)}` });
+  }
+  issues.push(...storageIssues(node));
   if ((isNum(m.throttleEvents) && m.throttleEvents > 0) || (isNum(m.cpuSpeedLimitPercent) && m.cpuSpeedLimitPercent < 100) || m.throttledNow === true) {
     // The throttle counter's chart where there is one, else the clock or temperature.
     const metric = isNum(m.throttleCount) || isNum(m.throttleEvents) ? "throttle" : isNum(m.cpuFreqPercent) ? "clock" : isNum(m.temperatureC) ? "temperature" : undefined;
@@ -85,7 +89,25 @@ export function nodeIssues(node) {
   return issues;
 }
 
+// Storage health from the node's storage reader: ZFS pools and RAID arrays, and drives' SMART checks.
+export const POOL_TEXT = { ok: "Healthy", degraded: "Degraded", failed: "Failed", unknown: "Unknown" };
+export const poolLevel = (pool, stale = false) =>
+  stale ? "unknown" : pool.health === "ok" ? "ok" : pool.health === "degraded" || pool.health === "failed" ? "problem" : "unknown";
+export const smartLevel = (drive, stale = false) =>
+  stale || !drive.smart ? "neutral" : drive.smart === "passed" ? "ok" : drive.smart === "failed" ? "problem" : "unknown";
+
+function storageIssues(node) {
+  const storage = node.storage;
+  if (!storage || storage.stale) return [];
+  return [
+    ...(storage.pools || []).filter((p) => poolLevel(p) === "problem").map((p) => ({ level: "problem", text: `${p.kind === "md" ? "RAID" : "Pool"} ${p.name} ${p.health}` })),
+    ...(storage.drives || []).filter((d) => d.smart === "failed").map((d) => ({ level: "problem", text: `Drive ${d.device} failed its SMART check` })),
+  ];
+}
+
 export function nodeLevel(node) {
+  // The hub marks a node that may sleep (offline_alert in the registry) and is not reporting as asleep: grey, not red.
+  if (node.asleep) return "idle";
   if (node.status === "offline") return "problem";
   if (node.status === "stale") return "warn";
   if (node.status !== "online") return "unknown";
@@ -94,19 +116,32 @@ export function nodeLevel(node) {
   return issues.length ? "warn" : "ok";
 }
 
-export const NODE_TEXT = { ok: "Healthy", warn: "Needs a look", problem: "Problem", unknown: "Waiting", idle: "Idle" };
+export const NODE_TEXT = { ok: "Healthy", warn: "Needs a look", problem: "Problem", unknown: "Waiting", idle: "Asleep" };
+
+export const asleepText = (node) => `Asleep, last seen ${node.lastSuccess ? ago(node.lastSuccess) : "before the hub started"}`;
+
+// What a mute covers, in words: "alerts on nas", "alerts matching check:*", or both.
+export const muteScope = (mute) =>
+  "alerts" + (mute.node ? ` on ${mute.node}` : "") + (mute.match ? ` matching ${mute.match}` : "");
+
+// An SSH node whose forced command found no reader or no python3: an appliance lost it at reboot (or its Python
+// plugin is not back yet), or someone removed it.
+export const READER_MISSING = "its reader is missing (rebooted?) - run ssh-add again";
 
 // Everything that needs the user's attention, most severe first.
 export function attentionItems(data) {
   const items = [];
   for (const node of data.nodes || []) {
     const name = node.name || node.id;
+    if (node.asleep) continue; // shown grey on its card, not as something to fix
     if (node.status === "offline") {
       const text = node.error === "host_key_changed" ? `${name}: SSH host key changed; LabMon will not connect until you check it`
-        : node.error === "password_refused" ? `${name}: its collector refused LabMon's password` : `${name} is unreachable`;
+        : node.error === "password_refused" ? `${name}: its collector refused LabMon's password`
+        : node.error === "reader_missing" ? `${name}: ${READER_MISSING}` : `${name} is unreachable`;
       items.push({ level: "problem", node: node.id, text, since: node.lastSuccess });
     } else if (node.status === "stale") {
-      items.push({ level: "warn", node: node.id, text: `${name} stopped reporting`, since: node.lastSuccess });
+      const text = node.error === "reader_missing" ? `${name}: ${READER_MISSING}` : `${name} stopped reporting`;
+      items.push({ level: "warn", node: node.id, text, since: node.lastSuccess });
     } else {
       for (const issue of nodeIssues(node)) items.push({ ...issue, node: node.id, text: `${name}: ${issue.text}` });
     }
@@ -122,7 +157,7 @@ export function attentionItems(data) {
     if (project.status === "done") continue;
     for (const ref of project.services || []) {
       const found = services.get(ref);
-      if (found && (serviceLevel(found.s) === "problem" || found.node.status === "offline")) {
+      if (found && !found.node.asleep && (serviceLevel(found.s) === "problem" || found.node.status === "offline")) {
         items.push({ level: "problem", project: project.id, text: `${project.name} is affected: ${ref.split("/").slice(1).join("/")} on ${found.node.name || found.node.id} is down` });
       }
     }

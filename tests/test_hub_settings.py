@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import stat
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -103,6 +104,11 @@ class SettingsServiceTests(unittest.TestCase):
         self.assertEqual(health["level"], "warn")
         self.app.collector.last_cycle = {"finishedAt": self.service.clock(), "seconds": 0.4, "error": None}
         self.assertIn("Polling on schedule", [c["title"] for c in self.service.health()["checks"]])
+        self.app.collector.due = {self.app.node_config[0]["id"]: time.monotonic() - 3 * self.app.collector.poll_seconds}
+        late = [c for c in self.service.health()["checks"] if c["title"] == "Nodes read late"]
+        self.assertEqual(len(late), 1)
+        self.assertIn(self.app.node_config[0]["id"], late[0]["detail"])
+        self.app.collector.due = {}
         os.chmod(self.path, 0o644)
         self.assertIn("The config file is readable by others", [c["title"] for c in self.service.health()["checks"]])
         self.assertEqual(self.service.summary()["level"], "warn")
@@ -177,7 +183,7 @@ class SettingsHTTPTests(unittest.TestCase):
         with patch.object(serve.OverviewHandler, "_from_hub_machine", return_value=False):
             status, refused, _ = self.request("PATCH", "/api/settings", body, origin)
             self.assertEqual(status, 403)
-            self.assertIn("only on the hub itself", refused["error"]["message"])
+            self.assertIn("only from the hub machine", refused["error"]["message"])
             self.assertEqual(self.request("POST", "/api/projects", {"name": "Still open"}, origin)[0], 201)
         self.assertEqual(self.request("PATCH", "/api/settings", body, origin)[0], 200)
         self.assertEqual(self.request("GET", "/api/overview")[1]["viewer"]["scope"], "tailnet")

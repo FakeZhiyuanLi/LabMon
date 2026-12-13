@@ -110,7 +110,7 @@ export function setOption(widget, name, rule, raw) {
   let value = raw;
   if (rule.type === "int") value = raw === "" || raw === null ? undefined : Number(raw);
   else if (rule.type === "enum" || rule.type === "item" || rule.type === "node" || rule.type === "string") value = raw === "" ? undefined : raw;
-  else if (rule.type === "enum-list" || rule.type === "node-list") value = Array.isArray(raw) && raw.length ? raw : undefined;
+  else if (["enum-list", "node-list", "tag-list"].includes(rule.type)) value = Array.isArray(raw) && raw.length ? raw : undefined;
   if (value === undefined && !rule.required) delete widget[name];
   else widget[name] = value === undefined ? "" : value;
 }
@@ -232,6 +232,14 @@ function optionField(name, rule, value, data, id, catalog) {
     case "node-list":
       control = boxes(nodes, value) + `<small class="field-help">None checked means every node.</small>`;
       break;
+    case "tag-list": {
+      // The tags the registry gives nodes, plus any the widget already names.
+      const tags = [...new Set([...(data.nodes || []).flatMap((n) => n.tags || []), ...(Array.isArray(value) ? value : [])])].sort();
+      control = tags.length
+        ? boxes(tags.map((t) => [t, t]), value) + `<small class="field-help">None checked means any tags.</small>`
+        : `<p class="muted-note">No node has tags yet. Add a "tags" list to nodes in the registry (nodes.json).</p>`;
+      break;
+    }
     case "item":
       control = select((data.projects || []).map((p) => [p.id, p.name]), true, "Any project");
       break;
@@ -252,7 +260,7 @@ function optionField(name, rule, value, data, id, catalog) {
     default:
       control = `<input id="${id}" ${attrs} maxlength="80" value="${esc(value ?? "")}">`;
   }
-  const grouped = ["enum-list", "node-list", "links", "checks"].includes(rule.type);
+  const grouped = ["enum-list", "node-list", "tag-list", "links", "checks"].includes(rule.type);
   return grouped
     ? `<fieldset class="field"><legend>${esc(label)}</legend>${help}${control}</fieldset>`
     : `<label class="field" for="${id}"><span>${esc(label)}</span>${control}${help}</label>`;
@@ -279,7 +287,7 @@ function proposeSection(ed, catalog) {
   const list = (items) => `<ul class="problem-list">${items.map((p) => `<li><code>${esc(p.path)}</code> ${esc(p.message)}</li>`).join("")}</ul>`;
   const result = ed.result
     ? `<div class="callout callout-ok"><div><strong>Proposal ${esc(ed.result.id)} is ready.</strong> Nothing has changed yet. ` +
-      `<a href="${esc(ed.result.preview)}" target="_blank" rel="noopener">Open the preview</a>, then apply it on the hub:` +
+      `<a href="${esc(String(ed.result.preview).replace(/^\/+/, ""))}" target="_blank" rel="noopener">Open the preview</a>, then apply it on the hub:` +
       `<div class="copy-row"><input id="layout-apply-cmd" readonly value="${esc(ed.result.apply)}" data-select-all aria-label="Command to apply the proposal"><button type="button" class="btn small" data-copy="#layout-apply-cmd">Copy</button></div>` +
       (ed.result.warnings?.length ? `<p class="muted-note">Warnings:</p>${list(ed.result.warnings)}` : "") +
       `</div></div>`
