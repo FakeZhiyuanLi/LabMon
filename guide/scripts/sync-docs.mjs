@@ -3,6 +3,7 @@
 //   ../docs/agent-guide.md  -> src/content/docs/agents/agent-guide.md
 //   ../docs/providers.md    -> src/content/docs/agents/providers.md
 //   ../docs/operations.md   -> src/content/docs/operations/running.md
+//   ../docs/notifications.md -> src/content/docs/operations/notifications.md
 //   ../scripts/dashboard_spec.py -> src/content/docs/reference/widgets.md
 //   labmon --help                -> src/content/docs/reference/commands.md
 //
@@ -22,6 +23,7 @@ const pages = [
 	{ from: 'docs/agent-guide.md', to: 'agents/agent-guide.md' },
 	{ from: 'docs/providers.md', to: 'agents/providers.md' },
 	{ from: 'docs/operations.md', to: 'operations/running.md' },
+	{ from: 'docs/notifications.md', to: 'operations/notifications.md' },
 ];
 
 // Where a link to another repo file goes in the guide.
@@ -29,6 +31,7 @@ const routes = {
 	'agent-guide.md': '/agents/agent-guide/',
 	'providers.md': '/agents/providers/',
 	'operations.md': '/operations/running/',
+	'notifications.md': '/operations/notifications/',
 	'../README.md#security-model': '/reference/security/',
 };
 
