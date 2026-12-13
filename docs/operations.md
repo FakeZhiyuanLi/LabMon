@@ -149,15 +149,89 @@ The **Settings** page (or <kbd>g</kbd> <kbd>m</kbd>) has three tabs:
   (mode 0600), applies it at once and records the change in the activity
   feed. The hub refuses a save that is based on an older file (another
   editor, or a change by hand). **Send a test** sends a test notification
-  (once every 30 seconds).
+  (once every 30 seconds). On a hub without an access policy, settings can be
+  changed only from the hub machine: a browser on it at
+  `http://127.0.0.1:8187/`, or through an SSH tunnel to it, when `bind` is
+  `127.0.0.1`. Elsewhere the page shows them read-only and says why; edit
+  `config.json` on the hub instead.
 - **Setup:** the commands to connect agents, the registered nodes and how each
   is reached, and the common commands on the hub.
 
 The access policy, notification targets (they hold secrets), the bind address
-and port, the public endpoint, the SSH key and the paths are shown read-only.
+and port, `public_origins`, the public endpoint, the SSH key and the paths are
+shown read-only.
 Change them in the config file on the hub, then restart the hub (see
 [Restart the hub](#restart-the-hub)). The Health tab says when the file was
 changed but not applied.
+
+## Access tokens
+
+An access token lets an agent or script that Tailscale cannot identify use
+`/mcp` (and the agent hooks) and the API: a tagged server, a machine off the
+tailnet, or any caller of a hub without Tailscale. Tokens work only on a hub
+with an access policy. On the hub:
+
+```sh
+labmon token add ci-server --role write   # prints the token once
+labmon token list                         # names, roles, when made; never the tokens
+labmon token revoke ci-server             # refused from the next request on
+```
+
+The client sends it as `Authorization: Bearer <token>`. A token has the role
+it was made with, whatever the access policy says. A wrong or revoked token
+is refused outright: the hub never falls back to the caller's Tailscale
+identity. The hub keeps only a hash of each token, in `access-tokens.json`
+next to the config (mode 0600, included in `labmon backup`; `access.tokens`
+in the config moves it). Changes take effect without a restart.
+`labmon mcp-config` prints agent settings that use a token. For the agent
+hooks, set `LABMON_TOKEN` in the hook's environment, for example
+`LABMON_TOKEN=$(cat ~/.config/labmon/token) python3 .../labmon_context.py --url ...`.
+
+## Behind a reverse proxy, tailscale serve or a path prefix
+
+The hub accepts requests only for its own name or address. To open it through
+another address, list that address in `public_origins` in the config and
+restart the hub:
+
+```json
+"public_origins": ["https://hub.example-tailnet.ts.net", "https://example.com/labmon"]
+```
+
+- The `Host` and `Origin` checks accept these addresses, and links that LabMon
+  gives agents (previews, `labmon mcp-config`) use the first one.
+- A path such as `/labmon` is a prefix: the proxy must strip it before it
+  forwards the request, and you open `https://example.com/labmon/` with the
+  trailing slash. The dashboard uses only relative links.
+- Who the caller is still comes from the hub's own checks, not from the proxy.
+  A proxy on the hub machine connects from `127.0.0.1`, so with an access
+  policy its users get the `"local"` role; without a policy they can change
+  settings too. Do not give `"local"` more than you would give everyone who
+  can reach the proxy.
+
+**tailscale serve (HTTPS on your tailnet).** `tailscale serve` passes on the
+caller's Tailscale login in the `Tailscale-User-Login` header. LabMon trusts
+that header only when you turn it on, and only for connections from
+`127.0.0.1`:
+
+```json
+"bind": "127.0.0.1",
+"public_origins": ["https://hub.example-tailnet.ts.net"],
+"access": {"users": {"you@example.com": "write", "*": "read"}, "tailscale_serve": true}
+```
+
+```sh
+tailscale serve --bg --https=443 http://127.0.0.1:8187
+```
+
+Then open `https://hub.example-tailnet.ts.net/`. With `tailscale_serve` on,
+`"local"` no longer applies: a request to `127.0.0.1` without the header
+(tagged devices and Funnel traffic get none) is refused unless it has an
+access token. Tagged devices therefore need a token through serve; a
+`"tag:<name>"` entry works only when they connect to the hub directly.
+Another account on the hub machine could send the header itself, so turn this
+on only on a hub whose local accounts you trust. Do not point `tailscale serve`
+at the hub's Tailscale address instead of `127.0.0.1`: the hub would then see
+every caller as the hub machine itself.
 
 ## Last activity and sunsetting
 
@@ -313,8 +387,8 @@ labmon export > labmon-export.json    # projects, tasks, notes, layouts as JSON
 ```
 
 A backup holds a consistent copy of the database (safe while the hub runs),
-the config, the node registry and the collector passwords. Metric history is
-kept in it too.
+the config, the node registry, the collector passwords and the access-token
+hashes (if there are any). Metric history is kept in it too.
 
 > [!CAUTION]
 > A backup includes your notification secrets and collector passwords, so
@@ -421,7 +495,8 @@ need the data (take a backup first).
 |---|---|
 | The hub does not start | `journalctl --user -u labmon-hub -n 50` (Linux) or `~/Library/Logs/labmon-hub.log` (macOS). Config errors name the key. With `"bind": "tailscale"` the hub waits until Tailscale has an address, and the service tries again every 10 seconds. |
 | The dashboard does not load | Use the full address, `http://<hub_node>.<tailnet_domain>:8187/`, or the hub's Tailscale IP, from a device on your tailnet. Check that the hub runs (`curl http://<hub_node>.<tailnet_domain>:8187/healthz` answers `{"ok": true, ...}`) and that your Tailscale ACLs let your device reach port 8187. A Mac hub runs only while you are logged in. |
-| `origin_denied` | The address in the browser is not the hub's own. The hub accepts only its full tailnet name or its Tailscale IP, on its own port: not a short name such as `http://hub:8187/`, a LAN address or a proxy. A hub on `127.0.0.1` accepts `localhost`; through an SSH tunnel, use the same port on both ends. |
+| `origin_denied` | The address in the browser is not the hub's own. The hub accepts its full tailnet name or its Tailscale IP, on its own port, and the addresses in `public_origins`: not a short name such as `http://hub:8187/`, or a proxy or LAN address that is not listed (see [Behind a reverse proxy](#behind-a-reverse-proxy-tailscale-serve-or-a-path-prefix)). A hub on `127.0.0.1` accepts `localhost`; through an SSH tunnel, use the same port on both ends. |
+| `invalid_token` | The request has an `Authorization: Bearer` token that the hub does not know: mistyped, revoked, or made on another hub. `labmon token list` on the hub shows the tokens it accepts. |
 | `forbidden` | Your Tailscale login's role does not allow this. See the roles in [the security model](../README.md#security-model). |
 | The hub stops after you log out (Linux) | Run `loginctl enable-linger "$(id -un)"` once on the hub. |
 | A node is "not reporting" | `labmon node <id>` shows the last error. `password_refused` means the node's collector has a password the hub does not have (for example after restoring an old backup): build an update bundle with `--rekey` and run `prepare_node.py update` on the node (see [Upgrade the readers and Glances on a node](#upgrade-the-readers-and-glances-on-a-node)). `timeout` or `unreachable` means the hub cannot reach the collector port: check your Tailscale ACLs, a firewall on the node, which must let the collector port in on the Tailscale interface (`prepare_node.py check` prints the command for the node's firewall; firewalld: `sudo firewall-cmd --permanent --add-port=61208/tcp && sudo firewall-cmd --reload`, with `--zone=<zone>` added when `firewall-cmd --get-zone-of-interface=tailscale0` names one; ufw: `sudo ufw allow in on tailscale0 to any port 61208 proto tcp`; NixOS: `networking.firewall.interfaces.tailscale0.allowedTCPPorts = [ 61208 ];`. To let the whole tailnet reach every port instead: `--zone=trusted --add-interface=tailscale0`, `ufw allow in on tailscale0` or `networking.firewall.trustedInterfaces = [ "tailscale0" ];`), and whether the node's collector (`labmon-agent`) runs: `systemctl --user status labmon-agent` on the node. On a Linux node, run `loginctl enable-linger "$(id -un)"` once so it keeps running after you log out. Its log: `journalctl --user -u labmon-agent` (Linux) or `~/.local/state/labmon-agent/glances.err.log` (macOS). |
@@ -431,6 +506,7 @@ need the data (take a backup first).
 | A health check says "Not allowed" | The host is neither a registered node nor in `check_hosts` in the hub config. |
 | A health check says "Not checked" | The layout and the catalog together hold more checks than the hub runs (130), which only an older version could save. The hub runs the layout's checks first and the catalog's last, so the checks it skips are usually catalog cards. Remove health URLs from catalog cards (or retire cards) until 30 or fewer distinct URLs remain, and trim the layout to 100 or fewer distinct check URLs. The hub log says how many checks it skipped. |
 | No alerts arrive | `labmon alerts test` reports each target's result. Check that Settings → Health shows a target and the last delivery, that alerts are not turned off, and that the rule is on. Rules wait before they fire (for example 5 minutes for a node that stops reporting). |
-| "Open to your tailnet" (or "your network") in the header | The hub has no access policy, so everyone who can reach it can edit projects and tasks; settings can be changed only on the hub itself. See [the security model](../README.md#security-model). |
+| "Open to your tailnet" (or "your network") in the header | The hub has no access policy, so everyone who can reach it can edit projects and tasks. Settings can be changed only from the hub machine (on a hub bound to `127.0.0.1`: a browser on it, or an SSH tunnel to it), or by editing `config.json` on the hub. See [the security model](../README.md#security-model). |
+| "may not view this LabMon" for a tagged device | Tagged devices act for no user, so `"*"` does not cover them. Give the tag a role in `access.users`, for example `"tag:server": "read"`, or give the agent on it an [access token](#access-tokens). |
 | "Lowering history ... cannot be brought back" when saving settings | A shorter `history_days` deletes the older hourly averages at the next poll. Confirm only if you mean it. |
 | The installer says the hub "did not stay up" | It printed the hub's last log lines: usually Tailscale not logged in, or a config error. Fix that and run `deploy/install-hub.sh` again. |

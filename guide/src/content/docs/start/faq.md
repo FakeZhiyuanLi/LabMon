@@ -26,7 +26,8 @@ need it. Install the hub with `deploy/install-hub.sh --no-tailscale`: it
 listens on `127.0.0.1`, you open it through an SSH tunnel, and you add
 machines over SSH. Without Tailscale, LabMon cannot tell people apart:
 everyone who comes through the tunnel has write access, and agents on other
-machines reach remote MCP and the Agents page's hooks only through a tunnel.
+machines reach remote MCP and the Agents page's hooks only through a tunnel
+(with write access, or the role of an access token they send).
 See
 [Without Tailscale](/start/install/#without-tailscale). Headscale works like
 Tailscale.
@@ -79,8 +80,9 @@ the internet. LabMon uses the internet only to:
 
 Do not. The dashboard binds only to the hub's Tailscale address, and Tailscale
 is its only login. It refuses wildcard and public addresses, and it refuses
-requests through a proxy or another name. Reach it through your tailnet (or an
-SSH tunnel) instead. The
+requests through a proxy or another name unless you list that address in
+`public_origins` (meant for `tailscale serve` and proxies inside your
+network). Reach it through your tailnet (or an SSH tunnel) instead. The
 optional chat-app endpoint is the only part meant for the internet, and it can
 only read and propose. See the [security model](/reference/security/).
 

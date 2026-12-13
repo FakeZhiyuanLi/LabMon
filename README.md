@@ -191,7 +191,7 @@ this:
 |---|---|
 | `tailnet_domain` | Your MagicDNS suffix (see the DNS page of the Tailscale admin console). Optional when `bind` is an address (a hub without Tailscale). |
 | `hub_node` | The hub's Tailscale machine name. `http://<hub_node>.<tailnet_domain>:<port>/` becomes an accepted origin. |
-| `bind` | `"tailscale"` (default) binds to this machine's Tailscale IPv4 address only. A specific private address is also accepted: `127.0.0.1` for a hub without Tailscale (reached through an SSH tunnel), or a LAN address (only with no `access` block, so anyone on that network can change projects and tasks; see [Without Tailscale](#without-tailscale)). Wildcard (`0.0.0.0`, `::`) and public addresses are refused. |
+| `bind` | `"tailscale"` (default) binds to this machine's Tailscale IPv4 address only. A specific private address is also accepted: `127.0.0.1` for a hub without Tailscale (reached through an SSH tunnel), or a LAN address (with no `access` block anyone on that network can change projects and tasks; with one, only agents and scripts with an access token get in; see [Without Tailscale](#without-tailscale)). Wildcard (`0.0.0.0`, `::`) and public addresses are refused. |
 | `port` | The dashboard port. |
 | `state_dir` | Where the SQLite tracker and enrollment receipts are kept. |
 | `node_user` | The default SSH user on nodes, used as `node_user@<node>.<tailnet_domain>`. |
@@ -200,7 +200,8 @@ this:
 | `poll_seconds` | The collection interval (default `15`). |
 | `check_hosts` | Optional. Extra hosts that `http-check` widgets may probe, besides registered nodes (for example `["nas.lan"]`). At most 50. |
 | `public_mcp` | Optional, off by default. `{"base_url": "https://hub.<tailnet>.ts.net", "port": 8188}` starts a separate listener for chat apps (OAuth, read and propose only). See [docs/providers.md](docs/providers.md#chat-apps-chatgpt-claudeai-grok-and-others). |
-| `access` | Gives Tailscale logins (`user@example.com`, or a plain user name with Headscale) a role (`read`, `propose` or `write`) and turns on remote MCP at `/mcp`. `write` also changes Settings, alerts included. The installer sets your own login to `write` (on a hub without Tailscale, `"local"`: the hub machine itself, on `127.0.0.1`). Logins and `"*"` need Tailscale. Without `access`, anyone who can reach the hub can edit projects and tasks, and only the hub itself can change settings (the header then says "Open to your tailnet", or "Open to your network" on a hub without Tailscale). See [the agent guide](docs/agent-guide.md#remote-mcp-inside-your-tailnet). |
+| `access` | Gives Tailscale logins (`user@example.com`, or a plain user name with Headscale) a role (`read`, `propose` or `write`) and turns on remote MCP at `/mcp`. `write` also changes Settings, alerts included. The installer sets your own login to `write` (on a hub without Tailscale, `"local"`: the hub machine itself, on `127.0.0.1`). `"tag:<name>"` gives every tagged device with that tag a role. Logins, tags and `"*"` need Tailscale. Optional: `"tokens"`, the file where `labmon token add` keeps access-token hashes (default `access-tokens.json` next to the config), and `"tailscale_serve": true`, which trusts the login that `tailscale serve` passes on (only with `"bind": "127.0.0.1"`). Without `access`, anyone who can reach the hub can edit projects and tasks, and settings can be changed only from the hub machine (a browser on a hub bound to `127.0.0.1`, or an SSH tunnel to it) or in `config.json` (the header then says "Open to your tailnet", or "Open to your network" on a hub without Tailscale). See [the agent guide](docs/agent-guide.md#remote-mcp-inside-your-tailnet). |
+| `public_origins` | Optional. Addresses people open the dashboard at through a reverse proxy, `tailscale serve` or a tunnel, for example `["https://hub.<tailnet>.ts.net", "https://example.com/labmon"]` (at most 10). The Host and Origin checks accept them, a path is a prefix that the proxy strips, and links given to agents use the first one. See [Behind a reverse proxy](docs/operations.md#behind-a-reverse-proxy-tailscale-serve-or-a-path-prefix). |
 | `alerts` | Optional. Alert rules and notification targets (ntfy, webhook, Telegram). Alerts are on with sensible defaults. See [docs/operations.md](docs/operations.md#alerts-and-notifications). |
 | `history_days` | How long hourly averages are kept for the 7-, 30- and 90-day charts (default `90`). |
 | `ssh_key` | The hub's key for SSH nodes (default `ssh/labmon_ed25519` next to the config; created by `ssh-add`). |
@@ -226,7 +227,8 @@ Tailscale is the way LabMon is meant to run. Without it, LabMon still works,
 with these limits: the hub listens on `127.0.0.1` only and you open it through
 an SSH tunnel, anyone who reaches it that way can change things, agents on
 other machines reach remote MCP and the agent hooks only through a tunnel
-(where they have write access), and machines are added over SSH
+(where they have write access, or the role of an
+[access token](docs/operations.md#access-tokens) they send), and machines are added over SSH
 ([2b](#2b-or-add-a-machine-without-tailscale-over-ssh)).
 
 ```sh
@@ -403,6 +405,11 @@ for your hub, and a few prompts to try:
 claude mcp add --scope user labmon -- ssh hub labmon mcp
 ```
 
+On a hub without Tailscale it names the hub machine (`you@hub-machine`), not
+`localhost`. An agent that Tailscale cannot identify (on a tagged server, or
+off the tailnet) can use an [access token](docs/operations.md#access-tokens)
+instead; `labmon mcp-config` prints those settings too.
+
 Besides changing the layout, agents can diagnose: `nodes_status`,
 `node_detail`, `node_history`, `checks_status`, `alerts_list` and
 `tailnet_devices` only read. They can also search the service catalog
@@ -537,7 +544,8 @@ What it does not change:
 | `scripts/mcp_server.py` | The operations as MCP tools: over stdio (`labmon mcp`) and over HTTP (`/mcp`) |
 | `scripts/public_mcp.py`, `scripts/oauth_store.py` | The public endpoint for chat apps: OAuth 2.1 with owner approval |
 | `scripts/health_checks.py` | HTTP health checks for `http-check` widgets, limited to allowed hosts |
-| `scripts/tailnet_identity.py` | Identifies callers with `tailscale whois`; access roles |
+| `scripts/tailnet_identity.py` | Identifies callers with `tailscale whois`; access roles and tag entries |
+| `scripts/access_tokens.py` | Access tokens for agents and scripts Tailscale cannot identify (hashes only) |
 | `integrations/claude-code/` | The Claude Code skill |
 | `integrations/instructions.md` | The same workflow for any agent's instructions file |
 | `docs/providers.md` | Connecting Codex, Gemini CLI, Cursor, VS Code and other agents |
@@ -563,13 +571,18 @@ command-line arguments) and are kept only in the hub's memory.
 
 The security of LabMon rests on these points. Read them before you install it.
 
-1. **Tailscale is the only authentication.** LabMon has no passwords or user
+1. **Tailscale is the main authentication.** LabMon has no passwords or user
    accounts of its own. Without an `access` policy, anyone who can reach the
    hub's port on your tailnet can read every page and can create or edit
    projects, tasks and notes. With a policy, the hub asks its own `tailscaled`
    (`tailscale whois`) who each caller is, and gives them only the role that
    the policy names (`read`, `propose` or `write`). Nothing the client sends
-   can change who it is. The installer writes a policy that gives only your
+   can change who it is, except an access token: agents and scripts that
+   Tailscale cannot identify can send one made on the hub (`labmon token add`;
+   the hub keeps only its hash), and it has the role it was made with. Tagged
+   devices act for no user: `"*"` does not cover them, a `"tag:<name>"` entry
+   does. With `access.tailscale_serve` on, the hub also trusts the login that
+   `tailscale serve` adds, on loopback connections only. The installer writes a policy that gives only your
    own login `write`, and on a tagged machine it stops until you name one.
    The `write` role can also change Settings: turn alerts off, loosen alert
    rules and how often they repeat, change the poll interval and history
@@ -582,7 +595,8 @@ The security of LabMon rests on these points. Read them before you install it.
    without Tailscale it is the only identity that can match. A hub without a
    policy says "Open to your tailnet" (or "Open to your network") in the
    header and warns in its log, and accepts settings changes only from the
-   hub itself. Either way, use
+   hub machine (`127.0.0.1`); on a hub bound to a Tailscale or LAN address,
+   change them in `config.json`. Either way, use
    [Tailscale ACLs/grants](https://tailscale.com/kb/1018/acls) to limit who can
    reach `hub:8187` and the nodes' collector port: `labmon setup acl` prints
    grants for your hub and nodes. (Node collectors also have a password of
