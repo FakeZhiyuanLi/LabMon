@@ -96,7 +96,8 @@ export function nodeLevel(node) {
 
 export const NODE_TEXT = { ok: "Healthy", warn: "Needs a look", problem: "Problem", unknown: "Waiting", idle: "Idle" };
 
-// An SSH node whose forced command found no reader: an appliance lost it at reboot, or someone removed it.
+// An SSH node whose forced command found no reader or no python3: an appliance lost it at reboot (or its Python
+// plugin is not back yet), or someone removed it.
 export const READER_MISSING = "its reader is missing (rebooted?) - run ssh-add again";
 
 // Everything that needs the user's attention, most severe first.

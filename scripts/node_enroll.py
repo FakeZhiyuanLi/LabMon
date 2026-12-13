@@ -509,7 +509,7 @@ def parser():
     r = sub.add_parser("ssh-remove", help="Remove the hub's key and the readers from an SSH node")
     r.add_argument("--target", required=True)
     r.add_argument("--port", type=int, default=22)
-    r.add_argument("--agent-dir", help="The --agent-dir the node was added with, if any")
+    r.add_argument("--agent-dir", help="Where the readers are (default: the folder in the hub's key line on the node)")
     return p
 
 

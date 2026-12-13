@@ -307,7 +307,8 @@ info = {"system": platform.system(), "release": platform.release(), "machine": p
         "init": "systemd" if os.path.isdir("/run/systemd/system") else "openrc" if shutil.which("rc-service") else
                 "runit" if shutil.which("sv") else "launchd" if platform.system() == "Darwin" else "unknown",
         "containers": [t for t in ("docker", "podman", "incus") if shutil.which(t)],
-        "free": shutil.disk_usage(os.path.expanduser("~")).free, "newerPython": None}
+        "free": shutil.disk_usage(os.path.expanduser("~")).free, "newerPython": None,
+        "appliance": "Unraid" if os.path.exists("/etc/unraid-version") else "TrueNAS" if os.path.exists("/usr/bin/midclt") else None}
 if sys.version_info[:2] < MINIMUM:
     search = os.pathsep.join([os.environ.get("PATH", ""), os.path.expanduser("~/.local/bin"), "/usr/local/bin", "/opt/homebrew/bin"])
     for name in ("python3.14", "python3.13", "python3.12", "python3.11", "python3.10", "python3.9"):
@@ -355,7 +356,15 @@ def evaluate_remote(info):
     report.add("services", "info", f"Services can come from {info.get('init')}" + (f"; containers from {', '.join(info['containers'])}" if info.get("containers") else "") + ".")
     if system == "Darwin":
         report.add("remote-login", "info", "macOS: Remote Login must stay on for the hub to read it.")
+    if info.get("appliance") in APPLIANCE_AGENT_DIR:
+        report.add("appliance", "info", f"{info['appliance']}: the home folder does not survive a reboot or an update, so "
+                                        f"ssh-add needs --agent-dir {APPLIANCE_AGENT_DIR[info['appliance']]} (see the guide's "
+                                        "NAS appliances page).")
     return report
+
+
+# Where an appliance keeps files across a reboot (Unraid) or a system update (TrueNAS: a dataset on a pool).
+APPLIANCE_AGENT_DIR = {"Unraid": "/boot/config/labmon", "TrueNAS": "/mnt/<pool>/labmon"}
 
 
 def ssh_check(target, port=22, runner=subprocess.run):
@@ -391,6 +400,7 @@ def ssh_check(target, port=22, runner=subprocess.run):
                     "your key only prints LabMon's manifest). Use an account or key with a normal shell."}]}
     report = evaluate_remote(info)
     add = f"python3 scripts/node_enroll.py ssh-add <id> --target {target} --role \"...\"" + (f" --port {port}" if port != 22 else "")
+    add += f" --agent-dir {APPLIANCE_AGENT_DIR[info['appliance']]}" if info.get("appliance") in APPLIANCE_AGENT_DIR else ""
     return {"verdict": report.verdict(), "role": "ssh-node", "target": target, "machine": info, "checks": report.checks,
             "next": f"{add} --check. Show the owner its summary and host-key fingerprint; only if they approve, run it again "
                     "with --yes instead of --check." if report.verdict() != "incompatible" else

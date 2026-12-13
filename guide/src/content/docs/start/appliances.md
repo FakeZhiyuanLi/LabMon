@@ -33,10 +33,20 @@ python3 scripts/labmon.py setup ssh-check root@tower.lan
 ## If a NAS shows "reader missing"
 
 The hub's key still logs in, but the readers (or `python3`) are gone, for
-example after a reboot or a system update. Run the same `ssh-add` command
-again on the hub. For a node that is already registered, it reinstalls the
-readers and the key line and keeps the registry record. Use the same
-`--target` and `--agent-dir` as before.
+example after a reboot or a system update. If `python3` comes from a plugin
+that installs it at boot, wait until it is back. Otherwise run `ssh-add`
+again on the hub with the same id and `--target`. For a node that is already
+registered, it reinstalls the readers and the key line and keeps the registry
+record. It reads the readers' folder from the hub's key line on the NAS, so
+you do not have to give `--agent-dir` again.
+
+## The readers' folder must be private
+
+The hub runs the readers in the `--agent-dir` folder as the SSH user (often
+root) at every poll. So `ssh-add` refuses a folder that another user owns, or
+that a user other than the SSH user can write, and the same for the folders
+above it (unless they are like `/tmp`, with the sticky bit). Shares such as
+Unraid's `/mnt/user` are writable by other users: do not use them.
 
 ## Unraid
 
@@ -65,8 +75,8 @@ readers and the key line and keeps the registry record. Use the same
 ## TrueNAS SCALE
 
 - A TrueNAS update replaces the system, so keep the readers on a pool. Create
-  a dataset (for example `tank/labmon`) that the hub's SSH user owns, and add
-  `--agent-dir /mnt/tank/labmon`.
+  a dataset (for example `tank/labmon`) that the hub's SSH user owns and that
+  no other user can write, and add `--agent-dir /mnt/tank/labmon`.
 - SCALE has Python 3, so you install nothing else.
 - Root login over SSH is off by default. Use the admin user, or another user
   with a home folder on a pool, and turn on the SSH service.

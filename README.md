@@ -627,6 +627,10 @@ The security of LabMon rests on these points. Read them before you install it.
    the manifest, and the node agent installs the hub's key with `restrict`
    and a forced `cat` of that manifest, so the key opens no shell. You can
    remove that line from `~/.ssh/authorized_keys` once the node is enrolled.
+   The collector's service has `NoNewPrivileges` and resource limits but no
+   file-system sandbox (in a user service that sandbox hides other users'
+   processes and stops rootless Podman), so Glances can write wherever the
+   node's user can, `~/.ssh` included.
 6. **Only the hub applies layout changes.** Agents and people with the
    `propose` or `write` role can submit proposals over HTTP (`/mcp`, or the
    dashboard's layout editor, which posts to `/api/dashboard/proposals` with

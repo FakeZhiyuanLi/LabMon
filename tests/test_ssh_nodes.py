@@ -179,6 +179,7 @@ class SshAddTests(unittest.TestCase):
         listing = f"# Host nas.lan found: line 3\nnas.lan ssh-rsa {'A' * 60}\n|1|hashed= {HOST_KEY}\n"
         runner = lambda argv, **kw: types.SimpleNamespace(returncode=0, stdout=listing)
         self.assertEqual(node_ssh.known_host_key("nas.lan", 22, runner), HOST_KEY)
+        self.assertEqual(node_ssh.known_host_keys("nas.lan", 22, runner), [HOST_KEY, f"ssh-rsa {'A' * 60}"])
         with self.assertRaises(node_ssh.SshAddError):
             node_ssh.known_host_key("new.lan", 22, lambda argv, **kw: types.SimpleNamespace(returncode=1, stdout=""))
         with self.assertRaises(node_ssh.SshAddError):
@@ -264,6 +265,68 @@ class SshAddTests(unittest.TestCase):
             self.assertFalse((agent / "read_node.py").exists())
             self.assertTrue((agent / "services.json").exists())  # an edited list stays
 
+    def test_running_ssh_add_again_without_agent_dir_keeps_the_folder_in_the_key_line(self):
+        # The dashboard says "run ssh-add again": without --agent-dir that must not move an Unraid node back to /root.
+        hub = "ssh-ed25519 AAAAhub labmon-hub@hub"
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as flash:
+            agent = Path(flash) / "config/labmon"
+            self.assertTrue(self.run_script(node_ssh.installer_script("install", hub, str(agent)), home, path="/usr/bin:/bin")["ok"])
+            (agent / "read_node.py").unlink()  # what a reboot did
+            again = self.run_script(node_ssh.installer_script("install", hub), home, path="/usr/bin:/bin")
+            self.assertTrue(again["ok"], again)
+            self.assertEqual((again["agentDir"], again["movedFrom"]), (str(agent), None))
+            self.assertTrue((agent / "read_node.py").is_file())
+            self.assertFalse((Path(home) / ".local/share/labmon-agent").exists())
+            keys = (Path(home) / ".ssh/authorized_keys").read_text()
+            self.assertEqual(keys.count("AAAAhub"), 1)
+            self.assertIn(f"-B {agent}/read_node.py --config {agent}/services.json\" ssh-ed25519 AAAAhub", keys)
+            self.assertEqual(self.run_script(node_ssh.installer_script("check", hub), home, path="/usr/bin:/bin")["agentDir"], str(agent))
+            # an explicit --agent-dir still moves it, and says from where
+            other = Path(flash) / "labmon2"
+            moved = self.run_script(node_ssh.installer_script("install", hub, str(other)), home, path="/usr/bin:/bin")
+            self.assertEqual((moved["agentDir"], moved["movedFrom"]), (str(other), str(agent)))
+            removed = self.run_script(node_ssh.installer_script("remove", hub), home, path="/usr/bin:/bin")
+            self.assertEqual(removed["keyLinesRemoved"], 1)
+            self.assertFalse((other / "read_node.py").exists())
+
+    def test_agent_dir_that_other_users_can_write_is_refused(self):
+        # The hub runs the readers there as the SSH user (root on Unraid) at every poll.
+        hub = "ssh-ed25519 AAAAhub labmon-hub@hub"
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as disk:
+            shared = Path(disk) / "shared"
+            shared.mkdir()
+            shared.chmod(0o777)
+            group = Path(disk) / "group"
+            group.mkdir()
+            group.chmod(0o770)
+            sticky = Path(disk) / "tmp"
+            sticky.mkdir()
+            sticky.chmod(0o1777)
+            for action, folder, why in (("install", shared / "labmon", f"{shared} can be written by other users"),
+                                        ("check", shared / "labmon", f"{shared} can be written by other users"),
+                                        ("install", group, f"{group} can be written by other users")):
+                with self.subTest(action=action, folder=folder):
+                    found = self.run_script(node_ssh.installer_script(action, hub, str(folder)), home, path="/usr/bin:/bin")
+                    self.assertFalse(found["ok"])
+                    self.assertIn(why, found["error"])
+                    self.assertFalse((folder / "read_node.py").exists())
+                    self.assertFalse((Path(home) / ".ssh/authorized_keys").exists())
+            found = self.run_script(node_ssh.installer_script("install", hub, str(sticky / "labmon")), home, path="/usr/bin:/bin")
+            self.assertTrue(found["ok"], found)  # like /tmp: no one else can rename our folder there
+            self.assertEqual((sticky / "labmon").stat().st_mode & 0o777, 0o700)
+
+    def test_installer_finishes_where_the_file_system_refuses_chmod(self):
+        # Unraid's flash drive is FAT; recent releases keep root's ~/.ssh there too.
+        no_chmod = ("import pathlib\n"
+                    "def refuse(self, *args, **kwargs):\n"
+                    "    raise PermissionError(1, 'Operation not permitted')\n"
+                    "pathlib.Path.chmod = refuse\n")
+        with tempfile.TemporaryDirectory() as home:
+            script = no_chmod + node_ssh.installer_script("install", "ssh-ed25519 AAAAhub labmon-hub@hub")
+            found = self.run_script(script, home, path="/usr/bin:/bin")
+            self.assertTrue(found["ok"], found)
+            self.assertIn("AAAAhub", (Path(home) / ".ssh/authorized_keys").read_text())
+
     def test_agent_dir_must_be_a_plain_absolute_path(self):
         for bad in ("boot/labmon", "/boot/my labmon", "/boot/../root", "/boot/x;rm", '/boot/"x', "/"):
             with self.subTest(agent_dir=bad), self.assertRaises(node_ssh.SshAddError):
@@ -331,6 +394,40 @@ class SshAddTests(unittest.TestCase):
             with self.assertRaises(node_ssh.SshAddError) as caught:
                 node_ssh.ssh_add("new", config=config, target="admin@other.lan", role=None, runner=runner, registry_ops=ops)
             self.assertIn("--role is required", str(caught.exception))
+
+    def test_ssh_add_again_finds_the_pinned_key_among_all_known_keys(self):
+        ecdsa = "ecdsa-sha2-nistp256 " + "E" * 60
+        with tempfile.TemporaryDirectory() as temp:
+            config = types.SimpleNamespace(registry=Path(temp) / "nodes.json", ssh_key=Path(temp) / "key", hub_node="hub", state_dir=Path(temp))
+            Path(temp, "key").write_text("private")
+            Path(temp, "key.pub").write_text("ssh-ed25519 AAAAhub labmon-hub@hub\n")
+            trusted = []
+
+            def runner(argv, **kw):
+                if argv[:2] == ["ssh-keygen", "-F"]:  # the operator later also accepted the node's ed25519 key
+                    return types.SimpleNamespace(returncode=0, stdout=f"nas.lan {ecdsa}\nnas.lan {OTHER_KEY}\n")
+                if argv[:2] == ["ssh-keygen", "-lf"]:
+                    return types.SimpleNamespace(returncode=0, stdout="256 SHA256:abc nas (ECDSA)\n")
+                return completed(stdout=json.dumps({"ok": True, "agentDir": "/root/.local/share/labmon-agent"}).encode())
+
+            class FakeReader:
+                def __init__(self, state_dir, key):
+                    pass
+
+                def update(self, nodes):
+                    trusted.extend(n["ssh_host_key"] for n in nodes)
+
+                def __call__(self, node):
+                    return READING
+
+            def write(path, doc):
+                raise AssertionError("reinstalling leaves the registry alone")
+            pinned = ssh_node(ssh_host_key=ecdsa.replace(" ", "  ") + " root@nas")
+            result = node_ssh.ssh_add("nas", config=config, target="admin@nas.lan", role="New role", name="New name", runner=runner,
+                                      reader_factory=FakeReader, registry_ops=(lambda path: {"schema": 1, "nodes": [pinned]}, None, write))
+            self.assertTrue(result["reinstalled"])
+            self.assertEqual(trusted, [ecdsa])  # the pinned key, not the stronger one
+            self.assertIn("--name and --role not applied: a reinstall keeps the registry record", "\n".join(result["summary"]))
 
     def test_operator_ssh_blames_ssh_only_when_ssh_failed(self):
         def failing(code, stderr):

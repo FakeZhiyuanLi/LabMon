@@ -529,8 +529,10 @@ def venv_check(venv_python):
 
 def systemd_unit(argv):
     # No PrivateTmp, ProtectSystem or ProtectHome: in a user unit they need a user namespace, in which every other
-    # user's processes show as nobody and rootless Podman cannot run. The collector runs as this user, so those
-    # files are already out of its reach; NoNewPrivileges and the resource limits stay.
+    # user's processes show as nobody and rootless Podman cannot run. The cost: Glances, which listens on the
+    # tailnet, can now write wherever this user can, including ~/.ssh/authorized_keys, ~/.config/systemd/user and
+    # shell start-up files, so a Glances compromise could persist as this user. The collector password, the
+    # tailnet-only bind and the pinned Glances limit that exposure; NoNewPrivileges and the resource limits stay.
     return f"""[Unit]
 Description=LabMon agent: Glances vitals API (Tailscale address only)
 After=network-online.target
