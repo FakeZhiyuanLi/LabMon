@@ -2,6 +2,198 @@
 
 ## Unreleased
 
+**Upgrading from 0.4.1.** Steps to take, in this order. Each is explained in
+the entries below and in "Upgrade" in `docs/operations.md`.
+
+1. **The hub.** Back up (`labmon backup`), then `git pull` in `~/LabMon` and
+   restart the hub (`systemctl --user restart labmon-hub`, or on macOS
+   `launchctl kickstart -k gui/$(id -u)/local.labmon.hub`). The database
+   upgrades itself.
+2. **Every Tailscale (Glances) node** needs an update bundle to get the new
+   readers (storage health, GPUs, crash-looping services, data disks and ZFS
+   pools), the `[amp_storage]` section of `glances.conf` and the new service
+   unit. On the hub:
+
+   ```sh
+   python3 scripts/node_enroll.py update-bundle <id>
+   python3 scripts/node_enroll.py deliver <id>
+   ```
+
+   Then on the node, in the folder `deliver` printed:
+   `python3 prepare_node.py update`. The new unit no longer runs Glances in a
+   systemd sandbox (`PrivateTmp`, `ProtectSystem`, `ProtectHome`): in a user
+   unit that sandbox showed other users' processes as `nobody` and stopped
+   rootless Podman. `NoNewPrivileges` and the CPU, memory and task limits
+   stay, but Glances can now write wherever the node's user can. The unit also
+   checks that the collector's Python environment still runs, and `update`
+   rebuilds it when a distribution upgrade broke it.
+3. **Every SSH node:** run `ssh-add` again with the same id and `--target`
+   (and `--port`, if you used it), for example
+   `python3 scripts/node_enroll.py ssh-add nas --target admin@nas.lan`. For a
+   registered node this reinstalls the readers (now with `read_storage.py`)
+   and keeps the registry record; `--role` is not needed.
+4. **New alert rules are on by default:** `gpu_temperature_c` (90 °C),
+   `pool_degraded` and `smart_failed`. They start to fire once a node's
+   readers are updated. A ZFS pool that is ONLINE but that `zpool status -x`
+   lists with read, write, checksum or data errors counts as degraded until
+   you deal with the errors and run `zpool clear <pool>`. Turn a rule off in
+   Settings or under `alerts.rules` in the config.
+5. **Alerts clear a little below their limit now:** disk 2 points, memory 3
+   points, temperature 3 °C. A disk alert at 90% clears once the disk is
+   below 88%, not as soon as it drops below 90%.
+6. **Hubs without an access policy:** alert mutes, like Settings, can be
+   changed only from the hub machine; other viewers do not see the buttons.
+7. **Hubs with an access policy:** an `Authorization: Bearer lmt_...` header
+   is now a LabMon access token, and a wrong or revoked one gets `401` with no
+   fallback to the caller's Tailscale login. Other bearer values (a proxy's own
+   OAuth or OIDC token) are still ignored. A proxy or `tailscale serve` on the
+   hub that forwards to the hub's Tailscale address is refused (LabMon would
+   otherwise see every caller as the hub's owner); bind the hub to `127.0.0.1`
+   and set `access.tailscale_serve` instead. `labmon setup check` warns about
+   such setups.
+8. **`labmon mcp-config`:** the `over_tailnet` key of its output is now
+   `over_http`, with a `with_token` block. Update scripts that read it.
+9. **The node registry** now uses `tags` and `offline_alert` itself and checks
+   them strictly. A registry that already used either name for something else
+   (for example `"tags": "gpu"` or upper-case tags) is refused at start and on
+   reload, with an error that names the key; fix or rename those values.
+10. **Agent hooks:** run `python3 scripts/labmon.py hooks install --claude`
+    (and/or `--codex`) `--url http://<hub>:8187/mcp` again on each agent
+    machine to copy the current hook scripts and add any hooks you are
+    missing. Hooks on Windows are experimental.
+11. **Fewer disk writes, one trade-off:** uptime counts are kept in memory
+    and written every 10 minutes and when the hub stops normally (`systemctl`,
+    `launchctl`, Ctrl-C). A crash or `kill -9` loses up to 10 minutes of them.
+
+More from testing LabMon in setups unlike its author's: what NAS, laptop,
+multi-user and large labs asked for.
+
+Alerts and notifications:
+
+- **Mute alerts for a while** (maintenance, a move, a node you are fixing).
+  On a node's page choose **Mute alerts** for 1 hour, 8 hours, 1 day or 7
+  days, or on the hub run `labmon alerts mute --node nas --hours 4 --note
+  "disk swap"` or `--match "node:*:service:backup*"`; `labmon alerts mutes`
+  lists them and `labmon alerts unmute ID` ends one (`silence` works as a
+  name too). Muted alerts still fire and show, marked Muted; only their
+  messages are held back. One that still holds when the mute ends is sent
+  then. At most 100 mutes, each up to 720 hours; the activity feed says who
+  muted what.
+- **Laptops and machines that sleep.** Set `"offline_alert": false` on a node
+  in the registry (or a number of minutes, to be told only after that long).
+  Such a node shows grey as **Asleep, last seen ...** instead of as a problem,
+  and `labmon status` and the `nodes_status` tool say `asleep` too.
+- **Alerts say what changed when they clear**, for example "Disk on nas is
+  back below 90%", and a reading that hovers at a limit fires once instead of
+  every few minutes. The alert list keeps what was wrong for a resolved alert,
+  with the resolve text beside it.
+- **Choose what each target gets:** `min_severity`, `kinds` (`node`,
+  `check`, `tls`, `tailnet`, `agent`), `agent_detail`, and **quiet hours**
+  (`"quiet_hours": {"from": "22:00", "to": "07:00"}` under `alerts` or per
+  target). During quiet hours messages are held, not dropped, and go out
+  together when they end; an alert that fired and cleared meanwhile is not
+  sent, and neither is a "waiting for you" message about an agent you already
+  answered. Held messages are kept in memory only.
+- **More places to send alerts:** webhooks with `"format"` `discord`,
+  `slack`, `gotify` or `apprise`, and an **email** target (SMTP with
+  STARTTLS, TLS or neither; the password from a file or an environment
+  variable). A new guide page, "Notification targets", shows bridges through
+  ntfy, Home Assistant and Apprise.
+- **A storm is one line** in the activity feed, not one line per alert.
+- Messages for an alert that was muted, or that cleared while muted, are not
+  sent later from the quiet-hours hold or the retry queue, and a retry that
+  falls due during quiet hours waits for them to end.
+
+Nodes:
+
+- **GPUs:** NVIDIA (`nvidia-smi`), AMD and Apple GPUs show how busy they are,
+  their memory and temperature, with history, a tile and a chart panel. A GPU
+  that is powered down is not woken to read it.
+- **Storage health:** ZFS pools, Linux RAID arrays (`/proc/mdstat`), drive
+  temperatures and, if you turn it on in the node's `services.json`
+  (`"storage": {"smart": true}`), SMART health. `smartctl` never wakes a
+  sleeping drive, and a `zpool` or `smartctl` stuck on a failing pool or
+  drive is not started again on every refresh. A storage panel on the node
+  page; at most 32 pools and 32 drives per node.
+- **ZFS ARC** that the system can free counts as available memory, as Glances
+  does, so a ZFS box no longer looks full.
+- **Logins on distributions without utmp** (Arch, openSUSE Tumbleweed) come
+  from `loginctl` and `wtmpdb`.
+- **Containers:** `{"type": "docker", "container": "*"}` watches every
+  container, new and stopped ones included, and `"compose_project"` one
+  Compose project; setup now suggests `"*"`. A container stopped with
+  `docker stop` is stopped, not failed; one killed for memory, or whose
+  restart policy gave up, is failed with the reason. A running container
+  whose health check fails is `running (unhealthy)`.
+- **Proxmox VE and libvirt guests** (`"proxmox"` and `"libvirt"` in the
+  `environments` sources). Not yet checked on a real Proxmox or libvirt host.
+- **Backups and scheduled jobs:** `"timer"` entries check a systemd timer's
+  last run and result, and `"file"` entries the age of a file, against
+  `max_hours`.
+- **NAS appliances** (Unraid, TrueNAS, Synology, OpenMediaVault):
+  `ssh-add --agent-dir DIR` keeps the readers in a folder that survives a
+  reboot, and refuses one other users can write. A node whose reader is gone
+  shows `reader_missing` with what to do. A new guide page covers each
+  appliance.
+
+Polling and scale:
+
+- **Each node is read on its own schedule**, by at most 32 readers at once,
+  and health checks run on their own timer, so a slow or dead node delays
+  only itself. Settings > Health names the slowest node.
+- A collector that takes the connection but answers nothing is a timeout. One
+  that is only slow on its full reading (a busy Glances) is read plugin by
+  plugin instead and stays online.
+- **Fewer disk writes:** a node's stored snapshot is rewritten when it
+  changes or once a minute, and uptime counts every 10 minutes. The sizing
+  table in "Polling and disk use" shows disk use by node count.
+- **Self-signed health checks:** an `https://` or `tls://` check may set
+  `"verify": false` or pin `"fingerprint": "sha256:..."`, and still reports
+  when the certificate expires.
+
+Access:
+
+- **Access tokens** for agents and scripts that Tailscale cannot identify
+  (a hub without Tailscale, a tagged server): `labmon token add NAME --role
+  read|propose|write` prints one once; `labmon token list` and `revoke NAME`
+  manage them. The hub keeps only hashes (`access-tokens.json`), and accepts
+  no token from a file that other users can change.
+- **Tagged devices** get a role with a `"tag:<name>"` entry in
+  `access.users`.
+- **`public_origins`** (up to 10 addresses) lets you open the hub through a
+  reverse proxy, `tailscale serve` or a path prefix such as
+  `https://example.com/labmon`.
+- **Behind `tailscale serve`:** with `"bind": "127.0.0.1"` and
+  `"access": {"tailscale_serve": true, ...}` the hub reads the login that
+  serve passes on. Every other proxy on the hub must then remove the
+  `Tailscale-User-*` headers; `labmon setup check` warns when another address
+  is listed.
+
+Agents:
+
+- **`labmon hooks install --claude --codex --url http://<hub>:8187/mcp`**
+  adds LabMon's agent hooks to Claude Code and Codex, keeping your other hooks
+  and a backup of the file. On an agent machine run it from a LabMon checkout
+  as `python3 scripts/labmon.py hooks install ...`. `--token-file FILE` makes
+  the hooks send an access token; a token is never moved to another hub's
+  address. `--dry-run` shows the change without any token in it.
+- **Hooks catch up after an outage:** a report the hub did not get (no
+  network, hub restarting) is sent again for up to an hour, and the hub
+  ignores reports that arrive late or twice.
+- **Windows:** the hooks start their background work without `fork`. This is
+  experimental and not yet tested on Windows.
+
+Dashboard:
+
+- **Node tags and filters.** Give nodes `"tags"` in the registry (up to 16
+  per node). The Nodes page has a filter bar (text, status, tag or role), the
+  Services page a tag and role choice, and the `node-grid` widget takes
+  `tags` and `role` options. Nodes with problems come first.
+- **Charts place readings by time** and break the line where readings are
+  missing, so a laptop that slept shows a gap instead of a straight line.
+- **Phone layout:** the top bar fits a phone screen, the page bar
+  shows that it scrolls, and the process table drops columns that do not fit.
+
 Fixes from testing LabMon in setups unlike its author's: a Mac hub, no
 Tailscale, Headscale, tagged machines, a NAS with Docker, a dozen Linux
 distributions, Raspberry Pis and labs of up to 200 nodes.
@@ -58,13 +250,13 @@ The rest of the problems that testing marked for fixing before release.
   mergerfs and Unraid shares show after an update bundle
   (`node_enroll.py update-bundle <id>`, then `prepare_node.py update` on the
   node). SSH nodes send only `/` and one data volume until their readers are
-  replaced: `ssh-remove`, remove the registry record, then `ssh-add` again.
+  replaced: run `ssh-add` again with the same id and `--target`.
   See "Upgrade the readers and Glances on a node" in `docs/operations.md`.
 - **A crash-looping systemd service is failed, not running**, with the number
   of restarts, the same as containers already were. The node's service reader
   (`read_services.py`) decides this, so a node shows it only after its readers
   are updated: an update bundle for a Tailscale node; for an SSH node,
-  `ssh-remove`, remove the registry record, then `ssh-add` again. See "Upgrade the readers and Glances on a
+  `ssh-add` again with the same id and `--target`. See "Upgrade the readers and Glances on a
   node" in `docs/operations.md`.
 - **A message that could not be sent is tried again**, for each target: after
   the first try fails, up to 4 more tries, waiting 30 seconds, 1.5, 3 and 5
