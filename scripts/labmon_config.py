@@ -222,24 +222,33 @@ def identifies_callers(bind: str, tailscale_serve: bool = False) -> bool:
 def access_problems(config: "LabMonConfig") -> list:
     """(problem, fix) pairs for an access policy that cannot work with this bind. The hub still starts and stays
     closed: nobody it cannot identify gets in. The hub prints these at startup and setup check lists them."""
-    if config.access.tailscale_serve and any(login == LOCAL for login, _ in config.access.users):
-        return [("access.users names \"local\", but access.tailscale_serve is on, so \"local\" never matches: every "
-                 "loopback request must come through tailscale serve with a login (or carry an access token).",
-                 "Remove \"local\", or use an access token (labmon token add) for agents and scripts on the hub.")]
+    if config.access.tailscale_serve:
+        problems = []
+        if any(login == LOCAL for login, _ in config.access.users):
+            problems.append(("access.users names \"local\", but access.tailscale_serve is on, so \"local\" never matches: "
+                             "every loopback request must come through tailscale serve with a login (or carry an access token).",
+                             "Remove \"local\", or use an access token (labmon token add) for agents and scripts on the hub."))
+        if not config.public_origins:
+            problems.append(("access.tailscale_serve is on but public_origins is empty, so the hub refuses the address "
+                             "tailscale serve uses, and the links it gives agents point at a port only 127.0.0.1 can reach.",
+                             "Add the serve address to public_origins, for example [\"https://"
+                             + (config.hub_hostname if config.tailnet_domain else "hub.example-tailnet.ts.net")
+                             + "\"] (no port for HTTPS on 443)."))
+        return problems
     if not config.access.enabled or identifies_callers(config.bind, config.access.tailscale_serve):
         return []
     logins = [login for login, _ in config.access.users if login != LOCAL]
     has_local = any(login == LOCAL for login, _ in config.access.users)
     loopback = ipaddress.ip_address(config.bind).is_loopback
     problems = []
-    if not loopback:
+    if not loopback and not _has_tokens(config.access.tokens_file):  # with tokens it is an agents-only hub, on purpose
         problems.append((
             f"bind is {config.bind}, not Tailscale or 127.0.0.1, and there is an access policy, so nobody can open "
             "the dashboard: without Tailscale LabMon cannot tell who is calling, and \"local\" matches only "
             "connections to 127.0.0.1. Only agents and scripts with an access token (labmon token add) get in.",
-            "Set \"bind\" to \"127.0.0.1\" and open the dashboard through an SSH tunnel (recommended), or remove "
-            "\"access\" so that anyone on that network can view and change LabMon. See \"Without Tailscale\": "
-            + WITHOUT_TAILSCALE_DOCS))
+            "Set \"bind\" to \"127.0.0.1\" and open the dashboard through an SSH tunnel (recommended), remove "
+            "\"access\" so that anyone on that network can view and change LabMon, or keep it for agents only and "
+            "make them access tokens. See \"Without Tailscale\": " + WITHOUT_TAILSCALE_DOCS))
     if logins:
         names = ", ".join(f'"{login}"' for login in logins)
         problems.append((
@@ -249,6 +258,15 @@ def access_problems(config: "LabMonConfig") -> list:
             "\"127.0.0.1\"). Use {\"local\": \"write\"}, or set \"bind\" to \"tailscale\" to use logins. "
             "See \"Without Tailscale\": " + WITHOUT_TAILSCALE_DOCS))
     return problems
+
+
+def _has_tokens(path) -> bool:
+    """Whether the access-token file holds at least one entry; a missing or broken file has none."""
+    try:
+        tokens = json.loads(Path(path).read_text(encoding="utf-8")).get("tokens") if path else None
+    except (OSError, ValueError, AttributeError):
+        return False
+    return isinstance(tokens, dict) and bool(tokens)
 
 
 def _check_hosts(value) -> tuple:

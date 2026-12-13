@@ -42,6 +42,7 @@ ANYONE = "*"
 TAGGED = "tagged-devices"
 TAG_PREFIX = "tag:"
 TOKEN_PREFIX = "token:"  # the login of a caller that used an access token
+MAX_AUTHOR = 80  # proposals and catalog cards take an author of at most 80 characters
 WHOIS_TIMEOUT_SECONDS = 4
 CACHE_SECONDS = 60
 FAILURE_CACHE_SECONDS = 5
@@ -64,6 +65,12 @@ class Identity:
         if self.login == TAGGED:
             return f"{self.node or 'A tagged device'} ({', '.join(self.tags) or 'tagged'})"
         return self.login
+
+    @property
+    def author(self):
+        """The label, cut to fit an author field: a device with many tags or a long login still gets to write."""
+        label = self.label
+        return label if len(label) <= MAX_AUTHOR else label[:MAX_AUTHOR - 3].rstrip() + "..."
 
 
 UNKNOWN = Identity("")

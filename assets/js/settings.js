@@ -160,7 +160,7 @@ function setupTab(s) {
     `<section class="panel"><div class="section-head"><h2>Connect an agent</h2></div>` +
     `<p class="muted-note">Over SSH to the hub (works for every agent that runs a command):</p>${copyRow("setup-mcp-ssh", u.mcp.overSsh, "MCP over SSH")}` +
     (u.mcp.overHttp ? `<p class="muted-note">${esc(u.mcp.overHttpNote || "Over your tailnet, as your Tailscale login:")}</p>${copyRow("setup-mcp-http", u.mcp.overHttp, "MCP over HTTP")}` : `<p class="muted-note">MCP over HTTP is off until the config has an access policy.</p>`) +
-    (u.mcp.overHttpToken ? `<p class="muted-note">With an access token, for agents Tailscale cannot identify (make one on the hub: <code>labmon token add NAME --role write</code>):</p>${copyRow("setup-mcp-token", u.mcp.overHttpToken, "MCP over HTTP with an access token")}` : "") +
+    (u.mcp.overHttpToken ? `<p class="muted-note">With an access token, for agents Tailscale cannot identify (make one on the hub with <code>labmon token add NAME --role write</code> and put it in <code>LABMON_TOKEN</code>):</p>${copyRow("setup-mcp-token", u.mcp.overHttpToken, "MCP over HTTP with an access token")}` : "") +
     (u.mcp.publicUrl ? `<p class="muted-note">Chat apps (public endpoint):</p>${copyRow("setup-mcp-public", u.mcp.publicUrl, "Public MCP URL")}` : "") +
     `</section>` +
     `<section class="panel"><div class="section-head"><h2>This hub</h2></div><dl class="facts settings-facts">` +

@@ -183,6 +183,12 @@ is refused outright: the hub never falls back to the caller's Tailscale
 identity. The hub keeps only a hash of each token, in `access-tokens.json`
 next to the config (mode 0600, included in `labmon backup`; `access.tokens`
 in the config moves it). Changes take effect without a restart.
+A refused token gets `401` with `WWW-Authenticate: Bearer error="invalid_token"`.
+If `access-tokens.json` is broken, no token works until you fix it; the 401
+message and Settings > Health say so. A hub on a LAN address with an access
+policy lets in only callers with a token; once a token exists, the hub treats
+that as an agents-only hub and stops warning that nobody can open the
+dashboard.
 `labmon mcp-config` prints agent settings that use a token. For the agent
 hooks, set `LABMON_TOKEN` in the hook's environment, for example
 `LABMON_TOKEN=$(cat ~/.config/labmon/token) python3 .../labmon_context.py --url ...`.
@@ -228,8 +234,13 @@ Then open `https://hub.example-tailnet.ts.net/`. With `tailscale_serve` on,
 (tagged devices and Funnel traffic get none) is refused unless it has an
 access token. Tagged devices therefore need a token through serve; a
 `"tag:<name>"` entry works only when they connect to the hub directly.
-Another account on the hub machine could send the header itself, so turn this
-on only on a hub whose local accounts you trust. Do not point `tailscale serve`
+Anyone who can reach `127.0.0.1:8187` on the hub could send the header
+themselves and claim any login, `write` included: another account on the hub
+machine, or anyone who can forward a port to it over SSH (`ssh -L`). Turn
+this on only when nobody else has a shell or SSH port forwarding on the hub.
+Keep the serve address in `public_origins`: without it the hub refuses
+requests for that address and gives agents a URL on `127.0.0.1`, and
+`labmon setup check` and the hub's log warn about it. Do not point `tailscale serve`
 at the hub's Tailscale address instead of `127.0.0.1`: the hub would then see
 every caller as the hub machine itself.
 

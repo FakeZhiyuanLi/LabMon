@@ -15,6 +15,7 @@ from support import TAILNET, node, registry
 
 import access_tokens
 from access_tokens import AccessTokens, TokenError, add_token, list_tokens, read_tokens, revoke_token
+from dashboard_spec import default_spec
 from labmon_config import ConfigError, access_problems, identifies_callers, load_config, parse_config
 import labmon_ops as ops
 import serve
@@ -73,12 +74,28 @@ class TokenStoreTests(unittest.TestCase):
             read_tokens(self.path)
 
 
+    def test_tokens_made_at_the_same_time_are_all_kept(self):
+        names = [f"agent-{n}" for n in range(12)]
+        threads = [threading.Thread(target=add_token, args=(self.path, name, "read")) for name in names]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=10)
+        self.assertEqual(sorted(t["name"] for t in list_tokens(self.path)), sorted(names))
+
+
 class TagAndConfigTests(unittest.TestCase):
     def test_whois_keeps_a_tagged_devices_tags_and_tag_entries_give_roles(self):
         tagged = parse_whois({"UserProfile": {"LoginName": "tagged-devices"},
                               "Node": {"Tags": ["tag:server", "tag:ci", 7], "ComputedName": "builder"}})
         self.assertEqual((tagged.login, tagged.tags, tagged.node), (TAGGED, ("tag:ci", "tag:server"), "builder"))
         self.assertEqual(tagged.label, "builder (tag:ci, tag:server)")
+        self.assertEqual(tagged.author, tagged.label)
+        crowded = Identity(TAGGED, node="nas-backup-01", tags=tuple(f"tag:backup-target-{n}" for n in range(20)))
+        self.assertGreater(len(crowded.label), 80)
+        self.assertEqual(len(crowded.author), 80)
+        self.assertTrue(crowded.author.startswith("nas-backup-01 (tag:backup-target-0") and crowded.author.endswith("..."))
+        self.assertLessEqual(len(Identity("a" * 200 + "@example.com").author), 80)
         policy = AccessPolicy(((ALICE, "write"), ("*", "read"), ("tag:ci", "write"), ("tag:server", "read")))
         self.assertEqual(policy.role_for(tagged), "write")  # the highest of its tags
         self.assertEqual(policy.role_for(Identity(TAGGED, node="kiosk", tags=("tag:wall",))), None)  # "*" never covers a tag
@@ -110,13 +127,32 @@ class TagAndConfigTests(unittest.TestCase):
         self.assertTrue(identifies_callers("127.0.0.1", tailscale_serve=True))
         self.assertFalse(identifies_callers("127.0.0.1"))
         with tempfile.TemporaryDirectory() as temp:
-            document = {**BASE, "bind": "127.0.0.1", "state_dir": temp,
+            document = {**BASE, "bind": "127.0.0.1", "state_dir": temp, "public_origins": [f"https://hub.{TAILNET}"],
                         "access": {"users": {ALICE: "write", "local": "write"}, "tailscale_serve": True}}
             config = parse_config(document, Path(temp))
             found = access_problems(config)
             self.assertEqual(len(found), 1)
             self.assertIn('"local" never matches', found[0][0])
             document["access"]["users"].pop("local")
+            self.assertEqual(access_problems(parse_config(document, Path(temp))), [])
+            # Without public_origins the serve address is refused and agents get a URL they cannot reach.
+            document.pop("public_origins")
+            found = access_problems(parse_config(document, Path(temp)))
+            self.assertEqual(len(found), 1)
+            self.assertIn("public_origins is empty", found[0][0])
+            self.assertIn(f"https://hub.{TAILNET}", found[0][1])
+
+    def test_a_lan_hub_with_tokens_is_an_agents_only_hub_and_not_reported(self):
+        with tempfile.TemporaryDirectory() as temp:
+            document = {**BASE, "tailnet_domain": None, "bind": "192.168.1.10", "state_dir": temp, "access": {"users": {"local": "read"}}}
+            document.pop("tailnet_domain")
+            found = access_problems(parse_config(document, Path(temp)))
+            self.assertEqual(len(found), 1)
+            self.assertIn("access tokens", found[0][1])
+            (Path(temp) / "access-tokens.json").write_text("{broken")  # a broken file has no tokens: still reported
+            self.assertEqual(len(access_problems(parse_config(document, Path(temp)))), 1)
+            add_token(Path(temp) / "access-tokens.json.new", "ci", "write")
+            os.replace(Path(temp) / "access-tokens.json.new", Path(temp) / "access-tokens.json")
             self.assertEqual(access_problems(parse_config(document, Path(temp))), [])
 
     def test_public_origins_are_validated_and_normalised(self):
@@ -201,14 +237,21 @@ class AccessHTTPTests(unittest.TestCase):
         # A wrong token never falls back to the whois identity, even one with write.
         self.caller = Identity(ALICE)
         for headers in (self.bearer("lmt_wrong"), self.bearer(writer + "x"), {"Authorization": "Bearer"}):
-            status, body, _ = self.rpc("ping", headers=headers)
+            status, body, response = self.rpc("ping", headers=headers)
             self.assertEqual((status, body["error"]["code"]), (401, "invalid_token"), headers)
+            self.assertEqual(response.getheader("WWW-Authenticate"), 'Bearer error="invalid_token"')
             self.assertNotIn(writer, json.dumps(body))
+            self.assertNotIn("token file", body["error"]["message"])
         self.assertEqual(self.request("GET", "/api/overview", headers=self.bearer("lmt_wrong"))[0], 401)
         # Another scheme (a proxy's Basic login) is not LabMon's: the caller is identified as usual.
         self.assertEqual(self.rpc("ping", headers={"Authorization": "Basic dXNlcjpwdw=="})[0], 200)
         revoke_token(self.tokens, "ci")
         self.assertEqual(self.rpc("ping", headers=self.bearer(writer))[0], 401)
+        # A broken token file accepts no token, and the refusal says the file is the problem.
+        self.tokens.write_text("{broken")
+        status, body, _ = self.rpc("ping", headers=self.bearer(reader))
+        self.assertEqual(status, 401)
+        self.assertIn("token file has an error", body["error"]["message"])
 
     def test_token_writes_need_the_role_and_may_skip_the_origin(self):
         self.start({ALICE: "write"})
@@ -267,6 +310,18 @@ class AccessHTTPTests(unittest.TestCase):
         self.assertIn('"tag:wall": "read"', message)
         self.assertEqual(self.rpc("ping")[0], 403)
 
+    def test_a_device_with_many_tags_can_still_propose(self):
+        tags = tuple(sorted(f"tag:backup-target-{n}" for n in range(20)))
+        self.start({ALICE: "write", "tag:backup-target-3": "propose"})
+        self.caller = Identity(TAGGED, "Tagged Devices", "nas-backup-01", tags)
+        status, reply, _ = self.rpc("tools/call", {"name": "dashboard_propose", "arguments": {"spec": default_spec(), "note": "From the NAS"}})
+        self.assertEqual(status, 200)
+        self.assertFalse(reply["result"]["isError"], reply)
+        proposal = reply["result"]["structuredContent"]["id"]
+        _, shown, _ = self.rpc("tools/call", {"name": "dashboard_show", "arguments": {"proposal_id": proposal}})
+        author = shown["result"]["structuredContent"]["author"]
+        self.assertTrue(author.startswith("nas-backup-01 (tag:") and len(author) <= 80, author)
+
     # ---- tailscale serve --------------------------------------------------------------
 
     def test_tailscale_serve_login_is_trusted_only_on_loopback_and_only_when_on(self):
@@ -282,6 +337,13 @@ class AccessHTTPTests(unittest.TestCase):
         self.assertIn("tailscale serve", body["error"]["message"])
         for forged in ("local", "tagged-devices", "tag:ci", "token:ci", "*", "  "):
             self.assertEqual(self.request("GET", "/api/overview", headers={"Tailscale-User-Login": forged})[0], 403, forged)
+        # A long login still fits the author field of a proposal.
+        long_login = "a" * 200 + "@example.com"
+        self.server.access = AccessPolicy(((ALICE, "write"), (long_login, "propose")), tailscale_serve=True)
+        status, created, _ = self.request("POST", "/api/dashboard/proposals", {"spec": default_spec(), "note": "Long login", "baseVersion": 0},
+                                          {"Tailscale-User-Login": long_login, **self.origin})
+        self.assertEqual(status, 201, created)
+        self.server.access = AccessPolicy(((ALICE, "write"), (BOB, "read"), ("local", "write")), tailscale_serve=True)
         # Off loopback the header means nothing: whois decides.
         self.loopback = False
         self.caller = Identity(BOB)
@@ -393,7 +455,7 @@ class AgentSetupOffTailscaleTests(unittest.TestCase):
         mcp = view["setup"]["mcp"]
         self.assertIn("ssh pat@homebox labmon mcp", mcp["overSsh"])
         self.assertIn("SSH tunnel", mcp["overHttpNote"])
-        self.assertIn("Authorization: Bearer", mcp["overHttpToken"])
+        self.assertIn("Authorization: Bearer $LABMON_TOKEN", mcp["overHttpToken"])
         access = next(c for c in view["health"]["checks"] if c["title"] == "Access policy")
         self.assertEqual(access["detail"], "1 entry")
         (base / "access-tokens.json").write_text("{broken")

@@ -21,8 +21,10 @@ LabMon has no passwords or user accounts of its own.
 - **With a policy**, the hub asks its own `tailscaled` (`tailscale whois`) who
   each caller is, and gives them only the role that the policy names (`read`,
   `propose` or `write`). Nothing the client sends can change who it is,
-  except an [access token](#access-tokens). The installer writes a policy that
-  gives only your own login `write`.
+  except an [access token](#access-tokens), and, only when you turn on
+  [`tailscale_serve`](#behind-tailscale-serve-or-a-proxy), the login header
+  that `tailscale serve` adds. The installer writes a policy that gives only
+  your own login `write`.
 
 Either way, use [Tailscale ACLs or grants](https://tailscale.com/kb/1018/acls)
 to limit who can reach `hub:8187` and the nodes' collector port. On the hub,
@@ -83,7 +85,9 @@ API. The hub checks a token before anything else, gives it the role it was
 made with, and refuses a wrong or revoked one outright, without falling back
 to the caller's Tailscale identity. It keeps only a SHA-256 hash of each
 token, in `access-tokens.json` next to the config (mode 0600), and never logs
-one. Tokens count only on a hub with an access policy. `labmon token list`
+one. A refused token gets `401` with `WWW-Authenticate: Bearer
+error="invalid_token"`; if the token file is broken, no token works until it
+is fixed, and the refusal and Settings > Health say so. Tokens count only on a hub with an access policy. `labmon token list`
 and `labmon token revoke NAME` manage them; see
 [Access tokens](/operations/running/#access-tokens).
 
@@ -94,8 +98,19 @@ addresses in `public_origins`. Behind `tailscale serve`, turn on
 `"tailscale_serve": true` in `access` so that the hub trusts the login that
 serve passes on in `Tailscale-User-Login`. It does so only on a hub bound to
 `127.0.0.1`, only for connections from `127.0.0.1`, and only when the option
-is on; `"local"` then no longer applies. See
+is on; `"local"` then no longer applies. List the serve address (for example
+`https://hub.example-tailnet.ts.net`) in `public_origins` too; the hub warns
+when it is missing. See
 [Behind a reverse proxy](/operations/running/#behind-a-reverse-proxy-tailscale-serve-or-a-path-prefix).
+
+:::caution
+With `tailscale_serve` on, anyone who can reach `127.0.0.1:8187` on the hub
+can send `Tailscale-User-Login` themselves and claim any login in the policy,
+`write` included. That covers another account on the hub machine and anyone
+who can forward a port to it over SSH (`ssh -L`). Without the option such a
+caller gets only the `"local"` role, so turning it on can raise their access.
+Turn it on only when nobody else has a shell or SSH port forwarding on the hub.
+:::
 
 Anything that reaches `127.0.0.1` on the hub gets the `"local"` role: another
 account on that machine, anyone who may forward a port to it over SSH, and a

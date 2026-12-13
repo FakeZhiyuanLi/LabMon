@@ -270,7 +270,7 @@ class SettingsService:
             "mcp": {"overSsh": f"claude mcp add --scope user labmon -- ssh {config.hub_ssh_target} labmon mcp",
                     "overHttp": over_http if config.access.enabled else None, "overHttpNote": http_note,
                     # For agents Tailscale cannot identify (tagged servers, machines off the tailnet): labmon token add.
-                    "overHttpToken": (over_http + ' --header "Authorization: Bearer TOKEN"') if config.access.enabled else None,
+                    "overHttpToken": (over_http + ' --header "Authorization: Bearer $LABMON_TOKEN"') if config.access.enabled else None,
                     "publicUrl": f"{config.public_mcp.base_url}/mcp" if config.public_mcp else None},
             "nodes": nodes,
             "commands": [["Status of every node", "labmon status"], ["Back up LabMon", "labmon backup"],

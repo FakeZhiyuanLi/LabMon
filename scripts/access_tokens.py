@@ -14,6 +14,7 @@ hub needs none, and a token never opens a hub that has no policy.
 """
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import hashlib
 import hmac
@@ -24,6 +25,11 @@ import secrets
 import tempfile
 import threading
 from pathlib import Path
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - not POSIX
+    fcntl = None
 
 try:
     from tailnet_identity import ROLES
@@ -76,6 +82,16 @@ def _write(path: Path, tokens: dict) -> None:
         raise
 
 
+@contextlib.contextmanager
+def _locked(path: Path):
+    """Hold a lock beside the token file, so two `labmon token` commands at once cannot lose a token."""
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with open(path.with_name("." + path.name + ".lock"), "a") as lock:
+        if fcntl:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
 def add_token(path, name: str, role: str, clock=None) -> str:
     """Make a token, store its hash and return the token itself (shown once)."""
     path = Path(path).expanduser()
@@ -83,15 +99,16 @@ def add_token(path, name: str, role: str, clock=None) -> str:
         raise TokenError("a token name is 1 to 63 lowercase letters, digits, '.', '_' or '-', starting with a letter or digit")
     if role not in ROLES:
         raise TokenError("role must be one of " + ", ".join(ROLES))
-    tokens = read_tokens(path)
-    if name in tokens:
-        raise TokenError(f"a token named {name} exists; revoke it first or pick another name")
-    if len(tokens) >= MAX_TOKENS:
-        raise TokenError(f"at most {MAX_TOKENS} tokens")
-    token = PREFIX + secrets.token_urlsafe(32)
-    created = dt.datetime.fromtimestamp(clock() if clock else dt.datetime.now().timestamp(), dt.timezone.utc)
-    tokens[name] = {"role": role, "sha256": digest(token), "created": created.isoformat(timespec="seconds")}
-    _write(path, tokens)
+    with _locked(path):
+        tokens = read_tokens(path)
+        if name in tokens:
+            raise TokenError(f"a token named {name} exists; revoke it first or pick another name")
+        if len(tokens) >= MAX_TOKENS:
+            raise TokenError(f"at most {MAX_TOKENS} tokens")
+        token = PREFIX + secrets.token_urlsafe(32)
+        created = dt.datetime.fromtimestamp(clock() if clock else dt.datetime.now().timestamp(), dt.timezone.utc)
+        tokens[name] = {"role": role, "sha256": digest(token), "created": created.isoformat(timespec="seconds")}
+        _write(path, tokens)
     return token
 
 
@@ -102,11 +119,12 @@ def list_tokens(path) -> list:
 
 def revoke_token(path, name: str) -> bool:
     path = Path(path).expanduser()
-    tokens = read_tokens(path)
-    if name not in tokens:
-        return False
-    del tokens[name]
-    _write(path, tokens)
+    with _locked(path):
+        tokens = read_tokens(path)
+        if name not in tokens:
+            return False
+        del tokens[name]
+        _write(path, tokens)
     return True
 
 

@@ -61,6 +61,8 @@ class OverviewHandler(SimpleHTTPRequestHandler):
         if compressed:
             body = gzip.compress(body, compresslevel=5, mtime=0)
         self.send_response(status)
+        if status == 401 and isinstance(document, dict) and (document.get("error") or {}).get("code") == "invalid_token":
+            headers = [*headers, ("WWW-Authenticate", 'Bearer error="invalid_token"')]  # not an OAuth challenge
         for name, value in headers:
             self.send_header(name, value)
         if compressed:
@@ -174,8 +176,10 @@ class OverviewHandler(SimpleHTTPRequestHandler):
             if found:
                 self._auth = (Identity("token:" + found[0], found[0], "access token"), found[1], None)
             else:  # never fall back to another identity: a wrong token is refused outright
-                self._auth = (UNKNOWN, None, APIError(401, "invalid_token", "The access token is not valid. Make one on the hub "
-                                                      "with: labmon token add NAME --role read|propose|write"))
+                message = "The access token is not valid. Make one on the hub with: labmon token add NAME --role read|propose|write"
+                if self.server.tokens and self.server.tokens.error:
+                    message += ". The hub's token file has an error, so no token works until it is fixed; see Settings > Health."
+                self._auth = (UNKNOWN, None, APIError(401, "invalid_token", message))
         elif access.tailscale_serve and self._from_hub_machine():
             login = self.headers.get(SERVE_LOGIN_HEADER, "").strip()
             if login and len(login) <= 254 and login.isprintable() and login not in (LOCAL, TAGGED, "*") and ":" not in login:
@@ -303,7 +307,7 @@ class OverviewHandler(SimpleHTTPRequestHandler):
             if denied:
                 raise denied
             status, reply = mcp_server.http_reply(self._read_json(), config_path=self.server.config_path,
-                                                  author=self._caller().label, role=self._role(),
+                                                  author=self._caller().author, role=self._role(),
                                                   protocol=self.headers.get("MCP-Protocol-Version"))
         except APIError as error:
             status, reply = error.status, error.payload()
@@ -332,7 +336,7 @@ class OverviewHandler(SimpleHTTPRequestHandler):
                 # Without a policy nobody is identified, so alerts, polling and history stay the hub owner's to change.
                 raise APIError(403, "forbidden", open_hub_settings_note(self.server.server_address))
             body = self._read_json() if method in {"POST", "PATCH"} else None
-            author = self._caller().label if self.server.access.enabled else None
+            author = self._caller().author if self.server.access.enabled else None
             status, document = self.server.app.route(method, parsed.path, parse_qs(parsed.query), body, author=author)
         except APIError as error:
             status, document = error.status, error.payload()

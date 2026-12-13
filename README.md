@@ -582,7 +582,10 @@ The security of LabMon rests on these points. Read them before you install it.
    the hub keeps only its hash), and it has the role it was made with. Tagged
    devices act for no user: `"*"` does not cover them, a `"tag:<name>"` entry
    does. With `access.tailscale_serve` on, the hub also trusts the login that
-   `tailscale serve` adds, on loopback connections only. The installer writes a policy that gives only your
+   `tailscale serve` adds, on loopback connections only: anyone who can reach
+   `127.0.0.1` on the hub (another account there, or an SSH port forward) can
+   then send that header and claim any login, so turn it on only when nobody
+   else has a shell or port forwarding on the hub. The installer writes a policy that gives only your
    own login `write`, and on a tagged machine it stops until you name one.
    The `write` role can also change Settings: turn alerts off, loosen alert
    rules and how often they repeat, change the poll interval and history
