@@ -256,8 +256,6 @@ def access_problems(config: "LabMonConfig") -> list:
         warning = []
     if not config.access.enabled or identifies_callers(config.bind, config.access.tailscale_serve):
         return warning
-    if not config.access.enabled or identifies_callers(config.bind, config.access.tailscale_serve):
-        return []
     logins = [login for login, _ in config.access.users if login != LOCAL]
     has_local = any(login == LOCAL for login, _ in config.access.users)
     loopback = ipaddress.ip_address(config.bind).is_loopback
