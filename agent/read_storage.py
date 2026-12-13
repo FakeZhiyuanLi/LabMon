@@ -24,9 +24,13 @@ only when the node's services.json says so::
 /proc and /sys and runs ``zpool list``, ``zpool status -x`` and ``smartctl -H``
 with fixed arguments, never through a shell. A tool that is missing or
 refused gives no line or "unknown", never an error. All commands together
-get a few seconds (``BUDGET_SECONDS``); a drive not checked in time shows as
-unknown, and a command stuck on a hung drive or pool is left behind, not
-waited for. Python 3.9+ standard library only.
+get a few seconds (``BUDGET_SECONDS``, or less on an SSH node when the other
+readers took long); a drive not checked in time shows as unknown, and a
+command stuck on a hung drive or pool is left behind, not waited for. Such a
+command is remembered (a pid file in $XDG_RUNTIME_DIR, else the temp folder),
+and is not started again while the stuck one is still there: a suspended pool
+leaves one stuck ``zpool``, not one per refresh, so the collector does not run
+out of processes. Python 3.9+ standard library only.
 """
 import argparse
 import datetime as dt
@@ -34,8 +38,10 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
+import tempfile
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -65,12 +71,12 @@ def bounded_run(argv, timeout=None, check=False, **kwargs):
     process = subprocess.Popen(argv, **kwargs)
     try:
         stdout, stderr = process.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as error:
         process.kill()
         try:
             process.wait(timeout=0.5)  # reaped if it dies; left behind if it cannot
         except subprocess.TimeoutExpired:
-            pass
+            error.stuck_pid = process.pid  # run() remembers it, so the next run does not start another
         for pipe in (process.stdout, process.stderr):
             if pipe:
                 pipe.close()
@@ -78,15 +84,78 @@ def bounded_run(argv, timeout=None, check=False, **kwargs):
     return subprocess.CompletedProcess(argv, process.returncode, stdout, stderr)
 
 
-def run(argv, runner, deadline=None):
-    """The command's result, or None when it is missing, fails to start, or does not finish in time."""
+def stuck_dir():
+    """Where stuck commands are remembered: a private folder of this user's, or None when there is none to trust."""
+    base = os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir()
+    getuid = getattr(os, "getuid", None)
+    if getuid is None:
+        return None
+    folder = Path(base) / f"labmon-storage-{getuid()}"
+    try:
+        folder.mkdir(mode=0o700, exist_ok=True)
+        info = os.lstat(folder)
+    except OSError:
+        return None
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != getuid() or info.st_mode & 0o077:
+        return None  # someone else's, or a link: do not read or write pid files there
+    return folder
+
+
+def _alive(pid, name):
+    """Whether the process is still there and is still the command that got stuck (not a reused pid)."""
+    try:
+        os.kill(pid, 0)
+    except (ProcessLookupError, PermissionError, OverflowError):
+        return False
+    try:
+        return name.encode() in Path(f"/proc/{pid}/cmdline").read_bytes()
+    except OSError:
+        return True  # no /proc (BSD, macOS): the pid alone
+
+
+def still_stuck(key):
+    """True while the command remembered under ``key`` (see remember_stuck) has not ended."""
+    folder = stuck_dir()
+    path = folder / f"{key}.pid" if folder else None
+    try:
+        pid, name = path.read_text().split("|", 1) if path else ("", "")
+        pid = int(pid)
+    except (OSError, ValueError):
+        return False
+    if _alive(pid, name.strip()):
+        return True
+    try:
+        path.unlink()
+    except OSError:
+        pass
+    return False
+
+
+def remember_stuck(key, pid, command):
+    folder = stuck_dir()
+    if folder:
+        try:
+            (folder / f"{key}.pid").write_text(f"{pid}|{Path(command).name}\n")
+        except OSError:
+            pass
+
+
+def run(argv, runner, deadline=None, key=None):
+    """The command's result, or None when it is missing, fails to start, or does not finish in time. With ``key``,
+    a run whose command is still stuck from an earlier time is skipped (None) instead of starting another one."""
     timeout = COMMAND_TIMEOUT if deadline is None else min(COMMAND_TIMEOUT, deadline - time.monotonic())
     if timeout < 0.5:
+        return None
+    if key and still_stuck(key):
         return None
     try:
         return runner(argv, text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
                       timeout=timeout, check=False)
-    except (OSError, subprocess.TimeoutExpired):
+    except subprocess.TimeoutExpired as error:
+        if key and getattr(error, "stuck_pid", None):
+            remember_stuck(key, error.stuck_pid, argv[0])
+        return None
+    except OSError:
         return None
 
 
@@ -106,7 +175,7 @@ def zfs_pools(runner=bounded_run, proc=Path("/proc"), deadline=None):
     ``zpool status -x`` lists it, and its errors are shown with its state.
     """
     zpool = next((path for path in ZPOOL_COMMANDS if os.access(path, os.X_OK)), None) or find_command("zpool")
-    result = run([zpool, "list", "-H", "-o", "name,health"], runner, deadline) if zpool else None
+    result = run([zpool, "list", "-H", "-o", "name,health"], runner, deadline, "zpool-list") if zpool else None
     if result is None or result.returncode != 0:
         return kstat_pools(proc)
     found = []
@@ -116,7 +185,7 @@ def zfs_pools(runner=bounded_run, proc=Path("/proc"), deadline=None):
             state = parts[1].strip().upper()
             found.append((parts[0], ZFS_HEALTH.get(state, "unknown"), state))
     if any(health == "ok" for _, health, _ in found):
-        status = run([zpool, "status", "-x"], runner, deadline)
+        status = run([zpool, "status", "-x"], runner, deadline, "zpool-status")
         errors = pool_errors(status.stdout if status is not None and status.returncode == 0 else "")
         found = [(name, "degraded", f"{state}, {errors[name]}") if health == "ok" and name in errors else (name, health, state)
                  for name, health, state in found]
@@ -221,7 +290,7 @@ def drive_temperature(device):
 def smart_health(name, runner=bounded_run, smartctl=None, deadline=None):
     """passed, failed or unknown from ``smartctl -H -j -n standby /dev/<name>``."""
     smartctl = smartctl or find_command("smartctl")
-    result = run([smartctl, "-H", "-j", "-n", "standby", "/dev/" + name], runner, deadline) if smartctl else None
+    result = run([smartctl, "-H", "-j", "-n", "standby", "/dev/" + name], runner, deadline, "smartctl-" + name) if smartctl else None
     try:
         document = json.loads(result.stdout) if result is not None else None
     except ValueError:
@@ -257,9 +326,11 @@ def drives(sys_root=Path("/sys"), smart=False, runner=bounded_run, deadline=None
     return found
 
 
-def collect(config_path, runner=None, proc=Path("/proc"), sys_root=Path("/sys")):
+def collect(config_path, runner=None, proc=Path("/proc"), sys_root=Path("/sys"), budget=None):
+    """The Storage lines. ``budget``: seconds left for commands, when less than BUDGET_SECONDS (an SSH node's reader
+    has one deadline for everything)."""
     runner = runner or bounded_run
-    deadline = time.monotonic() + BUDGET_SECONDS
+    deadline = time.monotonic() + (BUDGET_SECONDS if budget is None else max(0.0, min(BUDGET_SECONDS, budget)))
     opts = options(config_path)
     lines = [f"checked_at|{dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds')}"]
     pools = [("zfs", *pool) for pool in zfs_pools(runner, proc, deadline)]

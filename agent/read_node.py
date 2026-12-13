@@ -294,6 +294,12 @@ def temperatures(sys_root):
     return found
 
 
+# The hub gives an SSH read 10 seconds in all; storage commands (zpool, smartctl) get only what is left of this
+# much after the readers before them, so a hung drive cannot make the whole node time out.
+STARTED = time.monotonic()
+STORAGE_DONE_BY = 7.0
+
+
 def amp(name, text):
     return {"name": name, "result": text}
 
@@ -319,7 +325,8 @@ def readers(config_path):
         print(f"read_node: processes: {error}", file=sys.stderr)
     try:
         import read_storage
-        results.append(amp("Storage", read_storage.collect(config_path)))
+        left = STORAGE_DONE_BY - (time.monotonic() - STARTED)
+        results.append(amp("Storage", read_storage.collect(config_path, budget=left)))
     except Exception as error:
         print(f"read_node: storage: {error}", file=sys.stderr)
     try:

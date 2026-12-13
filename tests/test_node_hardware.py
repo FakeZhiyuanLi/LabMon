@@ -1,7 +1,10 @@
 """GPUs, storage health, ZFS ARC memory and logins on distributions without utmp."""
 import json
+import os
 from pathlib import Path
+import subprocess
 import tempfile
+import time
 import types
 import unittest
 from unittest.mock import patch
@@ -343,6 +346,56 @@ errors: No known data errors
         self.assertIsNone(read_storage.run(["/bin/sleep", "5"], read_storage.bounded_run, started + 0.8))
         self.assertLess(__import__("time").monotonic() - started, 3)
         self.assertEqual(read_storage.run(["/bin/echo", "hi"], read_storage.bounded_run).stdout, "hi\n")
+
+    def test_a_stuck_command_is_not_started_again_while_it_is_still_there(self):
+        # zpool stuck on a suspended pool cannot be killed (D state): each refresh must not leave another one behind.
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp) / "stuck"
+            folder.mkdir(mode=0o700)
+            stuck = subprocess.Popen(["/bin/sleep", "30"])
+            self.addCleanup(lambda: (stuck.kill(), stuck.wait()))
+            started = []
+
+            def hangs(argv, **kwargs):
+                started.append(argv)
+                error = subprocess.TimeoutExpired(argv, kwargs["timeout"])
+                error.stuck_pid = stuck.pid
+                raise error
+            with patch("read_storage.stuck_dir", return_value=folder), patch("read_storage.os.access", return_value=False), \
+                    patch("read_storage.find_command", return_value="/bin/sleep"):
+                self.assertEqual(read_storage.zfs_pools(hangs, Path(temp)), [])
+                self.assertEqual(read_storage.zfs_pools(hangs, Path(temp)), [])  # skipped: kstat only
+                self.assertEqual(read_storage.smart_health("sda", hangs, "/bin/sleep"), "unknown")
+                self.assertEqual(read_storage.smart_health("sda", hangs, "/bin/sleep"), "unknown")
+                self.assertEqual(len(started), 2)  # one zpool list, one smartctl: never a second of each
+                stuck.kill()
+                stuck.wait()
+                answered = lambda argv, **kw: result("tank\tONLINE\n")
+                self.assertEqual(read_storage.zfs_pools(answered, Path(temp)), [("tank", "ok", "ONLINE")])  # it ended: run again
+            self.assertEqual(sorted(p.name for p in folder.iterdir()), ["smartctl-sda.pid"])
+
+    def test_the_stuck_folder_must_be_private(self):
+        with tempfile.TemporaryDirectory() as temp, patch.dict("os.environ", {"XDG_RUNTIME_DIR": temp}):
+            folder = read_storage.stuck_dir()
+            self.assertEqual(folder, Path(temp) / f"labmon-storage-{os.getuid()}")
+            os.chmod(folder, 0o777)
+            self.assertIsNone(read_storage.stuck_dir())
+
+    def test_storage_on_an_ssh_node_gets_what_is_left_of_the_deadline(self):
+        seen = []
+        with tempfile.TemporaryDirectory() as temp, patch.object(read_storage, "collect", side_effect=lambda path, budget=None: seen.append(budget) or "checked_at|x\n"), \
+                patch.object(read_facts, "collect", return_value=""), patch("read_processes.collect", return_value=""), \
+                patch("read_services.collect", return_value=[]), patch.object(read_node, "STARTED", time.monotonic() - 5):
+            write(Path(temp) / "services.json", '{"services": []}')
+            read_node.readers(str(Path(temp) / "services.json"))
+        self.assertTrue(1 < seen[0] <= read_node.STORAGE_DONE_BY - 5, seen)
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            write(root / "mdstat", MDSTAT)
+            with patch("read_storage.os.access", return_value=False), patch("read_storage.find_command", return_value="/usr/sbin/zpool"):
+                text = read_storage.collect(str(root / "none.json"), runner=lambda *a, **k: self.fail("no time left"), proc=root,
+                                            sys_root=root, budget=0)
+        self.assertIn("pool|md|md1|degraded", text)  # what needs no command is still read
 
     def test_pool_state_files_when_zpool_is_missing_or_refused(self):
         with tempfile.TemporaryDirectory() as temp:
