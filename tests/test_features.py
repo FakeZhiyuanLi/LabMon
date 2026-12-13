@@ -510,7 +510,7 @@ class SetupTests(unittest.TestCase):
             found = read_services.suggest(runner)["services"]
         self.assertEqual(found, [{"type": "systemd", "unit": "nginx.service", "label": "nginx"},
                                  {"type": "systemd", "unit": "syncthing.service", "label": "syncthing", "scope": "user"},
-                                 {"type": "docker", "container": "web", "label": "web"}, {"type": "pm2", "app": "api", "label": "api"}])
+                                 {"type": "docker", "container": "*", "label": "Docker"}, {"type": "pm2", "app": "api", "label": "api"}])
 
     def test_the_owners_own_login_key_is_never_removed_or_restricted_by_default(self):
         # The bundle carries the owner's public key. Where it was already authorized (their own login),

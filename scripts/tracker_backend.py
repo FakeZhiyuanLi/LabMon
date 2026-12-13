@@ -34,7 +34,7 @@ try:
     from dashboard_spec import SpecError, describe as describe_widgets
     from dashboard_store import DashboardError, DashboardStore
     from health_checks import CheckRunner, check_hosts, spec_checks
-    from node_inventory import AMP_NAME as ENVIRONMENTS_AMP, failed_sources, keep_failed, mark_stale, parse_environments, with_kind
+    from node_inventory import AMP_NAME as ENVIRONMENTS_AMP, config_failed, failed_sources, keep_failed, mark_stale, parse_environments, with_kind
     from node_registry import is_monitored, load_registry
     from project_context import WorkspaceError, checked_workspaces
     from agent_sessions import AgentError, AgentStore
@@ -47,7 +47,7 @@ except ImportError:  # pragma: no cover - imported as scripts.tracker_backend
     from scripts.dashboard_spec import SpecError, describe as describe_widgets
     from scripts.dashboard_store import DashboardError, DashboardStore
     from scripts.health_checks import CheckRunner, check_hosts, spec_checks
-    from scripts.node_inventory import AMP_NAME as ENVIRONMENTS_AMP, failed_sources, keep_failed, mark_stale, parse_environments, with_kind
+    from scripts.node_inventory import AMP_NAME as ENVIRONMENTS_AMP, config_failed, failed_sources, keep_failed, mark_stale, parse_environments, with_kind
     from scripts.node_registry import is_monitored, load_registry
     from scripts.project_context import WorkspaceError, checked_workspaces
     from scripts.agent_sessions import AgentError, AgentStore
@@ -1011,6 +1011,7 @@ def sanitize_glances(raw, now):
     metrics.update(facts.pop("metrics"))
     return {**facts, "metrics": metrics, "disks": disks, "services": services, "servicesCheckedAt": checked, "servicesStale": stale,
             "environments": environments, "environmentsFailed": [] if env_stale else failed_sources(env_rows),
+            "environmentsError": "config" if not env_stale and config_failed(env_rows) else None,
             "environmentsCheckedAt": env_checked, "environmentsStale": env_stale, "capacity": capacity, "sampleIntervalSeconds": interval, "partial": bool(raw.get("_missingSources")), "missingSources": [name for name in raw.get("_missingSources", []) if name in PLUGIN_NAMES], "sourceMode": raw.get("_sourceMode", "all")}
 
 
@@ -1067,10 +1068,11 @@ class ClusterCollector:
                     sanitized["metrics"][delta_key] = round((after - before if after >= before else after) / scale, 3)
             sanitized["environments"] = with_kind(sanitized["environments"], config.get("runtime"))
             failed = sanitized.pop("environmentsFailed", [])
-            if failed:
+            if failed or sanitized["environmentsError"]:
                 with self.lock:
                     before = (self.samples.get(config["id"]) or {}).get("environments")
-                sanitized["environments"] = keep_failed(sanitized["environments"], before, failed)
+                # Invalid settings on the node: keep what was last seen, marked stale, and say why.
+                sanitized["environments"] = mark_stale(before or []) if sanitized["environmentsError"] else keep_failed(sanitized["environments"], before, failed)
             scope = config.get("power_scope") or config["name"] + " component power"
             sanitized["metrics"]["componentPowerLabel"] = sanitized["metrics"]["powerLabel"] = scope + " (not wall draw)"
             with self.lock:

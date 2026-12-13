@@ -5,7 +5,9 @@ Glances runs this as its ``[amp_services]`` command. It reads a small JSON
 list of services and prints one line per entry in the format the hub expects.
 Sources: systemd units, launchd jobs and Homebrew services (macOS), OpenRC,
 runit and SysV init scripts (Linux without systemd, e.g. Alpine, Void,
-BusyBox-based NAS systems), Docker containers and pm2 apps::
+BusyBox-based NAS systems), Docker containers (one by name, all of them, or
+one Compose project's), pm2 apps, and backup freshness (a systemd timer's
+last run, or a file's age)::
 
     checked_at|2026-01-01T00:00:00+00:00
     <label>|<state>|<detail>
@@ -29,13 +31,15 @@ DEFAULT_CONFIG = Path("~/.config/labmon-agent/services.json")
 CONFIG_ENV = "LABMON_SERVICES"
 COMMAND_TIMEOUT = 5
 MAX_ENTRIES = 100
+MAX_ROWS = 200  # the hub reads up to 200 lines after checked_at; "all containers" entries can add many
+MAX_HOURS = 24 * 366
 # Glances may run with a minimal PATH; also look in the usual user locations.
 EXTRA_PATH = ("~/.local/bin", "/usr/local/bin", "/opt/homebrew/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin")
 UNIT_RE = re.compile(r"^[A-Za-z0-9@_.:\\-]{1,200}$")
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 TYPES = {"systemd": "unit", "launchd": "job", "brew": "formula", "openrc": "service", "runit": "service", "sysv": "service",
-         "docker": "container", "pm2": "app", "command": "command"}
-SCOPED = {"systemd", "launchd"}  # "scope": "user" means the user's systemd manager or the user's launchd (GUI) domain
+         "docker": "container", "pm2": "app", "command": "command", "timer": "unit", "file": "path"}
+SCOPED = {"systemd", "launchd", "timer"}  # "scope": "user" means the user's systemd manager or the user's launchd (GUI) domain
 FORMULA_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9@_.+-]{0,127}$")
 # Jobs and services every Mac or init system runs: not what a homelab owner wants on a dashboard.
 BASE_JOBS = re.compile(r"^(com\.apple\.|application\.|com\.openssh\.|org\.cups\.|com\.microsoft\.update|com\.google\.keystone|"
@@ -61,7 +65,7 @@ BASE_UNITS = re.compile(
 
 def suggest(runner=subprocess.run):
     """A draft service list from what is running now: systemd, launchd, Homebrew, OpenRC and runit services,
-    Docker containers and pm2 apps."""
+    pm2 apps, and one entry for all Docker containers."""
     entries = []
     entries += suggest_launchd(runner) + suggest_brew(runner) + suggest_openrc(runner) + suggest_runit()
     systemctl = find_command("systemctl")
@@ -74,11 +78,11 @@ def suggest(runner=subprocess.run):
                 if scope == "user":
                     entry["scope"] = "user"
                 entries.append(entry)
+    # One entry for all containers, stopped ones included, so containers added later are watched too.
     docker = find_command("docker")
-    result = run([docker, "ps", "--format", "{{.Names}}"], runner) if docker else None
-    for name in (result.stdout if result and result.returncode == 0 else "").split():
-        if NAME_RE.fullmatch(name):
-            entries.append({"type": "docker", "container": name, "label": name})
+    result = run([docker, "ps", "--all", "--format", "{{.Names}}"], runner) if docker else None
+    if any(NAME_RE.fullmatch(name) for name in (result.stdout if result and result.returncode == 0 else "").split()):
+        entries.append({"type": "docker", "container": "*", "label": "Docker"})
     pm2 = find_command("pm2")
     result = run([pm2, "jlist"], runner) if pm2 else None
     try:
@@ -147,19 +151,46 @@ def _label(entry, key):
     return label.strip()
 
 
+def _docker_group(entry, index):
+    """``"container": "*"`` (every container) or ``"compose_project": NAME`` (that project's containers)."""
+    project = entry.get("compose_project")
+    if project is not None and (not isinstance(project, str) or not NAME_RE.fullmatch(project) or "container" in entry):
+        raise ServicesConfigError(f"services[{index}].compose_project must be a Compose project name, without a container")
+    if entry.get("scope", "system") != "system":
+        raise ServicesConfigError(f"services[{index}].scope must be system or user (systemd, timer and launchd only)")
+    label = _label({**entry, "group": project or "Docker"}, "group")
+    return {"type": "docker", "name": "*", "project": project, "label": label, "scope": "system"}
+
+
+def _max_hours(entry, index, required):
+    hours = entry.get("max_hours")
+    if hours is None and not required:
+        return None
+    if type(hours) not in (int, float) or not 0 < hours <= MAX_HOURS:
+        raise ServicesConfigError(f"services[{index}].max_hours must be a number of hours from 0 to {MAX_HOURS}")
+    return hours
+
+
 def _entry(entry, index):
     if not isinstance(entry, dict) or entry.get("type") not in TYPES:
         raise ServicesConfigError(f"services[{index}] needs a type: " + ", ".join(TYPES))
+    if entry["type"] == "docker" and (entry.get("container") == "*" or "compose_project" in entry):
+        return _docker_group(entry, index)
     key = TYPES[entry["type"]]
     name = entry.get(key)
     pattern = UNIT_RE if key == "unit" else FORMULA_RE if key == "formula" else NAME_RE
-    absolute = key == "command" and isinstance(name, str) and ABSOLUTE_RE.fullmatch(name) and ".." not in name
+    absolute = key in {"command", "path"} and isinstance(name, str) and ABSOLUTE_RE.fullmatch(name) and ".." not in name
+    if key == "path" and not absolute:
+        raise ServicesConfigError(f"services[{index}].path must be an absolute path")
     if not isinstance(name, str) or not (pattern.fullmatch(name) or absolute) or name.startswith("-"):
         raise ServicesConfigError(f"services[{index}].{key} is not a valid name")
     scope = entry.get("scope", "system")
     if scope not in {"system", "user"} or (scope == "user" and entry["type"] not in SCOPED):
-        raise ServicesConfigError(f"services[{index}].scope must be system or user (systemd and launchd only)")
-    return {"type": entry["type"], "name": name, "label": _label(entry, key), "scope": scope}
+        raise ServicesConfigError(f"services[{index}].scope must be system or user (systemd, timer and launchd only)")
+    parsed = {"type": entry["type"], "name": name, "label": _label(entry, key), "scope": scope}
+    if entry["type"] in {"timer", "file"}:
+        parsed["max_hours"] = _max_hours(entry, index, required=entry["type"] == "file")
+    return parsed
 
 
 def parse_config(document):
@@ -190,10 +221,11 @@ def find_command(name):
     return shutil.which(name, path=search)
 
 
-def run(argv, runner=subprocess.run, keep_stderr=False):
+def run(argv, runner=subprocess.run, keep_stderr=False, env=None):
+    extra = {"env": env} if env is not None else {}
     try:
         return runner(argv, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE if keep_stderr else subprocess.DEVNULL,
-                      stdin=subprocess.DEVNULL, timeout=COMMAND_TIMEOUT, check=False)
+                      stdin=subprocess.DEVNULL, timeout=COMMAND_TIMEOUT, check=False, **extra)
     except (OSError, subprocess.TimeoutExpired):
         return None
 
@@ -352,10 +384,31 @@ def docker_state(info):
         count = info.get("RestartCount")
         return "failed", f"restarting (crash loop, {count} restart{'' if count == 1 else 's'})" if isinstance(count, int) and count else "restarting"
     if status == "exited":
-        return ("inactive" if state.get("ExitCode") == 0 else "failed"), f"exited {state.get('ExitCode')}"
+        return exited_state(info, state)
     if status == "dead":
         return "failed", "dead"
     return "inactive", status
+
+
+def exited_state(info, state):
+    """An exited container: done, stopped on purpose, out of memory, or given up on by its restart policy."""
+    code = state.get("ExitCode")
+    if code == 0:
+        return "inactive", "exited 0"
+    if state.get("OOMKilled") is True:
+        return "failed", f"out of memory (exited {code})"
+    host = info.get("HostConfig") if isinstance(info.get("HostConfig"), dict) else {}
+    policy = host.get("RestartPolicy") if isinstance(host.get("RestartPolicy"), dict) else {}
+    name = policy.get("Name") or "no"
+    restarts = info.get("RestartCount") if isinstance(info.get("RestartCount"), int) else 0
+    limit = policy.get("MaximumRetryCount") if isinstance(policy.get("MaximumRetryCount"), int) else 0
+    if name == "on-failure" and limit and restarts >= limit:
+        return "failed", f"gave up after {restarts} restart{'' if restarts == 1 else 's'} (exited {code})"
+    # Docker restarts these whenever they exit, unless someone stopped them: "docker stop" ends with SIGTERM
+    # (143) or, after its timeout, SIGKILL (137).
+    if name in {"always", "unless-stopped", "on-failure"} and code in (137, 143):
+        return "inactive", "stopped"
+    return "failed", f"exited {code}"
 
 
 def docker_states(entries, command="docker", runner=subprocess.run):
@@ -383,6 +436,124 @@ def docker_states(entries, command="docker", runner=subprocess.run):
     return {e["name"]: docker_state(found[e["name"]]) if e["name"] in found else ("not-found", "no container") for e in entries}
 
 
+def docker_group_rows(groups, listed, command="docker", runner=subprocess.run):
+    """{index: rows} for "all containers" and Compose project entries: one row per container, named as Docker names it.
+    Containers listed by name elsewhere in the file, or by an earlier group, are left out here."""
+    if not groups:
+        return {}
+    docker = find_command(command)
+    if not docker:
+        return {i: [(e["label"], "unavailable", "no docker")] for i, e in groups}
+    names, rows = {}, {}
+    for i, entry in groups:
+        argv = [docker, "ps", "--all", "--no-trunc", "--format", "{{.Names}}"]
+        if entry["project"]:
+            argv += ["--filter", f"label=com.docker.compose.project={entry['project']}"]
+        result = run(argv, runner, keep_stderr=True)
+        if result is None or result.returncode != 0:
+            refused = "permission denied" in (getattr(result, "stderr", "") or "").lower()
+            rows[i] = [(entry["label"], "unavailable", "docker refused this user (add it to the docker group)" if refused else "docker unreachable")]
+            continue
+        found = sorted({line.split(",")[0].strip() for line in (result.stdout or "").splitlines()} - {""})
+        names[i] = [name for name in found if NAME_RE.fullmatch(name) and name not in listed]
+        listed = listed | set(names[i])
+        if not found and entry["project"]:
+            rows[i] = [(entry["label"], "not-found", "no containers in this project")]
+    states = docker_states([{"name": name} for found in names.values() for name in found], command, runner)
+    for i, found in names.items():
+        rows.setdefault(i, [(name, *states.get(name, ("unknown", "unknown"))) for name in found])
+    return rows
+
+
+SYSTEMD_TIME_RE = re.compile(r"(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})")
+
+
+def systemd_time(value):
+    """Seconds since the epoch from a ``systemctl show`` timestamp (printed in UTC, see timer_states); None if unset."""
+    value = (value or "").strip()
+    if value.startswith("@") and value[1:].isdigit():
+        return float(value[1:])
+    found = SYSTEMD_TIME_RE.search(value)
+    if not found:
+        return None
+    return dt.datetime.strptime(found[1], "%Y-%m-%d %H:%M:%S").replace(tzinfo=dt.timezone.utc).timestamp()
+
+
+def age_text(seconds):
+    seconds = max(0, seconds)
+    if seconds < 3600:
+        return f"{int(seconds // 60)}m"
+    if seconds < 2 * 86400:
+        return f"{int(seconds // 3600)}h"
+    return f"{int(seconds // 86400)}d"
+
+
+def timer_state(timer, service, max_hours, now):
+    """(state, detail) for a backup (or any job) run by a systemd timer: its last run, how it ended, and whether
+    that is older than max_hours."""
+    if not timer:
+        return "unavailable", "systemctl unreachable"
+    if timer.get("LoadState") == "not-found":
+        return "not-found", "no such timer"
+    if service.get("ActiveState") in {"active", "activating", "deactivating", "reloading"}:
+        return "active", "running now"
+    last = systemd_time(timer.get("LastTriggerUSec"))
+    result = service.get("Result", "success") or "success"
+    if last is not None and result != "success":
+        code = service.get("ExecMainStatus", "")
+        return "failed", f"last run failed ({result}{', status ' + code if code and code != '0' else ''})"
+    since = last if last is not None else systemd_time(timer.get("ActiveEnterTimestamp"))
+    ago = age_text(now - last) + " ago" if last is not None else ""
+    if max_hours and (since is None or now - since > max_hours * 3600):
+        return "failed", f"stale: last run {ago}" if last is not None else "never ran"
+    if timer.get("ActiveState") != "active":
+        return "inactive", f"timer stopped, last run {ago}" if last is not None else "timer stopped"
+    return ("active", f"last run {ago}") if last is not None else ("inactive", "waiting for its first run")
+
+
+def timer_states(entries, runner=subprocess.run, now=None):
+    """``systemctl show`` for each timer and the unit it starts, in one scope; returns {timer: (state, detail)}."""
+    if not entries:
+        return {}
+    systemctl = find_command("systemctl")
+    if not systemctl:
+        return {e["name"]: ("unavailable", "no systemctl") for e in entries}
+    now = time_now() if now is None else now
+    # Timestamps in UTC and English, whatever the node's time zone and language.
+    env = {**os.environ, "TZ": "UTC", "LC_ALL": "C"}
+    base = [systemctl] + (["--user"] if entries[0]["scope"] == "user" else []) + ["show", "--no-pager"]
+
+    def show(unit, properties):
+        result = run(base + ["--property=" + properties, "--", unit], runner, env=env)
+        return dict(line.split("=", 1) for line in (result.stdout if result else "").splitlines() if "=" in line)
+    states = {}
+    for entry in entries:
+        name = entry["name"] if entry["name"].endswith(".timer") else entry["name"] + ".timer"
+        timer = show(name, "Id,LoadState,ActiveState,Unit,LastTriggerUSec,ActiveEnterTimestamp")
+        unit = timer.get("Unit", "")
+        service = show(unit, "Id,ActiveState,Result,ExecMainStatus") if UNIT_RE.fullmatch(unit) and not unit.startswith("-") else {}
+        states[entry["name"]] = timer_state(timer, service, entry["max_hours"], now)
+    return states
+
+
+def file_state(path, max_hours, now):
+    """(state, detail) for a file a backup job touches (or a folder it writes into): failed once it is older than max_hours."""
+    try:
+        modified = os.stat(path).st_mtime
+    except FileNotFoundError:
+        return "not-found", "no such file"
+    except PermissionError:
+        return "unavailable", "permission denied"
+    except OSError:
+        return "unavailable", "cannot read"
+    ago = age_text(now - modified) + " ago"
+    return ("failed", f"stale: updated {ago}") if now - modified > max_hours * 3600 else ("active", f"updated {ago}")
+
+
+def time_now():
+    return dt.datetime.now(dt.timezone.utc).timestamp()
+
+
 def pm2_states(entries, command="pm2", runner=subprocess.run):
     if not entries:
         return {}
@@ -398,23 +569,31 @@ def pm2_states(entries, command="pm2", runner=subprocess.run):
     return {e["name"]: (mapping.get(apps[e["name"]], "unknown"), apps[e["name"]]) if e["name"] in apps else ("not-found", "no app") for e in entries}
 
 
-def collect(config, runner=subprocess.run):
+def collect(config, runner=subprocess.run, now=None):
     services = config["services"]
+    now = time_now() if now is None else now
 
     def of(kind, scope=None):
-        return [e for e in services if e["type"] == kind and (scope is None or e["scope"] == scope)]
+        return [e for e in services if e["type"] == kind and (scope is None or e["scope"] == scope) and e["name"] != "*"]
     states = {}
     for scope in ("system", "user"):
         states.update({("systemd", scope, k): v for k, v in systemd_states(of("systemd", scope), runner).items()})
     for scope in ("system", "user"):
         states.update({("launchd", scope, k): v for k, v in launchd_states(of("launchd", scope), runner).items()})
+        states.update({("timer", scope, k): v for k, v in timer_states(of("timer", scope), runner, now).items()})
+    states.update({("file", "system", e["name"]): file_state(e["name"], e["max_hours"], now) for e in of("file")})
     for kind, reader in (("brew", brew_states), ("openrc", openrc_states), ("runit", runit_states), ("sysv", sysv_states)):
         states.update({(kind, "system", k): v for k, v in reader(of(kind), runner).items()})
     states.update({("docker", "system", k): v for k, v in docker_states(of("docker"), config["commands"]["docker"], runner).items()})
     states.update({("pm2", "system", k): v for k, v in pm2_states(of("pm2"), config["commands"]["pm2"], runner).items()})
     # "command" entries report whether a tool is installed (shown as Installed / Not installed).
     states.update({("command", "system", e["name"]): ("installed" if find_command(e["name"]) else "unavailable", "readiness") for e in of("command")})
-    return [(e["label"], *states.get((e["type"], e["scope"], e["name"]), ("unknown", "unknown"))) for e in services]
+    groups = [(i, e) for i, e in enumerate(services) if e["type"] == "docker" and e["name"] == "*"]
+    expanded = docker_group_rows(groups, {e["name"] for e in of("docker")}, config["commands"]["docker"], runner)
+    rows = []
+    for i, e in enumerate(services):
+        rows += expanded.get(i, []) if i in expanded else [(e["label"], *states.get((e["type"], e["scope"], e["name"]), ("unknown", "unknown")))]
+    return rows[:MAX_ROWS]
 
 
 def render(rows, now=None):

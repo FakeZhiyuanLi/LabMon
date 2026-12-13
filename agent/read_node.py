@@ -309,6 +309,9 @@ def readers(config_path):
             results.append(amp("Projects", read_environments.render(config, rows, failed=failed)))
     except FileNotFoundError:
         pass
+    except ValueError as error:  # an invalid block (or file): tell the hub, rather than show no containers
+        print(f"read_node: environments: {error}", file=sys.stderr)
+        results.append(amp("Projects", read_environments.render_config_error()))
     except Exception as error:
         print(f"read_node: environments: {error}", file=sys.stderr)
     return results

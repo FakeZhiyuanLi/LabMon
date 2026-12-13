@@ -7,8 +7,9 @@
    the fingerprint first.
 2. Uses your own SSH access (key or agent, no password prompts) to copy the
    read-only readers into ``~/.local/share/labmon-agent``, to suggest a
-   service list (and a containers block if Incus, Podman or Docker is
-   there), and to add the hub's monitoring key to ``authorized_keys`` with
+   service list (Docker containers included) and a containers and VMs block
+   if Incus, Podman, Proxmox VE or libvirt is there, and to add the hub's
+   monitoring key to ``authorized_keys`` with
    ``restrict`` and a forced command, so that key can only print readings.
 3. Reads the node once through that key with the host key pinned, shows the
    result, and adds the node to the registry after you type its id.
@@ -81,7 +82,8 @@ if payload["action"] == "check":  # read only: what an install would find and do
                       "hostname": os.uname()[1], "servicesFile": str(services), "servicesExists": document is not None,
                       "services": len((document or {}).get("services", [])),
                       "environmentSources": ((document or {}).get("environments") or {}).get("sources", []) if document is not None
-                      else [s for s in ("incus", "podman", "docker") if shutil.which(s)],
+                      else [s for s, c in (("incus", "incus"), ("podman", "podman"), ("proxmox", "pvesh"), ("libvirt", "virsh"))
+                            if shutil.which(c) and (s != "proxmox" or os.geteuid() == 0) and (s != "libvirt" or os.path.isdir("/run/libvirt"))],
                       "readersInstalled": (agent / "read_node.py").exists(),
                       "hubKeyPresent": bool(blob) and keys.exists() and any(blob in l.split() for l in keys.read_text().splitlines())}))
     sys.exit(0)
@@ -97,9 +99,14 @@ created = False
 if not services.exists():
     found = subprocess.run([sys.executable, str(agent / "read_services.py"), "--suggest"], capture_output=True, text=True, timeout=60)
     document = json.loads(found.stdout) if found.returncode == 0 and found.stdout.strip() else {"services": []}
-    sources = [s for s in ("incus", "podman", "docker") if shutil.which(s)]
-    if sources:
-        document["environments"] = {"sources": sources}
+    # Docker's containers are in the services list ("container": "*"); this finds Incus, Podman, Proxmox and libvirt.
+    found = subprocess.run([sys.executable, str(agent / "read_environments.py"), "--suggest"], capture_output=True, text=True, timeout=60)
+    try:
+        block = json.loads(found.stdout).get("environments") if found.returncode == 0 else None
+    except ValueError:
+        block = None
+    if block:
+        document["environments"] = block
     services.write_text(json.dumps(document, indent=2) + "\n")
     created = True
 command = f"{shlex.quote(sys.executable)} -B {shlex.quote(str(agent / 'read_node.py'))} --config {shlex.quote(str(services))}"

@@ -139,16 +139,22 @@ function services(node) {
   return `<section class="panel">${sectionHead("Services", { sub: summary + (node.servicesCheckedAt ? " · checked " + ago(node.servicesCheckedAt) : "") })}<ul class="svc-grid">${rows}</ul></section>`;
 }
 
+// Shown when the node says its environments settings in services.json are invalid.
+export const ENVIRONMENTS_CONFIG_NOTE =
+  "The environments block in this node's services.json is invalid, so its containers and VMs are not read. Run read_environments.py on the node to see why.";
+
 function environments(node) {
   const list = node.environments || [];
-  if (!list.length) return "";
+  const note = node.environmentsError === "config" ? `<p class="text-warn">${esc(ENVIRONMENTS_CONFIG_NOTE)}</p>` : "";
+  if (!list.length && !note) return "";
   const cap = node.capacity;
   const sub = [
     `${list.filter((e) => envLevel(e) === "ok").length} of ${list.length} running`,
     cap && isNum(cap.limit) ? `limit ${cap.limit} at a time` : "",
     node.environmentsCheckedAt ? "checked " + ago(node.environmentsCheckedAt) : "",
   ].filter(Boolean).join(" · ");
-  return `<section class="panel">${sectionHead("Environments", { sub })}<ul class="svc-rows">${sortEnvironments(list).map((e) => environmentRow(e, "", node.id)).join("")}</ul></section>`;
+  const rows = list.length ? `<ul class="svc-rows">${sortEnvironments(list).map((e) => environmentRow(e, "", node.id)).join("")}</ul>` : "";
+  return `<section class="panel">${sectionHead("Environments", { sub })}${note}${rows}</section>`;
 }
 
 function projectsHere(node, projects) {
