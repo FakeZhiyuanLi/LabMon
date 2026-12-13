@@ -168,17 +168,22 @@ seconds, and a collector that accepts the connection but sends nothing for 6
 seconds is a timeout at once, without asking it for each part separately.
 Health checks run on their own timer, every poll interval, so slow nodes do
 not delay them. **Settings → Health** warns when one node's read takes longer
-than the interval, and names it.
+than the interval, and names it. It also names nodes whose read is more than
+one interval late: a hung reader, or more slow nodes than the 32 readers.
 
-Every poll interval the hub writes each node's reading to the database in one
-transaction. To spare SD cards, the rest is written less often: a node's
-latest snapshot and each check's latest result when they change and otherwise
-once a minute, and the hourly up/total counts (for uptime) every 10 minutes
-and when an hour ends. A crash loses at most those 10 minutes of counts.
+The hub writes each node's reading to the database soon after the read
+finishes, in one transaction with the other nodes read at the same time. To
+spare SD cards, the rest is written less often: a node's latest snapshot and
+each check's latest result when they change and otherwise once a minute (a
+snapshot sooner with a long `poll_seconds`, so that `labmon nodes` does not
+call it stale), and the hourly up/total counts (for uptime) every 10 minutes
+and when an hour ends. A normal stop or restart writes them first; a crash
+loses at most those 10 minutes of counts.
 
 What to expect, measured on a synthetic run (`poll_seconds` 15, each node
 reporting 10 services, 10 health checks, 25 simulated hours, SQLite with 4 KB
-pages). The rows for 10 and 200 nodes were measured; the others are estimated
+pages; `python3 tests/bench_writes.py 10 6000` in the repository repeats it
+for 10 nodes). The rows for 10 and 200 nodes were measured; the others are estimated
 from them. Writes are the bytes SQLite wrote to its log (WAL); copying the log
 back into the database adds up to as much again, usually less.
 
@@ -468,6 +473,7 @@ need the data (take a backup first).
 | A node's services say "Unknown" | The service list is older than 90 seconds. Run `python3 ~/.local/share/labmon-agent/read_services.py` on the node to see the reader's output. |
 | A health check of a NAS or Proxmox UI says "TLS error" | The device has a self-signed certificate. Pin it with `fingerprint`, or set `"verify": false`, on that check; see [Health checks](https://docs.labmon.betanine.dev/dashboard/layout/#health-checks). "certificate fingerprint mismatch" means the device has a new certificate: check it, then update the fingerprint. |
 | **Settings → Health** says a node takes longer than the interval | That node's reads are slow or time out. Other nodes and health checks keep their own schedule. Look at `labmon node <id>`, or raise `poll_seconds`. |
+| **Settings → Health** says nodes are read late | Their reads start more than one interval after they are due. Either more than 32 nodes are slow or down at the same time, or a reader is stuck. Fix or remove the dead nodes, or raise `poll_seconds`; restart the hub if it stays. |
 | A health check says "Not allowed" | The host is neither a registered node nor in `check_hosts` in the hub config. |
 | A health check says "Not checked" | The layout and the catalog together hold more checks than the hub runs (130), which only an older version could save. The hub runs the layout's checks first and the catalog's last, so the checks it skips are usually catalog cards. Remove health URLs from catalog cards (or retire cards) until 30 or fewer distinct URLs remain, and trim the layout to 100 or fewer distinct check URLs. The hub log says how many checks it skipped. |
 | No alerts arrive | `labmon alerts test` reports each target's result. Check that Settings → Health shows a target and the last delivery, that alerts are not turned off, and that the rule is on. Rules wait before they fire (for example 5 minutes for a node that stops reporting). |

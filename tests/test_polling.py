@@ -11,8 +11,8 @@ from support import TAILNET, node, registry
 
 import tracker_backend
 from lifecycle import COUNT_WRITE_SECONDS, Lifecycle
-from tracker_backend import (LATEST_WRITE_SECONDS, MAX_NODE_READS, MAX_PENDING_POLLS, ClusterCollector, CollectorSilent, TrackerStore,
-                             build_node_config, fetch_glances, iso)
+from tracker_backend import (LATEST_WRITE_SECONDS, MAX_NODE_READS, MAX_PENDING_POLLS, ClusterCollector, CollectorSilent, TrackerApp,
+                             TrackerStore, build_node_config, fetch_glances, iso)
 from test_tracker_backend import NODES, sample
 
 HOUR = 3600
@@ -95,13 +95,15 @@ class SchedulingTests(unittest.TestCase):
 
     def test_one_bounded_pool_serves_every_poll(self):
         many = build_node_config(registry(*[node(f"n{index}", index) for index in range(1, MAX_NODE_READS + 9)]), TAILNET, 61208)
-        busy, peak, lock = [0], [0], threading.Lock()
+        busy, peak, lock, full = [0], [0], threading.Lock(), threading.Event()
 
         def fetch(url):
             with lock:
                 busy[0] += 1
                 peak[0] = max(peak[0], busy[0])
-            time.sleep(0.05)
+                if busy[0] >= MAX_NODE_READS:
+                    full.set()
+            full.wait(5)  # hold every reader until the pool is full (or it never fills)
             with lock:
                 busy[0] -= 1
             return sample(time.time())
@@ -115,6 +117,35 @@ class SchedulingTests(unittest.TestCase):
             self.assertLessEqual(len(collector.pool._threads), MAX_NODE_READS)
             self.assertTrue(all(n["status"] == "online" for n in collector.snapshot()))
             collector.stop()
+
+
+class StopTests(unittest.TestCase):
+    def test_stopping_writes_the_counts_and_points_kept_in_memory(self):
+        with tempfile.TemporaryDirectory() as temp:
+            app = TrackerApp(temp, node_config=NODES, fetcher=lambda url: sample(time.time()), poll_seconds=60)
+            app.collector.after_cycle = None
+            now = time.time()
+            app.store.record_checks({"http://alpha/": {"status": "up", "httpStatus": 200, "error": None, "checkedAt": iso(now)}}, now)
+            app.lifecycle.record([{"id": "alpha", "status": "online", "servicesStale": False, "environmentsStale": False,
+                                   "services": [{"name": "web", "state": "active", "subState": "running"}], "environments": []}], now)
+            app.collector.start()
+            self.assertTrue(app.collector.first_poll.wait(5))
+            with app.collector.lock:
+                app.collector.pending.append(("alpha", {"cpuPercent": 1.0}, now + 1))
+            app.collector.stop()
+            again = TrackerStore(temp, node_ids={"alpha", "beta"})
+            self.assertEqual(again.check_uptime(now)["http://alpha/"]["24h"], 100.0)
+            self.assertEqual(Lifecycle(again).history("service", "alpha", "web", now)["uptime"]["24h"], 100.0)
+            self.assertIn(iso(now + 1), [p["at"] for p in again.history("alpha", "1h")["points"]])
+
+
+class LateNodeTests(unittest.TestCase):
+    def test_nodes_more_than_an_interval_overdue_are_named(self):
+        with tempfile.TemporaryDirectory() as temp:
+            collector = ClusterCollector(TrackerStore(temp, node_ids={"alpha", "beta"}), lambda url: sample(), poll_seconds=15, node_config=NODES)
+            now = time.monotonic()
+            collector.due = {"alpha": now - 16, "beta": now - 5}
+            self.assertEqual(collector.late_nodes(), ["alpha"])
 
 
 class FewerWritesTests(unittest.TestCase):
@@ -153,11 +184,52 @@ class FewerWritesTests(unittest.TestCase):
         self.assertEqual(self.stored().latest()["alpha"]["storedAt"], iso(H + 40 + LATEST_WRITE_SECONDS))
 
     def test_with_slow_polls_unchanged_snapshots_stay_fresh_for_the_cli(self):
-        collector = ClusterCollector(self.store, lambda url: sample(self.now[0]), lambda: self.now[0], poll_seconds=30, node_config=NODES)
-        collector.collect_once()
-        self.now[0] += 30
-        collector.collect_once()
-        self.assertEqual(self.stored().latest()["alpha"]["storedAt"], iso(H + 40))  # 90 s - 2 polls: every poll
+        for poll, written in ((30, [False, True]), (45, [True, True]), (80, [True, True])):
+            with self.subTest(poll=poll), tempfile.TemporaryDirectory() as temp:
+                store = TrackerStore(temp, lambda: self.now[0], node_ids={"alpha", "beta"})
+                self.now[0] = H + 10
+                collector = ClusterCollector(store, lambda url: sample(self.now[0]), lambda: self.now[0], poll_seconds=poll, node_config=NODES)
+                collector.collect_once()
+                stored = H + 10
+                for again in written:
+                    self.now[0] += poll
+                    collector.collect_once()
+                    stored = self.now[0] if again else stored
+                    self.assertEqual(store.latest()["alpha"]["storedAt"], iso(stored))
+                    # what the CLI sees just before the next read is stored stays under its 90 s
+                    self.assertLess(self.now[0] + poll - stored, tracker_backend.STALE_SECONDS)
+
+    def test_the_running_loop_stores_each_read_soon_and_keeps_snapshots_fresh(self):
+        # The real loop, with every limit scaled down 30 times: 90 s -> 3 s, polls of 51 and 60 s -> 1.7 and 2 s.
+        scale = 30
+        for poll in (51, 60):
+            with self.subTest(poll=poll), tempfile.TemporaryDirectory() as temp, \
+                    patch.multiple(tracker_backend, STALE_SECONDS=90 / scale, LATEST_WRITE_SECONDS=60 / scale,
+                                   LATEST_MARGIN_SECONDS=15 / scale, STORE_DELAY_SECONDS=2 / scale):
+                store = TrackerStore(temp, node_ids={"alpha", "beta"})
+                reads = []
+
+                def fetch(url):
+                    time.sleep(0.03)
+                    reads.append(time.time())
+                    return sample(time.time())
+                collector = ClusterCollector(store, fetch, poll_seconds=poll / scale, node_config=NODES)
+                collector.start()
+                try:
+                    worst, lag, until = 0.0, 0.0, time.time() + 3.2 * poll / scale
+                    while time.time() < until:
+                        latest = store.latest().get("alpha")
+                        if latest:
+                            worst = max(worst, time.time() - tracker_backend.parse_time(latest["lastSuccess"]))
+                            points = store.history("alpha", "1h")["points"]
+                            newest = tracker_backend.parse_time(points[-1]["at"]) if points else 0
+                            lag = max(lag, max([r for r in reads if r < time.time() - 0.3] or [0]) - newest)
+                        time.sleep(0.02)
+                finally:
+                    collector.stop()
+                self.assertGreater(len(reads), 4)
+                self.assertLess(worst, tracker_backend.STALE_SECONDS)  # never stale for `labmon nodes`
+                self.assertLess(lag, 0.3)  # each point is in the database soon after its read, not an interval later
 
     def test_points_wait_in_memory_while_the_database_fails_but_not_without_limit(self):
         collector = ClusterCollector(self.store, lambda url: sample(self.now[0]), lambda: self.now[0], node_config=NODES)

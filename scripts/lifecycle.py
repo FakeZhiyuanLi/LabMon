@@ -25,8 +25,14 @@ KEEP_EVENTS = 200  # state changes kept per service or container
 KEEP_HOURLY_DAYS = 90
 # Hourly up/total counts and the unchanged parts of the timeline are kept in memory and written this often (and
 # when an hour ends), not every poll: a hub on an SD card would otherwise rewrite thousands of rows every poll.
-# A restart loses at most this much of the counts, which only shortens the sample behind an uptime percentage.
+# A normal stop writes them first (ClusterCollector.stop); a crash loses at most this much of the counts, which only
+# shortens the sample behind an uptime percentage.
 COUNT_WRITE_SECONDS = 600
+UPSERT_OBSERVED = ("INSERT INTO observed VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(kind, node, name) DO UPDATE SET "
+                   "state=excluded.state, state_since=excluded.state_since, last_running=excluded.last_running, "
+                   "last_seen=excluded.last_seen")
+ADD_OBSERVED_HOURLY = ("INSERT INTO observed_hourly VALUES (?,?,?,?,?,?) ON CONFLICT(kind, node, name, hour) DO UPDATE SET "
+                       "running=running+excluded.running, total=total+excluded.total")
 
 
 class HourCounter:
@@ -54,6 +60,12 @@ class HourCounter:
             if not self.counts or not (ended or not 0 <= now - self.written_at < self.write_seconds):
                 return []
             rows, self.counts, self.written_at = self.counts, {}, now
+        return [(key, h, up, total) for (key, h), (up, total) in rows.items()]
+
+    def take_all(self):
+        """Every count not yet written, whatever the time (when the hub stops)."""
+        with self.lock:
+            rows, self.counts = self.counts, {}
         return [(key, h, up, total) for (key, h), (up, total) in rows.items()]
 
     def put_back(self, rows):
@@ -159,13 +171,9 @@ class Lifecycle:
             return len(every)
         try:
             with self.tracker.connection(True) as db:
-                db.executemany("INSERT INTO observed VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(kind, node, name) DO UPDATE SET "
-                               "state=excluded.state, state_since=excluded.state_since, last_running=excluded.last_running, "
-                               "last_seen=excluded.last_seen", changes)
+                db.executemany(UPSERT_OBSERVED, changes)
                 db.executemany("INSERT INTO observed_events VALUES (?,?,?,?,?)", events)
-                db.executemany("INSERT INTO observed_hourly VALUES (?,?,?,?,?,?) ON CONFLICT(kind, node, name, hour) DO UPDATE SET "
-                               "running=running+excluded.running, total=total+excluded.total",
-                               [(*key, h, up, total) for key, h, up, total in hourly])
+                db.executemany(ADD_OBSERVED_HOURLY, [(*key, h, up, total) for key, h, up, total in hourly])
                 if prune:
                     self._pruned_hour = hour
                     db.execute("DELETE FROM observed_hourly WHERE hour < ?", (hour - KEEP_HOURLY_DAYS * DAY,))
@@ -175,6 +183,19 @@ class Lifecycle:
             self.hourly.put_back(hourly)
             raise
         return len(every)
+
+    def flush(self):
+        """Write what is kept in memory: the hourly counts and every last-seen and last-running time (when the hub stops)."""
+        hourly = self.hourly.take_all()
+        with self.lock:
+            rows = [(*key, e["state"], e["first"], e["since"], e["running"], e["seen"]) for key, e in self.cache.items()]
+        try:
+            with self.tracker.connection(True) as db:
+                db.executemany(UPSERT_OBSERVED, rows)
+                db.executemany(ADD_OBSERVED_HOURLY, [(*key, h, up, total) for key, h, up, total in hourly])
+        except Exception:
+            self.hourly.put_back(hourly)
+            raise
 
     def times(self, kind, node, name):
         entry = self.cache.get((kind, node, name))

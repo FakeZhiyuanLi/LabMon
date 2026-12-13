@@ -276,12 +276,15 @@ class SettingsService:
 
         cycle = getattr(app.collector, "last_cycle", None)
         poll = app.collector.poll_seconds
+        late = app.collector.late_nodes() if hasattr(app.collector, "late_nodes") else []
         if not cycle:
             add("unknown", "Waiting for the first poll")
         elif cycle.get("error"):
             add("problem", "The last poll failed", cycle["error"])
         elif now - cycle["finishedAt"] > max(3 * poll, 60):
             add("problem", "Polling has stopped", f"last poll finished {round(now - cycle['finishedAt'])} s ago")
+        elif late:  # a hung reader, or more slow nodes than readers
+            add("warn", "Nodes read late", f"more than one interval ({poll} s) overdue: {', '.join(late)}")
         elif cycle["seconds"] > poll:  # the slowest node read; each node has its own schedule, so only that node is late
             add("warn", "A node takes longer than the interval",
                 f"{cycle.get('slowest') or 'a node'} took {cycle['seconds']:.1f} s; nodes are read every {poll} s")

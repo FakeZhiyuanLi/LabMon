@@ -58,7 +58,9 @@ except ImportError:  # pragma: no cover - imported as scripts.tracker_backend
 POLL_SECONDS = 15
 STALE_SECONDS = 90
 # Glances refreshes several sources on a five-second cadence. Allow one normal
-# update window before falling back to per-plugin collection.
+# update window for /all. A collector that sends nothing in that time is a
+# timeout, with no per-plugin fallback (it would only wait again); one that
+# answers /all with an error or bad data is asked for each plugin instead.
 COLLECTOR_DEADLINE_SECONDS = 6
 # All the time one node may take in a poll, including the per-plugin fallback.
 # Each node is read on its own schedule, so a slow node delays only itself.
@@ -69,6 +71,12 @@ MAX_NODE_READS = 32
 # A node's stored snapshot (read by `labmon` and the MCP tools) is rewritten when its status, error, services
 # or environments change, and otherwise at most this often, instead of every poll.
 LATEST_WRITE_SECONDS = 60
+# ...or sooner when the stored one would otherwise be STALE_SECONDS old before the next read is stored: this
+# much is allowed for a late read and store.
+LATEST_MARGIN_SECONDS = 15
+# Points are stored as soon as no read is running, or this long after the first one is ready, so a slow node
+# does not hold back the others' points.
+STORE_DELAY_SECONDS = 2
 # Points kept in memory while the database cannot be written, per node.
 MAX_PENDING_POLLS = 20
 MAX_RESPONSE = 2 * 1024 * 1024
@@ -641,6 +649,19 @@ class TrackerStore:
         kept.update({url: (keys[url], now) for url in changed})
         self.checks_written = kept
 
+    def flush_counts(self):
+        """Write the hourly check counts kept in memory, whatever the time (when the hub stops)."""
+        counts = self.check_counts.take_all()
+        if not counts:
+            return
+        try:
+            with self.connection(True) as db:
+                db.executemany("INSERT INTO check_hourly VALUES (?,?,?,?) ON CONFLICT(url,hour) DO UPDATE SET up=up+excluded.up, "
+                               "total=total+excluded.total", counts)
+        except Exception:
+            self.check_counts.put_back(counts)
+            raise
+
     def check_uptime(self, now=None):
         """{url: {"24h": percent, "7d": percent, "30d": percent}} from the hourly counts, with those not yet written."""
         now = self.clock() if now is None else now
@@ -1085,8 +1106,11 @@ class ClusterCollector:
         self.due = {}  # node id -> time.monotonic() when its next read is due
         self.reading = set()  # node ids being read, or waiting for a reader
         self.pending = []  # (node, metrics, at) read since the last store
+        self.pending_since = None  # time.monotonic() when the first of them was ready
+        self.store_error = None  # the error type of the last failed store, until one succeeds
+        self.after_stop = None  # called once the collector has stopped, e.g. to write counts kept in memory
         self.slowest = (None, 0.0)  # (node id, seconds) of the slowest read since the last store
-        self.latest_written = {}  # node id -> (clock time, signature) of its stored snapshot
+        self.latest_written = {}  # node id -> (clock time, signature, lastSuccess) of its stored snapshot
         self.wake = threading.Event()  # a read finished: look for nodes that are due
         self.first_poll = threading.Event()
         self.side_thread = None
@@ -1173,6 +1197,8 @@ class ClusterCollector:
                 self.due[config["id"]] = started + self.poll_seconds
                 if point is not None:
                     self.pending.append(point)
+                    if self.pending_since is None:
+                        self.pending_since = time.monotonic()
                 if seconds >= self.slowest[1]:
                     self.slowest = (config["id"], seconds)
         self.wake.set()
@@ -1189,25 +1215,50 @@ class ClusterCollector:
             self._executor().submit(self._read, config)
         return min(waiting) - now if waiting else self.poll_seconds
 
+    def _store_ready(self):
+        """Store the points read so far once no read is running, or STORE_DELAY_SECONDS after the first was ready,
+        so each point is stored soon after its read; return the seconds until that is due."""
+        with self.lock:
+            since, busy = self.pending_since, bool(self.reading)
+        if since is None:
+            return self.poll_seconds
+        left = since + STORE_DELAY_SECONDS - time.monotonic() if busy else 0
+        if left > 0:
+            return left
+        try:
+            self.store_pending()
+            self.store_error = None
+        except Exception as failure:  # the points wait for the next read or the next interval
+            self.store_error = type(failure).__name__
+        return self.poll_seconds
+
+    def late_nodes(self):
+        """Nodes whose read is more than one interval overdue: a hung reader, or more slow nodes than readers."""
+        now = time.monotonic()
+        with self.lock:
+            return sorted(ident for ident, due in self.due.items() if now - due > self.poll_seconds)
+
     def store_pending(self):
         """Store the points read since the last store, in one transaction, with the snapshots that are due.
 
         The snapshot is stored too, so `labmon` and MCP tools can read live state without the hub's memory. A node's
-        snapshot is rewritten when what it says changes, and otherwise every LATEST_WRITE_SECONDS."""
+        snapshot is rewritten when what it says changes, and otherwise every LATEST_WRITE_SECONDS (sooner with slow polls)."""
         with self.lock:
-            points, self.pending = self.pending, []
+            points, self.pending, self.pending_since = self.pending, [], None
         now, latest, signatures = self.clock(), [], {}
-        # `labmon` and the MCP tools call a node stale when its stored lastSuccess is STALE_SECONDS old, so with slow
-        # polls an unchanged snapshot is rewritten sooner than LATEST_WRITE_SECONDS.
-        every = min(LATEST_WRITE_SECONDS, STALE_SECONDS - 2 * self.poll_seconds)
         for node in self.snapshot():
             signature = json.dumps([node.get("status"), node.get("error"), node.get("servicesStale"), node.get("environmentsStale"),
                                     [(s.get("name"), s.get("state"), s.get("subState")) for s in node.get("services") or []],
                                     [(e.get("name"), e.get("state")) for e in node.get("environments") or []]])
+            success = parse_time(node.get("lastSuccess"))
             written = self.latest_written.get(node["id"])
-            if written is None or written[1] != signature or not 0 <= now - written[0] < every:
+            # `labmon` and the MCP tools call a node stale when its stored lastSuccess is STALE_SECONDS old: rewrite a
+            # newer reading before the stored one could get that old by the next store.
+            aging = (written is not None and success is not None and success > (written[2] or 0)
+                     and now - (written[2] or 0) + self.poll_seconds + LATEST_MARGIN_SECONDS >= STALE_SECONDS)
+            if written is None or written[1] != signature or not 0 <= now - written[0] < LATEST_WRITE_SECONDS or aging:
                 latest.append((node["id"], now, node))
-                signatures[node["id"]] = (now, signature)
+                signatures[node["id"]] = (now, signature, success)
         try:
             self.store.save_history_many(points, latest)
         except Exception:
@@ -1234,9 +1285,11 @@ class ClusterCollector:
             if first:
                 self.collect_once()  # every node at once, so the first poll is stored whole
             else:
-                self.store_pending()
+                self.store_pending()  # anything left, and snapshots that went stale with time
+            self.store_error = None
         except Exception as failure:
             error = type(failure).__name__  # A transient storage issue must not kill the HTTP service.
+        error = error or self.store_error
         with self.lock:
             (slowest, seconds), self.slowest = self.slowest, (None, 0.0)
         self.last_cycle = {"finishedAt": self.clock(), "seconds": round(seconds, 2), "slowest": slowest, "error": error}
@@ -1244,7 +1297,7 @@ class ClusterCollector:
 
     def _run(self):
         """Each node is read when it is due, one interval after its last read began; a slow node delays only
-        itself. Every interval the points read so far are stored together."""
+        itself. Points are stored soon after their reads finish, and once more every interval."""
         first = True
         while not self.stop_event.is_set():
             started = self._cycle(first)
@@ -1255,7 +1308,7 @@ class ClusterCollector:
                 left = started + self.poll_seconds - time.monotonic()
                 if left <= 0:
                     break
-                self.wake.wait(max(0.05, min(left, self._dispatch())))
+                self.wake.wait(max(0.05, min(left, self._dispatch(), self._store_ready())))
 
     def _run_after_cycle(self):
         self.first_poll.wait()
@@ -1284,6 +1337,13 @@ class ClusterCollector:
                 thread.join(timeout=5)
         if self.pool is not None:
             self.pool.shutdown(wait=False, cancel_futures=True)
+        if self.thread is not None:  # write what is kept in memory, so a restart loses nothing
+            for step in (self.store_pending, self.after_stop):
+                try:
+                    if step:
+                        step()
+                except Exception as failure:
+                    print(f"labmon: saving at shutdown failed: {type(failure).__name__}", file=sys.stderr, flush=True)
 
     def snapshot(self):
         now = self.clock()
@@ -1342,6 +1402,7 @@ class TrackerApp:
         self.tailnet_domain, self.extra_check_hosts = tailnet_domain, tuple(extra_check_hosts)
         self.checks = CheckRunner(self._check_hosts(), **({"prober": prober} if prober else {}), clock=clock)
         self.collector.after_cycle = self.run_checks
+        self.collector.after_stop = self.flush
         self.settings = None  # a SettingsService when the hub runs from a config file
 
     def apply_settings(self, config):
@@ -1389,6 +1450,11 @@ class TrackerApp:
 
     def record_lifecycle(self):
         return self.lifecycle.record(self.collector.snapshot(), self.clock())
+
+    def flush(self):
+        """Write the uptime counts and times kept in memory (when the hub stops)."""
+        self.store.flush_counts()
+        self.lifecycle.flush()
 
     def nodes_view(self):
         """The snapshot with each service's and container's first-seen, state-since and last-running times."""
