@@ -252,7 +252,8 @@ def send(url, arguments):
     body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                        "params": {"name": "agent_report", "arguments": arguments}}).encode()
     request = urllib.request.Request(url, data=body, method="POST", headers={
-        "Content-Type": "application/json", "Accept": "application/json, text/event-stream", "MCP-Protocol-Version": "2025-06-18"})
+        "Content-Type": "application/json", "Accept": "application/json, text/event-stream", "MCP-Protocol-Version": "2025-06-18",
+        **({"Authorization": "Bearer " + os.environ["LABMON_TOKEN"].strip()} if os.environ.get("LABMON_TOKEN") else {})})
     with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
         response.read(65536)
 

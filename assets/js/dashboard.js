@@ -60,6 +60,6 @@ export function previewBanner(preview) {
     : `This proposal was ${esc(preview.status)}${preview.appliedVersion ? ` as version ${esc(preview.appliedVersion)}` : ""}.`;
   return (
     `<div class="callout callout-info preview-banner"><strong>Preview of proposal ${esc(preview.id)}</strong> ${esc(who)}` +
-    `<br>${state} <a href="/index.html">Back to the live dashboard</a></div>`
+    `<br>${state} <a href="index.html">Back to the live dashboard</a></div>`
   );
 }

@@ -18,7 +18,14 @@ resets the dashboard layout: that needs a shell on the hub
 Logins and ``"*"`` need Tailscale. ``"local"`` is any loopback caller: the
 hub machine itself, an SSH tunnel to it, another account there, or a reverse
 proxy on the hub and everyone behind it. Without Tailscale it is the only
-identity that can match.
+identity that can match. A tagged device acts for no user: ``"*"`` never
+matches it, but a ``"tag:<name>"`` entry gives every device with that tag its
+role (the highest, when a device has several matching tags).
+
+Two more ways in, both checked by serve.py before tailscale whois: an access
+token (``Authorization: Bearer``, see access_tokens.py), and, only when
+``access.tailscale_serve`` is on, the login that ``tailscale serve`` passes on
+in ``Tailscale-User-Login`` for connections from loopback.
 """
 from __future__ import annotations
 
@@ -33,6 +40,8 @@ ROLES = ("read", "propose", "write")
 LOCAL = "local"  # requests from the hub machine itself (loopback)
 ANYONE = "*"
 TAGGED = "tagged-devices"
+TAG_PREFIX = "tag:"
+TOKEN_PREFIX = "token:"  # the login of a caller that used an access token
 WHOIS_TIMEOUT_SECONDS = 4
 CACHE_SECONDS = 60
 FAILURE_CACHE_SECONDS = 5
@@ -40,13 +49,21 @@ FAILURE_CACHE_SECONDS = 5
 
 @dataclass(frozen=True)
 class Identity:
-    login: str  # Tailscale login (e.g. alice@example.com), "local", or "" when unknown
+    login: str  # Tailscale login (e.g. alice@example.com), "local", "token:<name>", TAGGED, or "" when unknown
     name: str = ""
     node: str = ""
+    tags: tuple = ()  # a tagged device's ACL tags, e.g. ("tag:server",); its login is then TAGGED
 
     @property
     def known(self):
         return bool(self.login) and self.login != TAGGED
+
+    @property
+    def label(self):
+        """Who this is, for the activity feed and refusals: a tagged device by its name and tags."""
+        if self.login == TAGGED:
+            return f"{self.node or 'A tagged device'} ({', '.join(self.tags) or 'tagged'})"
+        return self.login
 
 
 UNKNOWN = Identity("")
@@ -58,9 +75,14 @@ def role_at_least(role, needed):
 
 @dataclass(frozen=True)
 class AccessPolicy:
-    """Maps identities to roles. ``users`` pairs logins (or "*", "local") with roles."""
+    """Maps identities to roles. ``users`` pairs logins (or "*", "local", "tag:<name>") with roles.
+
+    ``tokens_file`` is where access tokens are kept (hashed); ``tailscale_serve`` trusts the login header that
+    ``tailscale serve`` adds, on loopback connections only."""
 
     users: tuple = ()
+    tokens_file: str = ""
+    tailscale_serve: bool = False
 
     @property
     def enabled(self):
@@ -68,6 +90,11 @@ class AccessPolicy:
 
     def role_for(self, identity):
         table = dict(self.users)
+        if identity.login == TAGGED:
+            roles = [table[tag] for tag in identity.tags if tag.startswith(TAG_PREFIX) and tag in table]
+            return max(roles, key=ROLES.index) if roles else None
+        if identity.login.startswith((TOKEN_PREFIX, TAG_PREFIX)):
+            return None  # a token's role comes with the token; a tag entry is only for tagged devices
         if identity.known and identity.login in table:
             return table[identity.login]
         if identity.known and identity.login != LOCAL and ANYONE in table:
@@ -82,11 +109,14 @@ def parse_whois(document):
     profile = document.get("UserProfile") if isinstance(document.get("UserProfile"), dict) else {}
     node = document.get("Node") if isinstance(document.get("Node"), dict) else {}
     login = profile.get("LoginName") if isinstance(profile.get("LoginName"), str) else ""
+    tags = ()
     if node.get("Tags"):
-        login = TAGGED  # tagged devices act for no user
+        login = TAGGED  # tagged devices act for no user; their tags may still have a role
+        raw = node["Tags"] if isinstance(node["Tags"], list) else []
+        tags = tuple(sorted({t[:80] for t in raw if isinstance(t, str) and t.startswith(TAG_PREFIX)}))[:20]
     name = profile.get("DisplayName") if isinstance(profile.get("DisplayName"), str) else ""
     host = node.get("ComputedName") or str(node.get("Name", "")).split(".")[0]
-    return Identity(login=login[:254], name=name[:120], node=str(host)[:120])
+    return Identity(login=login[:254], name=name[:120], node=str(host)[:120], tags=tags)
 
 
 class TailnetIdentifier:

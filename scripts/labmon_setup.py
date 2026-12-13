@@ -432,7 +432,7 @@ def acl_rule(*, hub_node, hub_ip, nodes, collector_port, dashboard_port, logins=
             continue
         hosts[name] = f"{node['tailscale_ipv4']}/32"
         collectors.append(name)
-    people = sorted(login for login in logins if "@" in login) or ["autogroup:member"]
+    people = sorted(login for login in logins if "@" in login or login.startswith("tag:")) or ["autogroup:member"]
     grants = [{"src": people, "dst": [f"labmon-{hub_node}"], "ip": [f"tcp:{dashboard_port}"]}]
     if collectors:
         grants.append({"src": [f"labmon-{hub_node}"], "dst": collectors, "ip": [f"tcp:{collector_port}"]})

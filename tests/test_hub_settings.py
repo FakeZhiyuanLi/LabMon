@@ -177,7 +177,7 @@ class SettingsHTTPTests(unittest.TestCase):
         with patch.object(serve.OverviewHandler, "_from_hub_machine", return_value=False):
             status, refused, _ = self.request("PATCH", "/api/settings", body, origin)
             self.assertEqual(status, 403)
-            self.assertIn("only on the hub itself", refused["error"]["message"])
+            self.assertIn("only from the hub machine", refused["error"]["message"])
             self.assertEqual(self.request("POST", "/api/projects", {"name": "Still open"}, origin)[0], 201)
         self.assertEqual(self.request("PATCH", "/api/settings", body, origin)[0], 200)
         self.assertEqual(self.request("GET", "/api/overview")[1]["viewer"]["scope"], "tailnet")

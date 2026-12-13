@@ -68,6 +68,11 @@ Agents over MCP:
   mcp                               serve the same operations over stdio (MCP)
   mcp-config                        ready-to-paste settings for Claude Code, Codex and others
 
+Access tokens for agents and scripts Tailscale cannot identify (needs an access policy):
+  token add NAME --role ROLE        make a token (read, propose or write); printed once, only its hash is kept
+  token list                        token names, roles and when they were made
+  token revoke NAME                 stop accepting a token at once
+
 Chat apps on the public endpoint (see public_mcp in the config):
   connect list                      pending requests and connected apps
   connect approve CODE              allow an app's access request
@@ -146,6 +151,9 @@ COMMANDS = {
     "backup": (ops.backup, lambda a: (a.output,)),
     "export": (ops.export, lambda a: ()),
     "mcp-config": (ops.mcp_config, lambda a: ()),
+    "token add": (ops.token_add, lambda a: (a.name, a.role)),
+    "token list": (ops.token_list, lambda a: ()),
+    "token revoke": (ops.token_revoke, lambda a: (a.name,)),
     "connect list": (ops.connect_list, lambda a: ()),
     "connect approve": (ops.connect_approve, lambda a: (a.code,)),
     "connect deny": (ops.connect_deny, lambda a: (a.code,)),
@@ -215,6 +223,12 @@ def build_parser():
     catalog.add_parser("pending")
     for name in ("proposal", "approve", "discard"):
         catalog.add_parser(name).add_argument("id", help="proposal id")
+    token = _group(sub, "token", "access tokens for /mcp and the API")
+    add = token.add_parser("add")
+    add.add_argument("name", help="what the token is for, e.g. ci-server")
+    add.add_argument("--role", required=True, choices=("read", "propose", "write"))
+    token.add_parser("list")
+    token.add_parser("revoke").add_argument("name")
     connect = _group(sub, "connect", "chat apps on the public MCP endpoint")
     connect.add_parser("list")
     for name in ("approve", "deny"):

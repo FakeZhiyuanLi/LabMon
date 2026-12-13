@@ -279,7 +279,7 @@ function proposeSection(ed, catalog) {
   const list = (items) => `<ul class="problem-list">${items.map((p) => `<li><code>${esc(p.path)}</code> ${esc(p.message)}</li>`).join("")}</ul>`;
   const result = ed.result
     ? `<div class="callout callout-ok"><div><strong>Proposal ${esc(ed.result.id)} is ready.</strong> Nothing has changed yet. ` +
-      `<a href="${esc(ed.result.preview)}" target="_blank" rel="noopener">Open the preview</a>, then apply it on the hub:` +
+      `<a href="${esc(String(ed.result.preview).replace(/^\/+/, ""))}" target="_blank" rel="noopener">Open the preview</a>, then apply it on the hub:` +
       `<div class="copy-row"><input id="layout-apply-cmd" readonly value="${esc(ed.result.apply)}" data-select-all aria-label="Command to apply the proposal"><button type="button" class="btn small" data-copy="#layout-apply-cmd">Copy</button></div>` +
       (ed.result.warnings?.length ? `<p class="muted-note">Warnings:</p>${list(ed.result.warnings)}` : "") +
       `</div></div>`

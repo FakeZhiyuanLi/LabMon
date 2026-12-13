@@ -1,5 +1,6 @@
 // Thin client for the tracker API served by scripts/serve.py.
-// Same-origin only; the server checks Host/Origin on writes.
+// Same-origin only; the server checks Host/Origin on writes. Paths are sent relative to the page, so the
+// dashboard also works behind a reverse proxy that serves it under a path prefix (https://example.com/labmon/).
 
 const TIMEOUT_MS = 12000;
 
@@ -13,11 +14,13 @@ export class ApiError extends Error {
   }
 }
 
+export const relativeUrl = (path) => String(path).replace(/^\/+/, "");
+
 async function request(path, { method = "GET", body } = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
   try {
-    const response = await fetch(path, {
+    const response = await fetch(relativeUrl(path), {
       method,
       credentials: "same-origin",
       cache: "no-store",
