@@ -89,9 +89,11 @@ WEBHOOK_FORMATS = ("json", "discord", "slack", "gotify", "apprise")
 # Email: the default port for each kind of connection. "none" is for a relay on the hub or the LAN, without a login.
 EMAIL_SECURITY = {"starttls": 587, "ssl": 465, "none": 25}
 EMAIL_SECRETS = ("password", "password_file", "password_env")
-EMAIL_ADDRESS = re.compile(r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@[A-Za-z0-9-]{1,63}(\.[A-Za-z0-9-]{1,63})+$")
+EMAIL_ADDRESS = re.compile(r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@[A-Za-z0-9-]{1,63}(\.[A-Za-z0-9-]{1,63})*$")
 HOST_NAME = re.compile(r"^(?=.{1,253}$)[A-Za-z0-9]([A-Za-z0-9-]{0,62})(\.[A-Za-z0-9]([A-Za-z0-9-]{0,62}))*\.?$")
 MAX_RECIPIENTS = 10
+# Keys that every type of target takes; each type adds its own.
+COMMON_TARGET_KEYS = ("type",)
 RECENT_LIMIT = 50
 # Notifications: this many events or more at once (a switch or the hub's uplink failing) go out as one digest.
 DIGEST_AT = 4
@@ -166,18 +168,18 @@ def parse_alerts(value):
         where = f"alerts.notify[{index}]"
         kind = target.get("type") if isinstance(target, dict) else None
         if kind == "ntfy":
-            if set(target) - {"type", "url", "token"}:
+            if set(target) - {*COMMON_TARGET_KEYS, "url", "token"}:
                 raise AlertConfigError(f"{where}: ntfy takes url and optional token")
             token = target.get("token")
             if token is not None and (not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,200}", token)):
                 raise AlertConfigError(f"{where}.token must be an ntfy access token")
             checked.append({"type": "ntfy", "url": _https_url(target.get("url"), where + ".url", allow_http=True), "token": token})
         elif kind == "webhook":
-            if set(target) - {"type", "url", "format"}:
+            if set(target) - {*COMMON_TARGET_KEYS, "url", "format"}:
                 raise AlertConfigError(f"{where}: webhook takes url and optional format")
             checked.append(_webhook_target(target, where))
         elif kind == "telegram":
-            if set(target) != {"type", "bot_token", "chat_id"}:
+            if set(target) - set(COMMON_TARGET_KEYS) != {"bot_token", "chat_id"}:
                 raise AlertConfigError(f"{where}: telegram needs bot_token and chat_id")
             if not isinstance(target["bot_token"], str) or not TELEGRAM_TOKEN.fullmatch(target["bot_token"]):
                 raise AlertConfigError(f"{where}.bot_token is not a Telegram bot token")
@@ -214,7 +216,7 @@ def _host_name(value):
 
 def _email_target(target, where):
     """An SMTP target. The password is read when a message is sent, so a password file or variable can change."""
-    if set(target) - {"type", "host", "port", "security", "username", "from", "to", *EMAIL_SECRETS}:
+    if set(target) - {*COMMON_TARGET_KEYS, "host", "port", "security", "username", "from", "to", *EMAIL_SECRETS}:
         raise AlertConfigError(f"{where}: email takes host, port, security, username, password, password_file, "
                                "password_env, from and to")
     host = target.get("host")
@@ -442,6 +444,23 @@ class SmtpRejected(SendRejected):
         return 500 <= self.status < 600
 
 
+class SmtpPartlyRefused(SmtpRejected):
+    """The message went to some recipients but the server refused others. Not tried again: the rest would get it twice."""
+
+    def __init__(self, code, refused, total):
+        OSError.__init__(self, f"SMTP {code} for {refused} of {total} recipients")
+        self.status = code
+
+    @property
+    def permanent(self):
+        return True
+
+
+def _smtp_code(refused):
+    """The lowest code in smtplib's {address: (code, text)}, so a 4xx among them is tried again. Drops the addresses."""
+    return min((answer[0] for answer in refused.values() if isinstance(answer, tuple) and type(answer[0]) is int), default=550)
+
+
 class PasswordNotFound(OSError):
     """The email target's password file or environment variable gave nothing. Says which, never the password."""
 
@@ -532,7 +551,9 @@ def _send_email(target, subject, body):
                 client.starttls(context=context)  # a server without STARTTLS fails here; nothing is sent in the clear
             if password is not None:
                 client.login(target["username"], password)
-            client.send_message(message)
+            refused = client.send_message(message)
+            if refused:
+                raise SmtpPartlyRefused(_smtp_code(refused), len(refused), len(target["to"]))
         finally:
             try:
                 client.quit()
@@ -540,6 +561,8 @@ def _send_email(target, subject, body):
                 client.close()
     except smtplib.SMTPResponseException as error:  # its text may repeat the login or addresses: keep only the code
         raise SmtpRejected(error.smtp_code) from None
+    except smtplib.SMTPRecipientsRefused as error:  # every address was refused; it lists them, so keep only a code
+        raise SmtpRejected(_smtp_code(error.recipients)) from None
 
 
 def send(target, event):

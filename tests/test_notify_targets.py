@@ -219,14 +219,18 @@ class EmailTargetTests(unittest.TestCase):
 
 
 class TinySMTPServer(threading.Thread):
-    """Just enough SMTP for one message without TLS (a relay on the hub)."""
+    """Just enough SMTP for one message without TLS (a relay on the hub). It does not offer STARTTLS or AUTH.
 
-    def __init__(self):
+    It answers 550 to RCPT TO for the addresses in ``refuse``.
+    """
+
+    def __init__(self, refuse=()):
         super().__init__(daemon=True)
         self.listener = socket.socket()
         self.listener.bind(("127.0.0.1", 0))
         self.listener.listen(1)
-        self.port, self.lines = self.listener.getsockname()[1], []
+        self.port, self.lines, self.refuse = self.listener.getsockname()[1], [], {address.lower() for address in refuse}
+        self.start()
 
     def run(self):
         connection, _ = self.listener.accept()
@@ -248,15 +252,20 @@ class TinySMTPServer(threading.Thread):
                 elif verb == "QUIT":
                     connection.sendall(b"221 bye\r\n")
                     break
+                elif verb == "RCPT" and line.lower().split("<", 1)[-1].rstrip(">") in self.refuse:
+                    connection.sendall(f"550 5.1.1 <{line.split('<', 1)[-1]} unknown user\r\n".encode())
                 else:
                     connection.sendall(b"250 ok\r\n")
         self.listener.close()
 
 
 class EmailRoundTripTests(unittest.TestCase):
+    def relay(self, server, **extra):
+        return parse_alerts({"notify": [{"type": "email", "host": "127.0.0.1", "port": server.port, "security": "none",
+                                         "from": "labmon@hub", "to": ["a@example.com", "root@localhost"], **extra}]}).targets[0]
+
     def test_a_real_smtp_conversation(self):
         server = TinySMTPServer()
-        server.start()
         target = parse_alerts({"notify": [{"type": "email", "host": "127.0.0.1", "port": server.port, "security": "none",
                                            "from": "labmon@hub.lan", "to": ["a@example.com", "b@example.com"]}]}).targets[0]
         results = Notifier([target]).test("hub")
@@ -268,6 +277,63 @@ class EmailRoundTripTests(unittest.TestCase):
         self.assertIn("rcpt to:<b@example.com>", lines)
         self.assertIn("Subject: LabMon alert on hub: Test alert from LabMon. Notifications work.", server.lines)
         self.assertNotIn("starttls", lines)
+
+    def test_single_label_domains_are_addresses(self):
+        server = TinySMTPServer()
+        self.assertEqual(Notifier([self.relay(server)]).test("hub"), [{"type": "email", "to": "127.0.0.1", "ok": True}])
+        server.join(5)
+        self.assertIn("mail from:<labmon@hub>", [line.lower() for line in server.lines])
+        self.assertIn("rcpt to:<root@localhost>", [line.lower() for line in server.lines])
+
+    def test_every_address_refused_is_not_tried_again_and_not_named(self):
+        server = TinySMTPServer(refuse=["a@example.com", "root@localhost"])
+        notifier = Notifier([self.relay(server)])
+        with contextlib.redirect_stderr(io.StringIO()) as log:
+            notifier.deliver([EVENT], now=0)
+        server.join(5)
+        self.assertEqual(notifier.last_delivery["error"], "email: SMTP 550")
+        self.assertEqual(notifier.retrying[0], {})
+        self.assertNotIn("data", [line.lower() for line in server.lines])
+        server = TinySMTPServer(refuse=["a@example.com", "root@localhost"])
+        results = Notifier([self.relay(server)]).test("hub")
+        server.join(5)
+        self.assertEqual(results, [{"type": "email", "to": "127.0.0.1", "ok": False, "error": "SmtpRejected: SMTP 550"}])
+        for text in (log.getvalue(), json.dumps(results)):
+            self.assertNotIn("example.com", text)
+            self.assertNotIn("localhost", text)
+
+    def test_some_addresses_refused_is_reported_by_count(self):
+        server = TinySMTPServer(refuse=["root@localhost"])
+        notifier = Notifier([self.relay(server)])
+        with contextlib.redirect_stderr(io.StringIO()) as log:
+            notifier.deliver([EVENT], now=0)
+        server.join(5)
+        self.assertIn("data", [line.lower() for line in server.lines])  # a@example.com got it
+        self.assertEqual(notifier.last_delivery["error"], "email: SMTP 550 for 1 of 2 recipients")
+        self.assertEqual(notifier.retrying[0], {})  # not again: a@example.com would get it twice
+        self.assertNotIn("localhost", log.getvalue())
+        server = TinySMTPServer(refuse=["root@localhost"])
+        results = Notifier([self.relay(server)]).test("hub")
+        server.join(5)
+        self.assertEqual(results[0]["error"], "SmtpPartlyRefused: SMTP 550 for 1 of 2 recipients")
+
+    def test_a_temporary_refusal_among_others_is_tried_again(self):
+        self.assertEqual(alerts._smtp_code({"a@x": (550, b"no"), "b@x": (451, b"later")}), 451)
+        self.assertEqual(alerts._smtp_code({}), 550)
+
+    def test_a_server_without_starttls_gets_no_login_and_no_mail(self):
+        server = TinySMTPServer()
+        target = parse_alerts({"notify": [{"type": "email", "host": "127.0.0.1", "port": server.port, "security": "starttls",
+                                           "username": "me@example.com", "password": SECRET, "to": "me@example.com"}]}).targets[0]
+        results = Notifier([target]).test("hub")
+        server.join(5)
+        self.assertFalse(results[0]["ok"])
+        self.assertNotIn(SECRET, json.dumps(results))
+        verbs = [line[:4].upper() for line in server.lines]
+        self.assertIn("EHLO", verbs)
+        for verb in ("AUTH", "MAIL", "RCPT", "DATA"):
+            self.assertNotIn(verb, verbs)
+        self.assertFalse(any(SECRET in line for line in server.lines))
 
 
 if __name__ == "__main__":

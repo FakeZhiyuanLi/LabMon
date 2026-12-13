@@ -109,10 +109,16 @@ The hub reads the file each time it sends, so a new password needs no
 restart. `password_env` reads the variable from the hub's own environment
 (on Linux, `systemctl --user edit labmon-hub` and add
 `Environment=NAME=...` under `[Service]`); `labmon alerts test` reads it from
-your shell, so set it there too or use **Send a test** in Settings.
+your shell, so set it there too or use **Send a test** in Settings. On a macOS
+hub, use `password_file`: each install or update writes the hub's launchd file
+again, and other users of the Mac can read it.
 
 A server that answers with a 5xx code (a wrong password, a refused address)
-is not tried again; 4xx codes and network errors are.
+is not tried again; 4xx codes and network errors are. If the server takes the
+message for some addresses and refuses others, LabMon reports it, for example
+`SMTP 550 for 1 of 2 recipients`, and does not try again, so the others do not
+get the alert twice. Errors give the code and the number of addresses, never
+the addresses.
 
 ## Other services
 
