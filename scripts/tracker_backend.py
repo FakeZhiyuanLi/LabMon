@@ -1304,9 +1304,13 @@ class ClusterCollector:
             points, self.pending, self.pending_since = self.pending, [], None
         now, latest, signatures = self.clock(), [], {}
         for node in self.snapshot():
+            storage = node.get("storage") or {}
             signature = json.dumps([node.get("status"), node.get("error"), node.get("servicesStale"), node.get("environmentsStale"),
+                                    node.get("environmentsError"),
                                     [(s.get("name"), s.get("state"), s.get("subState")) for s in node.get("services") or []],
-                                    [(e.get("name"), e.get("state")) for e in node.get("environments") or []]])
+                                    [(e.get("name"), e.get("state")) for e in node.get("environments") or []],
+                                    [(p.get("name"), p.get("health")) for p in storage.get("pools") or []],
+                                    [(d.get("device"), d.get("smart")) for d in storage.get("drives") or []]])
             success = parse_time(node.get("lastSuccess"))
             written = self.latest_written.get(node["id"])
             # `labmon` and the MCP tools call a node stale when its stored lastSuccess is STALE_SECONDS old: rewrite a

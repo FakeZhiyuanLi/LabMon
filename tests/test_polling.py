@@ -252,6 +252,25 @@ class FewerWritesTests(unittest.TestCase):
         collector.collect_once()
         self.assertEqual(self.stored().latest()["alpha"]["storedAt"], iso(H + 40 + LATEST_WRITE_SECONDS))
 
+    def test_a_pool_health_change_is_stored_at_once(self):
+        # Integration seam: the readers group added storage health to the snapshot that polling throttles.
+        health = ["ok"]
+
+        def fetch(url):
+            raw = sample(self.now[0])
+            raw["amps"].append({"name": "Storage", "result": f"checked_at|{iso(self.now[0])}\npool|zfs|tank|{health[0]}|\ndrive|sda|Disk|passed|35"})
+            return raw
+        collector = ClusterCollector(self.store, fetch, lambda: self.now[0], node_config=NODES)
+        collector.collect_once()
+        self.now[0] += 15
+        collector.collect_once()
+        self.assertEqual(self.stored().latest()["alpha"]["storedAt"], iso(H + 10))  # nothing changed
+        health[0] = "degraded"
+        self.now[0] += 15
+        collector.collect_once()
+        latest = self.stored().latest()["alpha"]
+        self.assertEqual((latest["storedAt"], latest["storage"]["pools"][0]["health"]), (iso(H + 40), "degraded"))
+
     def test_with_slow_polls_unchanged_snapshots_stay_fresh_for_the_cli(self):
         for poll, written in ((30, [False, True]), (45, [True, True]), (80, [True, True])):
             with self.subTest(poll=poll), tempfile.TemporaryDirectory() as temp:
