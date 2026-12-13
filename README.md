@@ -13,8 +13,8 @@ and the change goes live only when you approve it.
 
 ![The LabMon home page with made-up nodes: a banner saying seven things need attention, totals for nodes, CPU, memory, disk, network and services, a list of what needs attention beside the firing alerts (a waiting coding agent among them), and 7- and 30-day charts; the sidebar lists Home, Agents, Nodes, Services, Catalog, Projects, Tasks, Activity, Tailnet and Settings](site/screenshot.jpg)
 
-- **Node health.** Live CPU, memory, disk, network, temperature, CPU clock and
-  uptime for each node, with thermal throttling (counted on Intel, inferred
+- **Node health.** Live CPU, memory, disk, network, temperature, CPU clock,
+  GPU (NVIDIA, AMD, Apple Silicon) and uptime for each node, with thermal throttling (counted on Intel, inferred
   from clocks and heat elsewhere). A day of history at poll resolution and 90
   days of hourly averages.
 - **A breakdown behind every total.** Click any total on the home page
@@ -31,7 +31,7 @@ and the change goes live only when you approve it.
 - **Who is logged in.** If you turn it on for a node: current sessions,
   recent logins and failed SSH logins, with optional alerts.
 - **Alerts.** A node stops reporting, a disk fills up, a service fails, a
-  health check goes down, a certificate or a Tailscale key is about to
+  ZFS pool or RAID array degrades, a drive fails SMART, a health check goes down, a certificate or a Tailscale key is about to
   expire: LabMon tells you through ntfy, a webhook or Telegram, and keeps the
   history.
 - **Services and environments.** The systemd units, Docker containers, pm2
@@ -52,7 +52,8 @@ and the change goes live only when you approve it.
   state change, the projects that depend on it and its alerts.
 - **Linux, macOS and Raspberry Pi.** systemd, OpenRC, runit and SysV
   services; launchd jobs and Homebrew services on macOS; Apple Silicon CPU
-  temperature without root; every data disk and pool (ZFS, mergerfs, Unraid);
+  temperature without root; every data disk and pool (ZFS, mergerfs, Unraid),
+  with pool, RAID and drive health;
   Raspberry Pi throttling and under-voltage warnings.
 - **When things were last active.** Every project shows its last activity,
   and every service and container how long it has been running or when it
@@ -562,7 +563,7 @@ What it does not change:
 | `agent/glances-requirements.txt`, `scripts/check_pins.py` | The collector's pinned packages, and a check of them against PyPI's advisories |
 | `scripts/ssh_collector.py` | Reads SSH nodes with the hub's key and a pinned host key |
 | `agent/prepare_node.py` | Node setup (Linux systemd / macOS launchd) |
-| `agent/read_*.py`, `agent/macos_sensors.py` | The read-only readers: services, containers and VMs, facts, processes, a whole reading for SSH nodes |
+| `agent/read_*.py`, `agent/macos_sensors.py` | The read-only readers: services, containers and VMs, facts, processes, storage health, a whole reading for SSH nodes |
 | `deploy/` | The hub service (systemd user unit, macOS LaunchAgent) and its installer |
 | `SETUP.md`, `AGENTS.md` | The setup procedure an agent follows, and instructions for agents working in this repository |
 | `guide/`, `site/` | The [user guide](https://docs.labmon.betanine.dev/) (Astro Starlight) and the [website](https://labmon.betanine.dev/) |

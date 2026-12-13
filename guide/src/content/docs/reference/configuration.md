@@ -73,7 +73,7 @@ launchctl kickstart -k gui/$(id -u)/local.labmon.hub
 - `~/.local/state/labmon/tracker.sqlite3`: projects, tasks, activity, metric
   history, layouts and the catalog. Never edit it directly.
 - `~/.config/labmon-agent/services.json`, on each node: the services,
-  environments and facts that the node reports. See
+  environments, facts and SMART checks that the node reports. See
   [Choose which services appear](/start/services/).
 
 ## Limits
@@ -105,6 +105,9 @@ keeps at most **32 file systems per node**, the main disk and then the 31
 fullest of the others (by whole percent, then by mount point). A node with
 more shows, and alerts on, only those 32, so the ones left out are the
 emptiest.
+
+The hub also keeps at most 8 GPUs, 32 pools and RAID arrays, and 32 drives
+per node, in the order the node lists them.
 
 ## How long data is kept
 

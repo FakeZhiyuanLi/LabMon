@@ -63,6 +63,10 @@ export function nodeIssues(node) {
   if (isNum(m.temperatureC) && m.temperatureC >= TEMPERATURE_WARN) {
     issues.push({ level: "warn", text: `CPU at ${temp(m.temperatureC)}`, metric: "temperature" });
   }
+  if (isNum(m.gpuTemperatureC) && m.gpuTemperatureC >= TEMPERATURE_WARN) {
+    issues.push({ level: "warn", text: `GPU at ${temp(m.gpuTemperatureC)}` });
+  }
+  issues.push(...storageIssues(node));
   if ((isNum(m.throttleEvents) && m.throttleEvents > 0) || (isNum(m.cpuSpeedLimitPercent) && m.cpuSpeedLimitPercent < 100) || m.throttledNow === true) {
     // The throttle counter's chart where there is one, else the clock or temperature.
     const metric = isNum(m.throttleCount) || isNum(m.throttleEvents) ? "throttle" : isNum(m.cpuFreqPercent) ? "clock" : isNum(m.temperatureC) ? "temperature" : undefined;
@@ -83,6 +87,22 @@ export function nodeIssues(node) {
     issues.push({ level: "warn", text: "Service list is out of date" });
   }
   return issues;
+}
+
+// Storage health from the node's storage reader: ZFS pools and RAID arrays, and drives' SMART checks.
+export const POOL_TEXT = { ok: "Healthy", degraded: "Degraded", failed: "Failed", unknown: "Unknown" };
+export const poolLevel = (pool, stale = false) =>
+  stale ? "unknown" : pool.health === "ok" ? "ok" : pool.health === "degraded" || pool.health === "failed" ? "problem" : "unknown";
+export const smartLevel = (drive, stale = false) =>
+  stale || !drive.smart ? "neutral" : drive.smart === "passed" ? "ok" : drive.smart === "failed" ? "problem" : "unknown";
+
+function storageIssues(node) {
+  const storage = node.storage;
+  if (!storage || storage.stale) return [];
+  return [
+    ...(storage.pools || []).filter((p) => poolLevel(p) === "problem").map((p) => ({ level: "problem", text: `${p.kind === "md" ? "RAID" : "Pool"} ${p.name} ${p.health}` })),
+    ...(storage.drives || []).filter((d) => d.smart === "failed").map((d) => ({ level: "problem", text: `Drive ${d.device} failed its SMART check` })),
+  ];
 }
 
 export function nodeLevel(node) {

@@ -6,7 +6,7 @@ and a forced command that runs this script, so the hub can run nothing
 else here: no shell, no forwarding, no other command. It prints one JSON
 document in the shape of Glances' ``/api/4/all`` (only the parts the hub
 reads): CPU, memory, load, uptime, every file system that holds data,
-network rates and temperature, plus the services and the containers and VMs listed in
+network rates and temperature, plus the services, storage health and the containers and VMs listed in
 ``services.json`` (the same readers that Glances runs on Tailscale nodes).
 
 Linux (from /proc and /sys, BusyBox systems included) and macOS (from
@@ -63,8 +63,25 @@ def memory(proc):
             info[key] = int(parts[0]) * 1024
     total = info.get("MemTotal", 0)
     available = info.get("MemAvailable", info.get("MemFree", 0))
+    # The ZFS ARC is a cache the kernel counts as used, but it gives memory back under pressure down to c_min.
+    # Count that part as available, as Glances does, so a ZFS host (Proxmox, TrueNAS) does not read as nearly full.
+    available = min(total, available + zfs_arc_shrinkable(proc))
     used = max(0, total - available)
     return {"used": used, "total": total, "percent": round(used * 100 / total, 1) if total else None}
+
+
+def zfs_arc_shrinkable(proc):
+    """Bytes of the ZFS ARC above its minimum size (0 without ZFS), from /proc/spl/kstat/zfs/arcstats."""
+    try:
+        lines = (proc / "spl/kstat/zfs/arcstats").read_text().splitlines()[2:]  # a kstat header, then "name type data"
+    except OSError:
+        return 0
+    stats = {}
+    for line in lines:
+        parts = line.split()
+        if len(parts) == 3 and parts[2].isdigit():
+            stats[parts[0]] = int(parts[2])
+    return max(0, stats.get("size", 0) - stats.get("c_min", 0))
 
 
 def uptime_text(proc):
@@ -300,6 +317,11 @@ def readers(config_path):
         results.append(amp("Processes", read_processes.collect()))
     except Exception as error:
         print(f"read_node: processes: {error}", file=sys.stderr)
+    try:
+        import read_storage
+        results.append(amp("Storage", read_storage.collect(config_path)))
+    except Exception as error:
+        print(f"read_node: storage: {error}", file=sys.stderr)
     try:
         import read_environments
         document = json.loads(Path(config_path).expanduser().read_text(encoding="utf-8"))

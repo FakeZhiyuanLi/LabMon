@@ -194,23 +194,79 @@ keep it next to `read_facts.py`). On a Raspberry Pi it reports the firmware's
 throttling and under-voltage flags (`vcgencmd get_throttled`); under-voltage
 means the power supply or cable is too weak.
 
-## Throttling, clocks and logins
+## Throttling, clocks, GPUs and logins
 
 `read_facts.py` (a third Glances command, built into the SSH reader) always
 reports thermal throttling and CPU clocks: Intel's throttle counters and
 throttled time from `/sys`, the current and top clock of each CPU, and the
-CPU speed limit on macOS. Who is logged in is personal, so it is reported
-only if you add a `facts` block to `services.json`:
+CPU speed limit on macOS. It also reports each GPU it finds:
+
+- NVIDIA: load, memory, temperature and power from `nvidia-smi` (installed
+  with the driver). On a laptop that puts its NVIDIA GPU to sleep when it is
+  not used, `nvidia-smi` would wake it, so while the GPU sleeps it is not run
+  and the GPU shows as asleep and idle. A sleeping AMD GPU shows the same way.
+- AMD: load and memory (`gpu_busy_percent`, `mem_info_vram_*`) and the
+  card's temperature and power from `/sys/class/drm/card*/device`. Intel
+  cards show only where they have a hwmon sensor; most integrated Intel GPUs
+  report nothing and do not show.
+- Apple Silicon: load and the memory the GPU uses, from `ioreg`. macOS gives
+  no GPU temperature without root.
+
+Who is logged in is personal, so it is reported only if you add a `facts`
+block to `services.json`:
 
 ```json
 "facts": {"sessions": true, "logins": true, "failed_logins": true}
 ```
 
 - `sessions`: who is logged in now (`who`): user, from where, since when.
-- `logins`: the last 10 logins (`last`).
+  On distributions without utmp (such as Arch and openSUSE Tumbleweed) the
+  sessions come from `loginctl` instead. Like `who`, it lists only sessions at
+  a terminal or a desktop: SSH commands without a terminal (scripts, and the
+  hub's own reading of an SSH node) are left out.
+- `logins`: the last 10 logins (`last`, or `wtmpdb last` where wtmpdb
+  replaced wtmp).
 - `failed_logins`: failed SSH logins in the last 24 hours, counted from the
   journal. Your user must be able to read it (on many systems, the `adm` or
   `systemd-journal` group).
+
+## Storage health
+
+`read_storage.py` is a fifth Glances command (built into the SSH reader). It
+reports:
+
+- each ZFS pool's health (`zpool list`, or the kernel's
+  `/proc/spl/kstat/zfs/<pool>/state` where `zpool` is missing or refused):
+  online, degraded or faulted. An online pool that `zpool status -x` lists
+  with read, write, checksum or data errors counts as degraded;
+- each Linux software RAID array (`/proc/mdstat`): healthy, degraded (a
+  missing or failed member, also while it rebuilds) or inactive;
+- drive temperatures from the kernel's sensors: `nvme` for NVMe drives, and
+  `drivetemp` for SATA drives (load it with `modprobe drivetemp`, and list it
+  in `/etc/modules-load.d/` to keep it after a reboot).
+
+SMART asks each drive for its own health and needs root on most systems, so
+it is checked only if you turn it on in `services.json`:
+
+```json
+"storage": {"smart": true}
+```
+
+It runs `smartctl -H -j -n standby` (from smartmontools) for each drive, which
+never wakes a sleeping drive. The reader's commands share a budget of a few
+seconds, so a slow or hung drive cannot make the node late: a drive not
+checked in time shows as unknown. LabMon never uses `sudo`, so where the reader
+cannot open the drive, SMART shows as unknown. A tool that is missing or
+refused gives no line or "unknown", and never stops the node's other
+readings. Add it to `glances.conf` next to the others:
+
+```ini
+[amp_storage]
+enable=true
+refresh=30
+one_line=false
+command=/usr/bin/python3 -B /path/to/read_storage.py --config /path/to/services.json
+```
 
 ## Containers and VMs
 
@@ -316,6 +372,10 @@ readers to
 ```
 restrict,command="/usr/bin/python3 -B /home/you/.local/share/labmon-agent/read_node.py --config /home/you/.config/labmon-agent/services.json" ssh-ed25519 AAAA... labmon-hub@hub
 ```
+
+On a ZFS host (Proxmox, TrueNAS) the ZFS cache (ARC) above its minimum size
+counts as available memory, as Glances counts it on Tailscale nodes, so the
+two kinds of node show the same figure.
 
 `restrict` turns off terminals and every kind of forwarding, and the forced
 command means that key runs the reader and nothing else, whatever the hub

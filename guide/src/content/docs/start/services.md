@@ -114,14 +114,33 @@ block to the same `services.json`:
 "facts": {"sessions": true, "logins": true, "failed_logins": true}
 ```
 
-- `sessions`: who is logged in now (`who`): user, from where, since when.
-- `logins`: the last 10 logins (`last`).
+- `sessions`: who is logged in now (`who`, or `loginctl` on distributions
+  without utmp such as Arch and openSUSE Tumbleweed): user, from where, since
+  when. Only sessions at a terminal or a desktop count, not SSH commands
+  without a terminal.
+- `logins`: the last 10 logins (`last`, or `wtmpdb last`).
 - `failed_logins`: failed SSH logins in the last 24 hours, counted from the
   journal. The node's user must be able to read it (on many systems, the `adm`
   or `systemd-journal` group).
 
 To be told about them, turn on the `ssh_logins` or `failed_logins` alert
 rules. See [Alerts and notifications](/operations/running/#alerts-and-notifications).
+
+## Storage health
+
+Each node reports the health of its ZFS pools and Linux RAID arrays, and the
+temperature of drives that have a sensor, without any setting. SMART asks
+each drive for its own health and needs root on most systems, so a node checks
+it only if you add a `storage` block to the same `services.json`:
+
+```json
+"storage": {"smart": true}
+```
+
+Without root, SMART shows as unknown. A degraded pool and a failed SMART
+check raise the `pool_degraded` and `smart_failed` alerts. See
+[Storage health](https://github.com/FakeZhiyuanLi/LabMon/blob/main/agent/README.md#storage-health)
+in the agent README for the tools each reading needs.
 
 ## Next
 
