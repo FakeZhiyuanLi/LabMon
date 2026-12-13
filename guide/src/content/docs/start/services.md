@@ -81,7 +81,8 @@ block to the same `services.json`:
 
 - `sessions`: who is logged in now (`who`, or `loginctl` on distributions
   without utmp such as Arch and openSUSE Tumbleweed): user, from where, since
-  when.
+  when. Only sessions at a terminal or a desktop count, not SSH commands
+  without a terminal.
 - `logins`: the last 10 logins (`last`, or `wtmpdb last`).
 - `failed_logins`: failed SSH logins in the last 24 hours, counted from the
   journal. The node's user must be able to read it (on many systems, the `adm`

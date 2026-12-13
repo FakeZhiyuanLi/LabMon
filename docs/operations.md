@@ -36,8 +36,10 @@ and `read_storage.py`; see
 [Upgrade the readers and Glances on a node](#upgrade-the-readers-and-glances-on-a-node)).
 The node's page then has a **GPU** tile and a **GPUs** panel, and a
 **Storage health** panel with each pool, RAID array and drive (SMART result
-and temperature). A pool or drive whose reading is out of date shows as
-unknown and its alert is held, not resolved. The
+and temperature). When a pool or drive cannot be read (the reading is out
+of date or missing, or SMART could not tell), its alert is held, not
+resolved. The GPU alert is held the same way while the GPU reading is out
+of date. The
 [agent README](../agent/README.md#storage-health) says which tools each
 reading needs.
 

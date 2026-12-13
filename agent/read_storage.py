@@ -5,7 +5,8 @@ Glances runs this as its ``[amp_storage]`` command (SSH nodes run it inside
 ``read_node.py``). It prints the hub's "Storage" lines::
 
     checked_at|2026-01-01T00:00:00+00:00
-    pool|zfs|<name>|<health>|<state>          (from ``zpool list``, else /proc/spl/kstat/zfs/<pool>/state)
+    pool|zfs|<name>|<health>|<state>          (from ``zpool list`` and ``zpool status -x``, else
+                                               /proc/spl/kstat/zfs/<pool>/state)
     pool|md|<name>|<health>|<level and state>  (from /proc/mdstat)
     drive|<device>|<model>|<smart>|<celsius>   (a drive with a temperature sensor, or every drive with SMART on)
 
@@ -20,9 +21,12 @@ only when the node's services.json says so::
     "storage": {"smart": true}
 
 ``smartctl -n standby`` never wakes a sleeping drive. Read-only: it reads
-/proc and /sys and runs ``zpool list`` and ``smartctl -H`` with fixed
-arguments, never through a shell. A tool that is missing or refused gives
-no line or "unknown", never an error. Python 3.9+ standard library only.
+/proc and /sys and runs ``zpool list``, ``zpool status -x`` and ``smartctl -H``
+with fixed arguments, never through a shell. A tool that is missing or
+refused gives no line or "unknown", never an error. All commands together
+get a few seconds (``BUDGET_SECONDS``); a drive not checked in time shows as
+unknown, and a command stuck on a hung drive or pool is left behind, not
+waited for. Python 3.9+ standard library only.
 """
 import argparse
 import datetime as dt
@@ -32,12 +36,16 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from read_services import CONFIG_ENV, DEFAULT_CONFIG, find_command, run  # noqa: E402
+from read_services import CONFIG_ENV, DEFAULT_CONFIG, find_command  # noqa: E402
 
 MAX_POOLS = 32
 MAX_DRIVES = 32
+COMMAND_TIMEOUT = 3
+# Every command together (zpool, and smartctl once per drive): the SSH reader has 10 seconds for everything.
+BUDGET_SECONDS = 5
 FIELD = re.compile(r"[|\r\n]")
 ZPOOL_COMMANDS = ("/usr/sbin/zpool", "/sbin/zpool", "/usr/local/sbin/zpool", "/usr/bin/zpool")
 # Physical drives: SATA/SAS/USB (sd), NVMe namespaces. Virtual disks (vd, xvd), loop, RAM and device-mapper
@@ -51,6 +59,37 @@ def clean(value, limit=120):
     return FIELD.sub(" ", str(value)).strip()[:limit]
 
 
+def bounded_run(argv, timeout=None, check=False, **kwargs):
+    """subprocess.run, except that a command still running at its timeout is killed and not waited for: one stuck
+    on a hung drive or a suspended pool (uninterruptible sleep) cannot be reaped, and waiting would hang the reader."""
+    process = subprocess.Popen(argv, **kwargs)
+    try:
+        stdout, stderr = process.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        try:
+            process.wait(timeout=0.5)  # reaped if it dies; left behind if it cannot
+        except subprocess.TimeoutExpired:
+            pass
+        for pipe in (process.stdout, process.stderr):
+            if pipe:
+                pipe.close()
+        raise
+    return subprocess.CompletedProcess(argv, process.returncode, stdout, stderr)
+
+
+def run(argv, runner, deadline=None):
+    """The command's result, or None when it is missing, fails to start, or does not finish in time."""
+    timeout = COMMAND_TIMEOUT if deadline is None else min(COMMAND_TIMEOUT, deadline - time.monotonic())
+    if timeout < 0.5:
+        return None
+    try:
+        return runner(argv, text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                      timeout=timeout, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
 def options(config_path):
     try:
         document = json.loads(Path(config_path).expanduser().read_text(encoding="utf-8"))
@@ -60,10 +99,14 @@ def options(config_path):
     return {"smart": storage.get("smart") is True} if isinstance(storage, dict) else {}
 
 
-def zfs_pools(runner=subprocess.run, proc=Path("/proc")):
-    """[(name, health, state)] from ``zpool list``, else from the kernel's per-pool state files; [] without ZFS."""
+def zfs_pools(runner=bounded_run, proc=Path("/proc"), deadline=None):
+    """[(name, health, state)] from ``zpool list``, else from the kernel's per-pool state files; [] without ZFS.
+
+    An online pool with errors (data corruption, or a device with read, write or checksum errors) is degraded:
+    ``zpool status -x`` lists it, and its errors are shown with its state.
+    """
     zpool = next((path for path in ZPOOL_COMMANDS if os.access(path, os.X_OK)), None) or find_command("zpool")
-    result = run([zpool, "list", "-H", "-o", "name,health"], runner) if zpool else None
+    result = run([zpool, "list", "-H", "-o", "name,health"], runner, deadline) if zpool else None
     if result is None or result.returncode != 0:
         return kstat_pools(proc)
     found = []
@@ -72,6 +115,35 @@ def zfs_pools(runner=subprocess.run, proc=Path("/proc")):
         if len(parts) == 2 and parts[0]:
             state = parts[1].strip().upper()
             found.append((parts[0], ZFS_HEALTH.get(state, "unknown"), state))
+    if any(health == "ok" for _, health, _ in found):
+        status = run([zpool, "status", "-x"], runner, deadline)
+        errors = pool_errors(status.stdout if status is not None and status.returncode == 0 else "")
+        found = [(name, "degraded", f"{state}, {errors[name]}") if health == "ok" and name in errors else (name, health, state)
+                 for name, health, state in found]
+    return found
+
+
+def pool_errors(text):
+    """{pool: its errors} for each pool ``zpool status -x`` lists with read, write, checksum or data errors.
+
+    Other reasons it lists a pool (a non-native block size, say) are not errors and are left out.
+    """
+    pools, name = {}, None
+    for line in text.splitlines():
+        field = re.match(r"^\s*(pool|status|errors):\s*(.*)$", line)
+        if not field:
+            continue
+        if field[1] == "pool":
+            name = field[2].strip()
+            pools[name] = {"status": "", "errors": ""}
+        elif name:
+            pools[name][field[1]] = field[2].strip()
+    found = {}
+    for name, fields in pools.items():
+        if fields["errors"] and not fields["errors"].startswith("No known data errors"):
+            found[name] = fields["errors"][:100]
+        elif "error" in fields["status"].lower():
+            found[name] = re.split(r"(?<=\.)\s", fields["status"], 1)[0][:100]  # its first sentence
     return found
 
 
@@ -146,10 +218,10 @@ def drive_temperature(device):
     return None
 
 
-def smart_health(name, runner=subprocess.run, smartctl=None):
+def smart_health(name, runner=bounded_run, smartctl=None, deadline=None):
     """passed, failed or unknown from ``smartctl -H -j -n standby /dev/<name>``."""
     smartctl = smartctl or find_command("smartctl")
-    result = run([smartctl, "-H", "-j", "-n", "standby", "/dev/" + name], runner) if smartctl else None
+    result = run([smartctl, "-H", "-j", "-n", "standby", "/dev/" + name], runner, deadline) if smartctl else None
     try:
         document = json.loads(result.stdout) if result is not None else None
     except ValueError:
@@ -159,7 +231,7 @@ def smart_health(name, runner=subprocess.run, smartctl=None):
     return "passed" if passed is True else "failed" if passed is False else "unknown"
 
 
-def drives(sys_root=Path("/sys"), smart=False, runner=subprocess.run):
+def drives(sys_root=Path("/sys"), smart=False, runner=bounded_run, deadline=None):
     """[(device, model, smart, celsius)] for the physical drives that have something to report."""
     found = []
     try:
@@ -176,7 +248,7 @@ def drives(sys_root=Path("/sys"), smart=False, runner=subprocess.run):
         except OSError:
             model = ""
         temperature = drive_temperature(device)
-        health = smart_health(block.name, runner, smartctl) if smart else ""
+        health = smart_health(block.name, runner, smartctl, deadline) if smart else ""  # unknown once out of time
         if temperature is None and not smart:
             continue
         found.append((block.name, model, health, temperature))
@@ -186,16 +258,17 @@ def drives(sys_root=Path("/sys"), smart=False, runner=subprocess.run):
 
 
 def collect(config_path, runner=None, proc=Path("/proc"), sys_root=Path("/sys")):
-    runner = runner or subprocess.run
+    runner = runner or bounded_run
+    deadline = time.monotonic() + BUDGET_SECONDS
     opts = options(config_path)
     lines = [f"checked_at|{dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds')}"]
-    pools = [("zfs", *pool) for pool in zfs_pools(runner, proc)]
+    pools = [("zfs", *pool) for pool in zfs_pools(runner, proc, deadline)]
     try:
         pools += [("md", *array) for array in md_arrays((proc / "mdstat").read_text())]
     except OSError:
         pass
     lines += [f"pool|{kind}|{clean(name, 80)}|{health}|{clean(detail)}" for kind, name, health, detail in pools[:MAX_POOLS]]
-    for name, model, health, temperature in drives(sys_root, opts.get("smart", False), runner):
+    for name, model, health, temperature in drives(sys_root, opts.get("smart", False), runner, deadline):
         lines.append(f"drive|{name}|{clean(model, 60)}|{health}|{'' if temperature is None else temperature}")
     return "\n".join(lines) + "\n"
 

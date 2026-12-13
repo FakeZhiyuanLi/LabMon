@@ -548,7 +548,7 @@ What it does not change:
 | `agent/glances-requirements.txt`, `scripts/check_pins.py` | The collector's pinned packages, and a check of them against PyPI's advisories |
 | `scripts/ssh_collector.py` | Reads SSH nodes with the hub's key and a pinned host key |
 | `agent/prepare_node.py` | Node setup (Linux systemd / macOS launchd) |
-| `agent/read_*.py`, `agent/macos_sensors.py` | The read-only readers: services, containers and VMs, facts, processes, a whole reading for SSH nodes |
+| `agent/read_*.py`, `agent/macos_sensors.py` | The read-only readers: services, containers and VMs, facts, processes, storage health, a whole reading for SSH nodes |
 | `deploy/` | The hub service (systemd user unit, macOS LaunchAgent) and its installer |
 | `SETUP.md`, `AGENTS.md` | The setup procedure an agent follows, and instructions for agents working in this repository |
 | `guide/`, `site/` | The [user guide](https://docs.labmon.betanine.dev/) (Astro Starlight) and the [website](https://labmon.betanine.dev/) |

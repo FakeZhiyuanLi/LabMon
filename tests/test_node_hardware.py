@@ -67,36 +67,85 @@ class ZfsMemoryTests(unittest.TestCase):
 
 
 class LoginFallbackTests(unittest.TestCase):
-    LIST = "     2 1000 alice seat0 tty2\n     5 1000 alice\n     7  967 gdm   seat0 tty1\n"
-    SHOW = ("Name=alice\nTimestamp=Sat 2026-12-12 09:58:01 CET\nTTY=tty2\nRemote=no\nRemoteHost=\nClass=user\nService=gdm-password\n\n"
-            "Name=alice\nTimestamp=Sat 2026-12-12 10:04:44 CET\nTTY=pts/1\nRemote=yes\nRemoteHost=192.0.2.9\nClass=user\nService=sshd\n\n"
-            "Name=gdm\nTimestamp=Sat 2026-12-12 09:57:00 CET\nTTY=tty1\nRemote=no\nClass=greeter\nService=gdm-launch-environment\n")
+    LIST = ("     2 1000 alice seat0 tty2\n     5 1000 alice\n     7  967 gdm   seat0 tty1\n     8 1000 alice\n"
+            "     9 1001 labmon\n    11 1000 alice\n")
+    SESSIONS = {
+        "2": "Id=2\nName=alice\nTimestamp=Sat 2026-12-12 09:58:01 CET\nTTY=tty2\nSeat=seat0\nType=wayland\nRemote=no\n"
+             "RemoteHost=\nClass=user\nService=gdm-password\n",
+        "5": "Id=5\nName=alice\nTimestamp=Sat 2026-12-12 10:04:44 CET\nTTY=pts/1\nSeat=\nType=tty\nRemote=yes\n"
+             "RemoteHost=192.0.2.9\nClass=user\nService=sshd\n",
+        "7": "Id=7\nName=gdm\nTimestamp=Sat 2026-12-12 09:57:00 CET\nTTY=tty1\nSeat=seat0\nType=wayland\nRemote=no\n"
+             "Class=greeter\nService=gdm-launch-environment\n",
+        # An SSH command without a terminal (a script, the hub's reading of an SSH node): sshd sets Type=tty, no TTY.
+        "8": "Id=8\nName=alice\nTimestamp=Sat 2026-12-12 10:30:12 CET\nTTY=\nSeat=\nType=tty\nRemote=yes\n"
+             "RemoteHost=100.64.0.1\nClass=user\nService=sshd\n",
+        "9": "Id=9\nName=labmon\nTimestamp=Sat 2026-12-12 10:31:00 CET\nTTY=pts/4\nSeat=\nType=tty\nRemote=yes\n"
+             "RemoteHost=100.64.0.1\nClass=user\nService=sshd\n",
+        "11": "Id=11\nName=alice\nTimestamp=Sat 2026-12-12 11:00:00 CET\nTTY=\nSeat=\nType=x11\nRemote=yes\n"
+              "RemoteHost=192.0.2.10\nClass=user\nService=xrdp-sesman\n",
+    }
     WTMPDB = ("alice    pts/1        192.0.2.9        Sat Dec 12 10:04 - still logged in\n"
+              "alice    ssh          100.64.0.1       Sat Dec 12 10:03 - 10:03  (00:00)\n"
               "reboot   system boot  6.12.4-1-default Sat Dec 12 09:56 - still running\n\nwtmpdb begins Mon Dec  1 08:00:00 2026\n")
 
-    def test_sessions_come_from_logind_when_who_finds_none(self):
-        calls = []
-
+    def loginctl(self, calls, gone=()):
         def runner(argv, **kwargs):
             calls.append(argv)
-            name = Path(argv[0]).name
-            if name == "loginctl":
-                return result(self.LIST if argv[1] == "list-sessions" else self.SHOW)
-            return result("")  # `who` without utmp prints nothing
-        with patch("read_facts.find_command", side_effect=lambda name: "/usr/bin/" + name):
-            rows = read_facts.sessions(runner)
-        self.assertEqual(rows, [("alice", "local", "2026-12-12 09:58", "tty2"), ("alice", "192.0.2.9", "2026-12-12 10:04", "pts/1")])
-        self.assertEqual(calls[-1][-3:], ["2", "5", "7"])  # one call for every session's details
-        with patch("read_facts.find_command", side_effect=lambda name: None if name == "loginctl" else "/usr/bin/" + name):
-            self.assertEqual(read_facts.sessions(runner), [])  # neither: nobody, as before
+            if Path(argv[0]).name != "loginctl":
+                return result("")
+            if argv[1] == "list-sessions":
+                return result(self.LIST)
+            asked = [arg for arg in argv[2:] if not arg.startswith("-")]
+            # Like systemd: a session that has ended stops the output there, with an error.
+            shown = []
+            for ident in asked:
+                if ident in gone:
+                    return result("\n".join(shown), 1)
+                shown.append(self.SESSIONS[ident])
+            return result("\n".join(shown))
+        return runner
 
-    def test_who_still_wins_where_it_works(self):
+    def test_sessions_come_from_logind_without_utmp(self):
+        calls = []
+        with patch("read_facts.find_command", side_effect=lambda name: "/usr/bin/" + name), \
+                patch("platform.system", return_value="Linux"), patch("read_facts.own_session", return_value="9"):
+            rows = read_facts.sessions(self.loginctl(calls), utmp=False)
+        # The desktop, the SSH login with a terminal and a remote desktop; not the greeter, an SSH command without
+        # a terminal, or the reader's own session (9).
+        self.assertEqual(rows, [("alice", "local", "2026-12-12 09:58", "tty2"), ("alice", "192.0.2.9", "2026-12-12 10:04", "pts/1"),
+                                ("alice", "192.0.2.10", "2026-12-12 11:00", "xrdp-sesman")])
+        self.assertEqual([argv[1] for argv in calls], ["list-sessions", "show-session"])  # one call for every session's details
+        self.assertNotIn("9", calls[-1])
+        with patch("read_facts.find_command", side_effect=lambda name: None if name == "loginctl" else "/usr/bin/" + name), \
+                patch("platform.system", return_value="Linux"):
+            self.assertEqual(read_facts.sessions(self.loginctl([]), utmp=False), [])  # neither: nobody, as before
+
+    def test_a_session_that_ends_meanwhile_does_not_hide_the_others(self):
+        calls = []
+        with patch("read_facts.find_command", side_effect=lambda name: "/usr/bin/" + name):
+            rows = read_facts.logind_sessions(self.loginctl(calls, gone={"5"}), own="")
+        self.assertEqual([row[3] for row in rows], ["tty2", "pts/4", "xrdp-sesman"])
+        self.assertEqual([arg for arg in calls[-1][2:] if not arg.startswith("-")], ["7", "8", "9", "11"])  # asked again after 5
+
+    def test_who_is_the_answer_where_utmp_exists(self):
         def runner(argv, **kwargs):
             if Path(argv[0]).name == "loginctl":
                 raise AssertionError("loginctl should not run")
             return result("bob      tty2         2026-10-06 22:16\n")
-        with patch("read_facts.find_command", side_effect=lambda name: "/usr/bin/" + name):
-            self.assertEqual(read_facts.sessions(runner), [("bob", "local", "2026-10-06 22:16", "tty2")])
+        with patch("read_facts.find_command", side_effect=lambda name: "/usr/bin/" + name), \
+                patch("platform.system", return_value="Linux"):
+            self.assertEqual(read_facts.sessions(runner, utmp=True), [("bob", "local", "2026-10-06 22:16", "tty2")])
+            # Nobody at a terminal: logind's sessions (SSH commands, the hub's own reading) are not asked for.
+            self.assertEqual(read_facts.sessions(lambda argv, **kw: runner(argv) if "loginctl" in argv[0] else result(""), utmp=True), [])
+        with patch("read_facts.find_command", side_effect=lambda name: "/usr/bin/" + name), \
+                patch("platform.system", return_value="Darwin"):
+            self.assertEqual(read_facts.sessions(runner, utmp=False), [("bob", "local", "2026-10-06 22:16", "tty2")])
+
+    def test_own_session(self):
+        with patch.dict("os.environ", {"XDG_SESSION_ID": "c42"}):
+            self.assertEqual(read_facts.own_session(), "c42")
+        with patch.dict("os.environ", {"XDG_SESSION_ID": ""}), patch.object(Path, "read_text", return_value="4294967295\n"):
+            self.assertEqual(read_facts.own_session(), "")  # not in a session (Glances, run by systemd)
 
     def test_logins_come_from_wtmpdb_without_last(self):
         def runner(argv, **kwargs):
@@ -104,6 +153,7 @@ class LoginFallbackTests(unittest.TestCase):
             return result(self.WTMPDB)
         with patch("read_facts.find_command", side_effect=lambda name: None if name == "last" else "/usr/bin/" + name), \
                 patch("platform.system", return_value="Linux"):
+            # The SSH command without a terminal ("ssh") is not a login.
             self.assertEqual(read_facts.logins(runner), [("alice", "192.0.2.9", "Sat Dec 12 10:04 - still logged in")])
 
 
@@ -139,6 +189,32 @@ class GpuReaderTests(unittest.TestCase):
             write(drm / "card2/device/gpu_busy_percent", "5\n")
             found = read_facts.sysfs_gpus(drm)
         self.assertEqual(found, [("card1", "AMD GPU (card1)", 42.0, 2.0 * 2**30, 16.0 * 2**30, 61.0, 143.0)])
+
+    def test_a_sleeping_gpu_is_not_woken(self):
+        with tempfile.TemporaryDirectory() as temp:
+            pci = Path(temp) / "pci"
+            write(pci / "0000:00:02.0/vendor", "0x8086\n")
+            write(pci / "0000:00:02.0/class", "0x030000\n")
+            write(pci / "0000:01:00.0/vendor", "0x10de\n")
+            write(pci / "0000:01:00.0/class", "0x030200\n")
+            write(pci / "0000:01:00.0/power/runtime_status", "suspended\n")
+            write(pci / "0000:01:00.1/vendor", "0x10de\n")  # the card's audio function
+            write(pci / "0000:01:00.1/class", "0x040300\n")
+            with patch("read_facts.find_command", return_value="/usr/bin/nvidia-smi"):
+                asleep = read_facts.nvidia_gpus(lambda argv, **kw: self.fail("nvidia-smi wakes the GPU"), pci)
+                self.assertEqual(asleep, [("nvidia0", "NVIDIA GPU (asleep)", 0.0, None, None, None, None)])
+                write(pci / "0000:01:00.0/power/runtime_status", "active\n")
+                self.assertEqual(read_facts.nvidia_gpus(lambda argv, **kw: result(self.SMI), pci)[0][1], "NVIDIA GeForce RTX 4090")
+            drm = Path(temp) / "drm"
+            amd = drm / "card1/device"
+            write(amd / "vendor", "0x1002\n")
+            write(amd / "power/runtime_status", "suspended\n")
+            write(amd / "gpu_busy_percent", "")  # reading it would wake the card
+            write(amd / "product_name", "Radeon RX 7600S\n")
+            with patch.object(read_facts, "_read", wraps=read_facts._read) as reads:
+                found = read_facts.sysfs_gpus(drm)
+            self.assertEqual(found, [("card1", "Radeon RX 7600S (asleep)", 0.0, None, None, None, None)])
+            self.assertFalse(any(call.args[0].name in {"gpu_busy_percent", "mem_info_vram_used"} for call in reads.call_args_list))
 
     def test_apple_gpu_from_ioreg(self):
         with patch("read_facts.find_command", return_value="/usr/sbin/ioreg"):
@@ -208,6 +284,65 @@ class StorageReaderTests(unittest.TestCase):
             self.assertEqual(read_storage.zfs_pools(lambda argv, **kw: result("", 1)), [])  # module not loaded, no permission
         with patch("read_storage.os.access", return_value=False), patch("read_storage.find_command", return_value=None):
             self.assertEqual(read_storage.zfs_pools(lambda argv, **kw: self.fail("no zpool to run"), Path("/nonexistent")), [])
+
+    STATUS_X = """  pool: tank
+ state: ONLINE
+status: One or more devices has experienced an error resulting in data
+        corruption.  Applications may be affected.
+action: Restore the file in question if possible.
+config:
+
+        NAME        STATE     READ WRITE CKSUM
+        tank        ONLINE       0     0     0
+          sda       ONLINE       0     0     4
+
+errors: 2 data errors, use '-v' for a list
+
+  pool: fast
+ state: ONLINE
+status: One or more devices has experienced an unrecoverable error.  An
+        attempt was made to correct the error.  Applications are unaffected.
+config:
+
+errors: No known data errors
+
+  pool: wide
+ state: ONLINE
+status: One or more devices are configured to use a non-native block size.
+        Expect reduced performance.
+errors: No known data errors
+"""
+
+    def test_online_pools_with_errors_are_degraded(self):
+        def runner(argv, **kwargs):
+            return result(self.STATUS_X if argv[1] == "status" else "tank\tONLINE\nfast\tONLINE\nwide\tONLINE\nok\tONLINE\n")
+        with patch("read_storage.os.access", return_value=False), patch("read_storage.find_command", return_value="/usr/sbin/zpool"):
+            pools = read_storage.zfs_pools(runner)
+            self.assertEqual(pools, [("tank", "degraded", "ONLINE, 2 data errors, use '-v' for a list"),
+                                     ("fast", "degraded", "ONLINE, One or more devices has experienced an unrecoverable error."),
+                                     ("wide", "ok", "ONLINE"), ("ok", "ok", "ONLINE")])
+            healthy = lambda argv, **kw: result("all pools are healthy\n" if argv[1] == "status" else "tank\tONLINE\n")
+            self.assertEqual(read_storage.zfs_pools(healthy), [("tank", "ok", "ONLINE")])
+
+    def test_slow_drives_cannot_make_the_node_late(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            self.make_sys(root)
+            calls = []
+
+            def runner(argv, **kwargs):
+                calls.append(kwargs["timeout"])
+                return result(json.dumps({"smart_status": {"passed": True}}))
+            clock = iter([104.0, 104.8, 106.0])
+            with patch("read_storage.find_command", return_value="/usr/sbin/smartctl"), \
+                    patch("read_storage.time.monotonic", side_effect=lambda: next(clock)):
+                found = read_storage.drives(root, smart=True, runner=runner, deadline=105.0)
+        self.assertEqual([row[2] for row in found], ["passed", "unknown", "unknown"])  # out of time: not asked
+        self.assertEqual(calls, [1.0])  # a command gets only what is left of the budget
+        started = __import__("time").monotonic()
+        self.assertIsNone(read_storage.run(["/bin/sleep", "5"], read_storage.bounded_run, started + 0.8))
+        self.assertLess(__import__("time").monotonic() - started, 3)
+        self.assertEqual(read_storage.run(["/bin/echo", "hi"], read_storage.bounded_run).stdout, "hi\n")
 
     def test_pool_state_files_when_zpool_is_missing_or_refused(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -341,6 +476,25 @@ class HardwareAlertTests(unittest.TestCase):
         self.assertIn("node:nas:pool:", prefixes)
         self.assertIn("node:nas:smart:", prefixes)
         self.assertNotIn("node:nas:pool:", alerts.unknown([self.node(storage={"stale": False})])[0])
+
+    def test_a_missing_storage_reading_holds_its_alerts(self):
+        # A partial Glances poll without the amps, a Glances restart, or a storage reader error on an SSH node.
+        node = self.node(storage=sanitize_glances({**raw(), "_missingSources": ["amps"]}, NOW)["storage"])
+        held = alerts.unknown([node])
+        self.assertTrue(alerts._held("node:nas:pool:tank", held))
+        self.assertTrue(alerts._held("node:nas:smart:sda", held))
+
+    def test_a_pool_or_drive_that_cannot_be_read_holds_only_its_alert(self):
+        storage = {"stale": False, "pools": [{"kind": "zfs", "name": "tank", "health": "unknown"}, {"kind": "md", "name": "md0", "health": "ok"}],
+                   "drives": [{"device": "sda", "smart": "unknown"}, {"device": "sdb", "smart": "passed"}, {"device": "sdc", "smart": None}]}
+        held = alerts.unknown([self.node(storage=storage)])
+        self.assertEqual([key for key in ("node:nas:pool:tank", "node:nas:pool:md0", "node:nas:smart:sda", "node:nas:smart:sdb",
+                                          "node:nas:smart:sdc") if alerts._held(key, held)], ["node:nas:pool:tank", "node:nas:smart:sda"])
+
+    def test_a_stale_gpu_reading_holds_its_alert(self):
+        storage = {"stale": False, "pools": [], "drives": []}
+        self.assertTrue(alerts._held("node:nas:gpu-hot", alerts.unknown([self.node(factsStale=True, storage=storage)])))
+        self.assertFalse(alerts._held("node:nas:gpu-hot", alerts.unknown([self.node(factsStale=False, storage=storage)])))
 
     def test_new_rules_are_validated_and_shown_in_settings(self):
         rules = alerts.parse_alerts({"rules": {"gpu_temperature_c": 85, "pool_degraded": False, "smart_failed": None}}).rules

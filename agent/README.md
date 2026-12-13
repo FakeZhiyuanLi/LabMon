@@ -145,7 +145,9 @@ throttled time from `/sys`, the current and top clock of each CPU, and the
 CPU speed limit on macOS. It also reports each GPU it finds:
 
 - NVIDIA: load, memory, temperature and power from `nvidia-smi` (installed
-  with the driver).
+  with the driver). On a laptop that puts its NVIDIA GPU to sleep when it is
+  not used, `nvidia-smi` would wake it, so while the GPU sleeps it is not run
+  and the GPU shows as asleep and idle. A sleeping AMD GPU shows the same way.
 - AMD: load and memory (`gpu_busy_percent`, `mem_info_vram_*`) and the
   card's temperature and power from `/sys/class/drm/card*/device`. Intel
   cards show only where they have a hwmon sensor; most integrated Intel GPUs
@@ -161,8 +163,10 @@ block to `services.json`:
 ```
 
 - `sessions`: who is logged in now (`who`): user, from where, since when.
-  Where `who` finds nobody or is missing (distributions without utmp, such as
-  Arch and openSUSE Tumbleweed), the sessions come from `loginctl`.
+  On distributions without utmp (such as Arch and openSUSE Tumbleweed) the
+  sessions come from `loginctl` instead. Like `who`, it lists only sessions at
+  a terminal or a desktop: SSH commands without a terminal (scripts, and the
+  hub's own reading of an SSH node) are left out.
 - `logins`: the last 10 logins (`last`, or `wtmpdb last` where wtmpdb
   replaced wtmp).
 - `failed_logins`: failed SSH logins in the last 24 hours, counted from the
@@ -176,7 +180,8 @@ reports:
 
 - each ZFS pool's health (`zpool list`, or the kernel's
   `/proc/spl/kstat/zfs/<pool>/state` where `zpool` is missing or refused):
-  online, degraded or faulted;
+  online, degraded or faulted. An online pool that `zpool status -x` lists
+  with read, write, checksum or data errors counts as degraded;
 - each Linux software RAID array (`/proc/mdstat`): healthy, degraded (a
   missing or failed member, also while it rebuilds) or inactive;
 - drive temperatures from the kernel's sensors: `nvme` for NVMe drives, and
@@ -191,7 +196,9 @@ it is checked only if you turn it on in `services.json`:
 ```
 
 It runs `smartctl -H -j -n standby` (from smartmontools) for each drive, which
-never wakes a sleeping drive. LabMon never uses `sudo`, so where the reader
+never wakes a sleeping drive. The reader's commands share a budget of a few
+seconds, so a slow or hung drive cannot make the node late: a drive not
+checked in time shows as unknown. LabMon never uses `sudo`, so where the reader
 cannot open the drive, SMART shows as unknown. A tool that is missing or
 refused gives no line or "unknown", and never stops the node's other
 readings. Add it to `glances.conf` next to the others:

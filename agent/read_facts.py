@@ -13,7 +13,7 @@ Glances runs this as its ``[amp_facts]`` command (SSH nodes run it inside
     gpu|<id>|<name>|<busy %>|<memory used bytes>|<memory total bytes>|<celsius>|<watts>   (one per GPU; a value
                                                   the GPU does not report is empty)
     sessions|<count>                              (only with "sessions": true)
-    session|<user>|<from>|<since>|<terminal>      (one per session)
+    session|<user>|<from>|<since>|<terminal>      (one per session at a terminal or desktop)
     login|<user>|<from>|<when>                    (only with "logins": true; last 10)
     failed|<failed SSH logins in 24 hours>        (only with "failed_logins": true)
 
@@ -42,6 +42,8 @@ from read_services import CONFIG_ENV, DEFAULT_CONFIG, find_command, run  # noqa:
 
 MAX_LOGINS = 10
 MAX_GPUS = 8
+UTMP_FILES = ("/run/utmp", "/var/run/utmp", "/var/run/utmpx")
+LOGIND_PROPERTIES = ("Id", "Name", "Timestamp", "TTY", "Seat", "Type", "Remote", "RemoteHost", "Class", "Service")
 # PCI vendors of GPUs whose load the kernel reports in sysfs (amdgpu) or through hwmon; NVIDIA's comes from nvidia-smi.
 GPU_VENDORS = {"0x1002": "AMD", "0x8086": "Intel", "0x10de": "NVIDIA"}
 FIELD = re.compile(r"[|\r\n]")
@@ -116,13 +118,19 @@ def macos_temperature():
         return None
 
 
-def sessions(runner=subprocess.run):
-    """Who is logged in now (user, from, since, terminal), from `who`, else from systemd-logind.
+def has_utmp(paths=UTMP_FILES):
+    return any(os.path.exists(path) for path in paths)
 
-    Distributions that dropped utmp (Arch, openSUSE Tumbleweed) leave `who` empty or without it; logind still
-    knows every session there.
+
+def sessions(runner=subprocess.run, utmp=None):
+    """Who is logged in now (user, from, since, terminal), from `who`, or from systemd-logind without utmp.
+
+    Distributions that dropped utmp (Arch, openSUSE Tumbleweed) have no `who` or an empty one; logind still knows
+    every session there. Where utmp exists, `who` is the answer, also when it lists nobody.
     """
     who = find_command("who")
+    if platform.system() == "Linux" and (not who or not (has_utmp() if utmp is None else utmp)):
+        return logind_sessions(runner)[:50]
     result = run([who], runner) if who else None
     rows = []
     for line in (result.stdout if result else "").splitlines():
@@ -133,29 +141,62 @@ def sessions(runner=subprocess.run):
         since = line[len(parts[0]):].split(None, 1)[1] if len(line.split(None, 2)) > 2 else ""
         since = re.sub(r"\s*\([^)]*\)\s*$", "", since).strip()
         rows.append((parts[0], origin[1] if origin else "local", since, parts[1]))
-    return (rows or logind_sessions(runner))[:50]
+    return rows[:50]
 
 
-def logind_sessions(runner=subprocess.run):
-    """The same from `loginctl`: its session list, then each session's details in one call."""
+def own_session():
+    """The logind session this reader runs in (the hub's own connection to an SSH node opens one), or ""."""
+    found = os.environ.get("XDG_SESSION_ID", "")
+    if not found:
+        try:
+            found = Path("/proc/self/sessionid").read_text().strip()
+        except OSError:
+            found = ""
+    return "" if found == "4294967295" else found  # the kernel's "no session"
+
+
+def logind_sessions(runner=subprocess.run, own=None):
+    """The same from `loginctl`, for people at a terminal or a desktop only.
+
+    logind also has sessions nobody types into: SSH commands without a terminal (the hub's own reading of an SSH
+    node, scripts, Tailscale SSH commands), which have no TTY and no seat. `who` never lists them, so they are left
+    out here too, and so is the session this reader runs in.
+    """
     loginctl = find_command("loginctl")
     listed = run([loginctl, "list-sessions", "--no-legend", "--no-pager"], runner) if loginctl else None
     ids = [line.split()[0] for line in (listed.stdout if listed else "").splitlines() if line.split()]
-    ids = [ident for ident in ids if re.fullmatch(r"[A-Za-z0-9_-]{1,32}", ident)][:50]
-    if not ids:
-        return []
-    shown = run([loginctl, "show-session", "--no-pager", "-p", "Name", "-p", "Timestamp", "-p", "TTY", "-p", "Remote",
-                 "-p", "RemoteHost", "-p", "Class", "-p", "Service", *ids], runner)
+    own = own_session() if own is None else own
+    ids = [ident for ident in ids if re.fullmatch(r"[A-Za-z0-9_-]{1,32}", ident) and ident != own][:50]
+    details, pending = {}, ids
+    for _ in range(5):
+        if not pending:
+            break
+        shown = run([loginctl, "show-session", "--no-pager", *(f"--property={name}" for name in LOGIND_PROPERTIES), *pending],
+                    runner)
+        if shown is None:
+            break
+        for block in re.split(r"\n\s*\n", shown.stdout or ""):
+            props = dict(line.split("=", 1) for line in block.splitlines() if "=" in line)
+            if props.get("Id") in pending:
+                details[props["Id"]] = props
+        missing = [ident for ident in pending if ident not in details]
+        if shown.returncode == 0 or not missing:
+            break
+        # loginctl stops at a session that ended after the list was made: ask again for the ones after it.
+        pending = missing[1:]
     rows = []
-    for block in re.split(r"\n\s*\n", shown.stdout if shown else ""):
-        props = dict(line.split("=", 1) for line in block.splitlines() if "=" in line)
+    for ident in ids:
+        props = details.get(ident, {})
         # Only people's sessions: not the login screen, the lock screen or a user's service manager.
         if not props.get("Name") or not props.get("Class", "user").startswith("user"):
+            continue
+        # A terminal or a seat, or a remote desktop. An SSH command without a terminal has Type=tty but no TTY.
+        if not (props.get("TTY") or props.get("Seat") or props.get("Type") in {"x11", "wayland", "mir"}):
             continue
         stamp = re.search(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}", props.get("Timestamp", ""))
         origin = props.get("RemoteHost") if props.get("Remote") == "yes" and props.get("RemoteHost") else "local"
         rows.append((props["Name"], origin, stamp[0] if stamp else props.get("Timestamp", ""),
-                     props.get("TTY") or props.get("Service") or ""))
+                     props.get("TTY") or props.get("Seat") or props.get("Service") or ""))
     return rows
 
 
@@ -179,6 +220,8 @@ def parse_last(text):
         parts = line.split()
         if len(parts) < 4 or parts[0] in {"reboot", "shutdown", "wtmp", "wtmpdb"} or line.startswith(("wtmp", "wtmpdb")):
             continue
+        if parts[1] in {"ssh", "ssh:notty"}:
+            continue  # an SSH command without a terminal (wtmpdb records those too), not a login
         # user tty [from] weekday month day time ...: "from" is absent for local consoles
         has_from = not re.fullmatch(r"(Mon|Tue|Wed|Thu|Fri|Sat|Sun)", parts[2])
         origin = parts[2] if has_from else "local"
@@ -205,11 +248,27 @@ def _read(path):
         return ""
 
 
-def nvidia_gpus(runner=subprocess.run):
-    """[(id, name, busy %, memory used, memory total, celsius, watts)] from nvidia-smi; [] without it."""
+def asleep(device):
+    """True when the kernel has put the PCI device to sleep (runtime suspend); asking for its load would wake it."""
+    return _read(device / "power/runtime_status") in {"suspended", "suspending"}
+
+
+def nvidia_gpus(runner=subprocess.run, pci_root=Path("/sys/bus/pci/devices")):
+    """[(id, name, busy %, memory used, memory total, celsius, watts)] from nvidia-smi; [] without it.
+
+    nvidia-smi wakes every GPU it asks. On a laptop that puts its NVIDIA GPU to sleep when unused (Optimus,
+    RTD3), it is not run while one sleeps: a sleeping GPU shows as idle instead.
+    """
     smi = find_command("nvidia-smi")
+    if not smi:
+        return []
+    cards = [device for device in sorted(pci_root.glob("*"), key=lambda path: path.name)
+             if _read(device / "vendor") == "0x10de" and _read(device / "class").startswith("0x03")]  # display controllers
+    if any(asleep(card) for card in cards):  # in bus order, which is nvidia-smi's numbering
+        return [(f"nvidia{index}", "NVIDIA GPU (asleep)" if asleep(card) else "NVIDIA GPU", 0.0 if asleep(card) else None,
+                 None, None, None, None) for index, card in enumerate(cards)]
     result = run([smi, "--query-gpu=index,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw,name",
-                  "--format=csv,noheader,nounits"], runner) if smi else None
+                  "--format=csv,noheader,nounits"], runner)
     if result is None or result.returncode != 0:
         return []
     found = []
@@ -234,6 +293,11 @@ def sysfs_gpus(drm_root=Path("/sys/class/drm")):
         device = card / "device"
         vendor = _read(device / "vendor")
         if vendor not in GPU_VENDORS or vendor == "0x10de":
+            continue
+        if asleep(device):  # reading its load or memory would wake it; an amdgpu card asleep is idle
+            if (device / "gpu_busy_percent").exists():
+                found.append((card.name, (_read(device / "product_name") or f"{GPU_VENDORS[vendor]} GPU ({card.name})")
+                              + " (asleep)", 0.0, None, None, None, None))
             continue
         hwmon = next(iter(sorted(device.glob("hwmon/hwmon*"))), None)
         temperature = power = None
@@ -267,10 +331,10 @@ def apple_gpus(runner=subprocess.run):
     return found
 
 
-def gpus(runner=subprocess.run, drm_root=Path("/sys/class/drm")):
+def gpus(runner=subprocess.run, drm_root=Path("/sys/class/drm"), pci_root=Path("/sys/bus/pci/devices")):
     if platform.system() == "Darwin":
         return apple_gpus(runner)[:MAX_GPUS]
-    return (nvidia_gpus(runner) + sysfs_gpus(drm_root))[:MAX_GPUS]
+    return (nvidia_gpus(runner, pci_root) + sysfs_gpus(drm_root))[:MAX_GPUS]
 
 
 def failed_logins(runner=subprocess.run):

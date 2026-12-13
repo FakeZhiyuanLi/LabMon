@@ -333,8 +333,14 @@ def unknown(nodes):
             prefixes.append(f"node:{ident}:")
             keep |= {f"node:{ident}:down", f"node:{ident}:hostkey"}
             continue
-        if (node.get("storage") or {}).get("stale"):
+        storage = node.get("storage")
+        if storage is None or storage.get("stale"):  # no fresh storage reading this poll (or no storage reader)
             prefixes += [f"node:{ident}:pool:", f"node:{ident}:smart:"]
+        else:  # a pool or drive that could not be read this time
+            prefixes += [f"node:{ident}:pool:{p.get('name')}" for p in storage.get("pools") or [] if p.get("health") == "unknown"]
+            prefixes += [f"node:{ident}:smart:{d.get('device')}" for d in storage.get("drives") or [] if d.get("smart") == "unknown"]
+        if node.get("factsStale"):
+            prefixes.append(f"node:{ident}:gpu-hot")
         if node.get("servicesStale"):
             prefixes.append(f"node:{ident}:service:")
         else:
