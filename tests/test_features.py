@@ -442,6 +442,15 @@ class OpsTests(unittest.TestCase):
         listed = ops.alerts_list(self.ctx)
         self.assertNotIn("secret", json.dumps(listed))
 
+    def test_status_counts_running_environments_like_the_dashboard(self):
+        # Incus reports "Running", Podman "running"; a stale entry is unknown on the dashboard, not running.
+        environments = [{"state": "Running"}, {"state": "running"}, {"state": "Up 2 hours (running)"}, {"state": "Stopped"},
+                        {"state": "exited"}, {"state": None}, {"state": "Running", "stale": True}]
+        snapshot = {"id": "alpha", "name": "alpha", "status": "online", "environments": environments}
+        with patch.object(self.ctx.store, "latest", return_value={"alpha": snapshot}), patch("labmon_ops._age", return_value=1):
+            rows = {r["id"]: r for r in ops.nodes_status(self.ctx)["nodes"]}
+        self.assertEqual(rows["alpha"]["environments"], {"running": 3, "total": 7})
+
     def test_status_reports_a_sleeping_node_as_asleep_like_the_dashboard(self):
         base = Path(self.temp.name)
         (base / "nodes.json").write_text(json.dumps(registry(node("alpha", 1, offline_alert=False), node("beta", 2))))

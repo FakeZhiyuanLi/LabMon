@@ -185,6 +185,9 @@ Agents:
   ignores reports that arrive late or twice.
 - **Windows:** the hooks start their background work without `fork`. This is
   experimental and not yet tested on Windows.
+- **`nodes_status` counts running containers the way the dashboard does:**
+  an Incus guest reported as `Running` counted as stopped, and a stale entry
+  counted as running.
 
 Dashboard:
 

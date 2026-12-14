@@ -380,6 +380,14 @@ def _age(node, now):
     return round(now - last, 1) if last is not None else None
 
 
+def _environment_running(environment):
+    """Counted as running the way the dashboard counts it (envLevel in ui.js): "running" anywhere in the state, in any
+    case (Incus says "Running", Podman "running"), and not stale."""
+    from lifecycle import is_running
+
+    return not environment.get("stale") and is_running("environment", str(environment.get("state") or ""))
+
+
 def nodes_status(ctx):
     """One line per node: reachable or not, key metrics, failed services. From the hub's last poll. A node that may
     sleep (offline_alert in the registry) and is not reporting, with no down alert firing, is "asleep", as on the
@@ -409,7 +417,7 @@ def nodes_status(ctx):
                      "failedLogins24h": node.get("failedLogins24h"),
                      "failedServices": [s.get("name") for s in node.get("services") or [] if s.get("state") in {"failed", "not-found"}],
                      "servicesStale": node.get("servicesStale"),
-                     "environments": {"running": sum(str(e.get("state") or "").startswith("running") for e in node.get("environments") or []),
+                     "environments": {"running": sum(_environment_running(e) for e in node.get("environments") or []),
                                       "total": len(node.get("environments") or [])}})
         offline_alert = config.get("offline_alert", node.get("offlineAlert", True))
         if offline_alert is not True:
